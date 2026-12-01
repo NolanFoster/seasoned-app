@@ -222,7 +222,20 @@ export default function GroceryListModal({
   pantryItems = [],
   pantryPlannerEnabled = false,
 }) {
-  const { groceryList, toggleItemCompletion, deleteItem, addCustomItem, editItem = () => {}, clearCompletedItems = () => {} } = useMealPlan()
+  const {
+    groceryList,
+    toggleItemCompletion,
+    deleteItem,
+    addCustomItem,
+    editItem = () => {},
+    clearCompletedItems = () => {},
+    syncStatus = 'idle',
+    hasPendingSync = false,
+    isOnline: contextOnline,
+  } = useMealPlan() || {}
+  const isOnline = typeof contextOnline === 'boolean'
+    ? contextOnline
+    : (typeof navigator !== 'undefined' ? navigator.onLine !== false : true)
   const safePantryItems = Array.isArray(pantryItems) ? pantryItems : []
   const flagExport = useFlag('grocery-export-plus')
 
@@ -507,6 +520,18 @@ export default function GroceryListModal({
             </button>
           </div>
         </div>
+        {(!isOnline || (syncStatus === 'error' && hasPendingSync)) && (
+          <div className="grocery-offline-banner" role="status">
+            {!isOnline
+              ? 'Offline · Check-offs are saved locally and will sync when you reconnect.'
+              : 'Sync pending · Changes are saved locally and will retry automatically.'}
+          </div>
+        )}
+        {isOnline && syncStatus === 'syncing' && (
+          <div className="grocery-offline-banner grocery-offline-banner--syncing" role="status">
+            Syncing grocery list changes…
+          </div>
+        )}
         {exportNotice && (
           <div style={{ background: '#eaf4eb', color: '#1a5f2e', padding: '4px 12px', fontSize: '13px', textAlign: 'center' }}>
             {exportNotice}

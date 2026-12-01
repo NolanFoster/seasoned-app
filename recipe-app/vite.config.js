@@ -32,6 +32,7 @@ export default defineConfig(({ mode }) => {
     react(),
     VitePWA({
       registerType: 'autoUpdate',
+      includeAssets: ['favicon.png', 'apple-touch-icon.png'],
       manifest: {
         name: 'Seasoned',
         short_name: 'Seasoned',
@@ -63,19 +64,52 @@ export default defineConfig(({ mode }) => {
         ]
       },
       workbox: {
+        cleanupOutdatedCaches: true,
         maximumFileSizeToCacheInBytes: 15 * 1024 * 1024,
         globIgnores: ['mediapipe/**'],
         runtimeCaching: [
           {
-            urlPattern: /^https:\/\/(api\.example\.com|.*\.workers\.dev|.*\.cloudflare\.com)\/.*/i,
+            urlPattern: /\/api\/(recipes|search)/i,
+            handler: 'StaleWhileRevalidate',
+            options: {
+              cacheName: 'recipe-api-cache',
+              expiration: {
+                maxEntries: 150,
+                maxAgeSeconds: 60 * 60 * 24 * 30
+              },
+              cacheableResponse: {
+                statuses: [0, 200]
+              }
+            }
+          },
+          {
+            urlPattern: /\/me\/(meal-plan|grocery-list|pantry-items|recipe-notes|culinary-profile)/i,
+            handler: 'NetworkFirst',
+            options: {
+              cacheName: 'user-data-api-cache',
+              expiration: {
+                maxEntries: 50,
+                maxAgeSeconds: 60 * 60 * 24 * 14
+              },
+              networkTimeoutSeconds: 3,
+              cacheableResponse: {
+                statuses: [0, 200]
+              }
+            }
+          },
+          {
+            urlPattern: /^https:\/\/(api\.example\.com|.*\.workers\.dev|.*\.cloudflare\.com|.*\.seasoned\.app)\/.*/i,
             handler: 'NetworkFirst',
             options: {
               cacheName: 'api-cache',
               expiration: {
                 maxEntries: 50,
-                maxAgeSeconds: 3600
+                maxAgeSeconds: 60 * 60 * 24 * 7
               },
-              networkTimeoutSeconds: 5
+              networkTimeoutSeconds: 3,
+              cacheableResponse: {
+                statuses: [0, 200]
+              }
             }
           },
           {
@@ -86,6 +120,9 @@ export default defineConfig(({ mode }) => {
               expiration: {
                 maxEntries: 100,
                 maxAgeSeconds: 2592000
+              },
+              cacheableResponse: {
+                statuses: [0, 200]
               }
             }
           },
@@ -97,6 +134,9 @@ export default defineConfig(({ mode }) => {
               expiration: {
                 maxEntries: 60,
                 maxAgeSeconds: 604800
+              },
+              cacheableResponse: {
+                statuses: [0, 200]
               }
             }
           }

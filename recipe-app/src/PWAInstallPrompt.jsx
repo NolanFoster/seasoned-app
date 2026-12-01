@@ -1,18 +1,28 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
+import { useMealPlan } from './MealPlanContext.jsx'
 
 /**
  * PWAInstallPrompt
  *
  * Displays a dismissible install banner when the browser fires
- * `beforeinstallprompt` (Chrome/Edge/Android), and a small fixed
- * offline indicator whenever `navigator.onLine` is false.
- *
- * No props required — fully self-contained.
+ * `beforeinstallprompt` (Chrome/Edge/Android), a reassuring offline
+ * indicator whenever `navigator.onLine` is false, and a brief reconnection
+ * status notice when connectivity returns.
  */
 export default function PWAInstallPrompt() {
+  const mealPlanCtx = useMealPlan()
+  const hasPendingSync = Boolean(mealPlanCtx?.hasPendingSync)
+  const syncStatus = mealPlanCtx?.syncStatus || 'idle'
+
   const [deferredPrompt, setDeferredPrompt] = useState(null)
   const [showInstallBanner, setShowInstallBanner] = useState(false)
-  const [isOnline, setIsOnline] = useState(navigator.onLine)
+  const [isOnline, setIsOnline] = useState(() => (
+    typeof navigator !== 'undefined' ? navigator.onLine !== false : true
+  ))
+  const [offlineDismissed, setOfflineDismissed] = useState(false)
+  const [reconnectedNotice, setReconnectedNotice] = useState(false)
+  const wasOfflineRef = useRef(typeof navigator !== 'undefined' && navigator.onLine === false)
+  const reconnectTimerRef = useRef(null)
 
   useEffect(() => {
     const handleBeforeInstallPrompt = (e) => {
@@ -24,17 +34,40 @@ export default function PWAInstallPrompt() {
       }
     }
 
-    const handleOnline  = () => setIsOnline(true)
-    const handleOffline = () => setIsOnline(false)
+    const handleOnline = () => {
+      setIsOnline(true)
+      setOfflineDismissed(false)
+      if (wasOfflineRef.current) {
+        wasOfflineRef.current = false
+        setReconnectedNotice(true)
+        if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current)
+        reconnectTimerRef.current = setTimeout(() => {
+          reconnectTimerRef.current = null
+          setReconnectedNotice(false)
+        }, 4000)
+      }
+    }
+
+    const handleOffline = () => {
+      wasOfflineRef.current = true
+      setIsOnline(false)
+      setOfflineDismissed(false)
+      setReconnectedNotice(false)
+      if (reconnectTimerRef.current) {
+        clearTimeout(reconnectTimerRef.current)
+        reconnectTimerRef.current = null
+      }
+    }
 
     window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt)
-    window.addEventListener('online',  handleOnline)
+    window.addEventListener('online', handleOnline)
     window.addEventListener('offline', handleOffline)
 
     return () => {
       window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt)
-      window.removeEventListener('online',  handleOnline)
+      window.removeEventListener('online', handleOnline)
       window.removeEventListener('offline', handleOffline)
+      if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current)
     }
   }, [])
 
@@ -81,10 +114,47 @@ export default function PWAInstallPrompt() {
         </div>
       )}
 
-      {!isOnline && (
-        <div className="offline-indicator" role="status" aria-live="polite" aria-label="You are offline">
-          <span className="offline-icon" aria-hidden="true">⚠️</span>
-          <span className="offline-text">Offline</span>
+      {!isOnline && !offlineDismissed && (
+        <div
+          className="offline-indicator"
+          role="status"
+          aria-live="polite"
+          aria-label="You are offline. Saved recipes and grocery list are still available."
+        >
+          <span className="offline-icon" aria-hidden="true">📡</span>
+          <div className="offline-copy">
+            <span className="offline-text">Offline</span>
+            <span className="offline-subtext">
+              {hasPendingSync
+                ? 'Saved recipes & grocery list available · Changes will sync when reconnected'
+                : 'Saved recipes & grocery list are still available'}
+            </span>
+          </div>
+          <button
+            type="button"
+            className="offline-dismiss-btn"
+            onClick={() => setOfflineDismissed(true)}
+            aria-label="Dismiss offline notice"
+            title="Dismiss"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
+      {isOnline && reconnectedNotice && (
+        <div
+          className="offline-indicator offline-indicator--online"
+          role="status"
+          aria-live="polite"
+        >
+          <span className="offline-icon" aria-hidden="true">✓</span>
+          <div className="offline-copy">
+            <span className="offline-text">Back online</span>
+            <span className="offline-subtext">
+              {syncStatus === 'syncing' ? 'Syncing your offline changes…' : 'Everything is synced'}
+            </span>
+          </div>
         </div>
       )}
     </>

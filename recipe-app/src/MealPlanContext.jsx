@@ -182,14 +182,18 @@ export function MealPlanProvider({ children, apiUrl = USER_MANAGEMENT_URL }) {
   const [listGenerationError, setListGenerationError] = useState(null);
   const [lastListGeneratedAt, setLastListGeneratedAt] = useState(() => initial.groceryMeta.lastGeneratedAt);
 
+  const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine !== false : true));
   const [planSyncStatus, setPlanSyncStatus] = useState('idle');
   const [grocerySyncStatus, setGrocerySyncStatus] = useState('idle');
   const [planSyncError, setPlanSyncError] = useState(null);
   const [grocerySyncError, setGrocerySyncError] = useState(null);
+  const [planPendingSync, setPlanPendingSync] = useState(false);
+  const [groceryPendingSync, setGroceryPendingSync] = useState(false);
 
   // Derive aggregate sync status
   const syncStatus = [planSyncStatus, grocerySyncStatus].includes('error') ? 'error' : [planSyncStatus, grocerySyncStatus].includes('syncing') ? 'syncing' : (planSyncStatus === 'synced' || grocerySyncStatus === 'synced' ? 'synced' : 'idle');
   const syncError = planSyncError || grocerySyncError;
+  const hasPendingSync = Boolean(planPendingSync || groceryPendingSync);
 
   // Latest values, read by debounced pushes that fire after the render that
   // produced them.
@@ -209,6 +213,9 @@ export function MealPlanProvider({ children, apiUrl = USER_MANAGEMENT_URL }) {
   const adoptingGroceryRef = useRef(true);
   const planTimerRef = useRef(null);
   const groceryTimerRef = useRef(null);
+  const planPendingSyncRef = useRef(false);
+  const groceryPendingSyncRef = useRef(false);
+  const hydrationFailedRef = useRef(false);
 
   const identityUserId = identity?.userId ?? null;
   const syncAvailable = Boolean(apiUrl && identity?.token && identityUserId);
@@ -241,8 +248,16 @@ export function MealPlanProvider({ children, apiUrl = USER_MANAGEMENT_URL }) {
   const pushPlan = useCallback(async () => {
     const active = identityRef.current;
     if (!apiUrl || !active) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      planPendingSyncRef.current = true;
+      setPlanPendingSync(true);
+      setPlanSyncStatus('error');
+      setPlanSyncError('Offline — changes saved locally');
+      return;
+    }
     const requestVersion = planUpdatedAtRef.current;
     const { mealPlan: plan, upNext: staged } = planStateRef.current;
+    setPlanSyncStatus('syncing');
     try {
       await saveMealPlan(apiUrl, active.token, {
         mealPlan: plan,
@@ -250,6 +265,8 @@ export function MealPlanProvider({ children, apiUrl = USER_MANAGEMENT_URL }) {
         clientUpdatedAt: requestVersion,
       });
       if (identityRef.current !== active || planUpdatedAtRef.current !== requestVersion) return;
+      planPendingSyncRef.current = false;
+      setPlanPendingSync(false);
       setPlanSyncStatus('synced');
       setPlanSyncError(null);
     } catch (error) {
@@ -258,11 +275,15 @@ export function MealPlanProvider({ children, apiUrl = USER_MANAGEMENT_URL }) {
       if (error instanceof StaleWriteError && error.data) {
         applyPlanDocument(error.data);
         writePlanToStorage(scopeRef.current, error.data.mealPlan || {}, error.data.upNext || [], Number(error.data.clientUpdatedAt || 0));
+        planPendingSyncRef.current = false;
+        setPlanPendingSync(false);
         setPlanSyncStatus('synced');
         setPlanSyncError(null);
         return;
       }
       if (identityRef.current !== active || planUpdatedAtRef.current !== requestVersion) return;
+      planPendingSyncRef.current = true;
+      setPlanPendingSync(true);
       setPlanSyncStatus('error');
       setPlanSyncError(error instanceof Error ? error.message : 'Meal plan sync failed');
     }
@@ -271,8 +292,16 @@ export function MealPlanProvider({ children, apiUrl = USER_MANAGEMENT_URL }) {
   const pushGroceryList = useCallback(async () => {
     const active = identityRef.current;
     if (!apiUrl || !active) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      groceryPendingSyncRef.current = true;
+      setGroceryPendingSync(true);
+      setGrocerySyncStatus('error');
+      setGrocerySyncError('Offline — changes saved locally');
+      return;
+    }
     const requestVersion = groceryUpdatedAtRef.current;
     const { items, lastGeneratedAt } = groceryStateRef.current;
+    setGrocerySyncStatus('syncing');
     try {
       await saveGroceryList(apiUrl, active.token, {
         items,
@@ -280,17 +309,23 @@ export function MealPlanProvider({ children, apiUrl = USER_MANAGEMENT_URL }) {
         clientUpdatedAt: requestVersion,
       });
       if (identityRef.current !== active || groceryUpdatedAtRef.current !== requestVersion) return;
+      groceryPendingSyncRef.current = false;
+      setGroceryPendingSync(false);
       setGrocerySyncStatus('synced');
       setGrocerySyncError(null);
     } catch (error) {
       if (error instanceof StaleWriteError && error.data) {
         applyGroceryDocument(error.data);
         writeGroceryToStorage(scopeRef.current, error.data.items || [], error.data.lastGeneratedAt ?? null, Number(error.data.clientUpdatedAt || 0));
+        groceryPendingSyncRef.current = false;
+        setGroceryPendingSync(false);
         setGrocerySyncStatus('synced');
         setGrocerySyncError(null);
         return;
       }
       if (identityRef.current !== active || groceryUpdatedAtRef.current !== requestVersion) return;
+      groceryPendingSyncRef.current = true;
+      setGroceryPendingSync(true);
       setGrocerySyncStatus('error');
       setGrocerySyncError(error instanceof Error ? error.message : 'Grocery list sync failed');
     }
@@ -298,6 +333,17 @@ export function MealPlanProvider({ children, apiUrl = USER_MANAGEMENT_URL }) {
 
   const schedulePlanPush = useCallback(() => {
     if (!apiUrl || !identityRef.current) return;
+    planPendingSyncRef.current = true;
+    setPlanPendingSync(true);
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      if (planTimerRef.current) {
+        clearTimeout(planTimerRef.current);
+        planTimerRef.current = null;
+      }
+      setPlanSyncStatus('error');
+      setPlanSyncError('Offline — changes saved locally');
+      return;
+    }
     if (planTimerRef.current) clearTimeout(planTimerRef.current);
     planTimerRef.current = setTimeout(() => {
       planTimerRef.current = null;
@@ -307,6 +353,17 @@ export function MealPlanProvider({ children, apiUrl = USER_MANAGEMENT_URL }) {
 
   const scheduleGroceryPush = useCallback(() => {
     if (!apiUrl || !identityRef.current) return;
+    groceryPendingSyncRef.current = true;
+    setGroceryPendingSync(true);
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      if (groceryTimerRef.current) {
+        clearTimeout(groceryTimerRef.current);
+        groceryTimerRef.current = null;
+      }
+      setGrocerySyncStatus('error');
+      setGrocerySyncError('Offline — changes saved locally');
+      return;
+    }
     if (groceryTimerRef.current) clearTimeout(groceryTimerRef.current);
     groceryTimerRef.current = setTimeout(() => {
       groceryTimerRef.current = null;
@@ -354,11 +411,26 @@ export function MealPlanProvider({ children, apiUrl = USER_MANAGEMENT_URL }) {
       clientUpdatedAt: localGrocery.updatedAt,
     });
 
+    planPendingSyncRef.current = false;
+    groceryPendingSyncRef.current = false;
+    setPlanPendingSync(false);
+    setGroceryPendingSync(false);
+    hydrationFailedRef.current = false;
+
     if (!apiUrl || !userId) {
       setPlanSyncStatus('idle');
       setGrocerySyncStatus('idle');
       setPlanSyncError(null);
       setGrocerySyncError(null);
+      return undefined;
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      hydrationFailedRef.current = true;
+      setPlanSyncStatus('error');
+      setGrocerySyncStatus('error');
+      setPlanSyncError('Offline — changes saved locally');
+      setGrocerySyncError('Offline — changes saved locally');
       return undefined;
     }
 
@@ -376,11 +448,15 @@ export function MealPlanProvider({ children, apiUrl = USER_MANAGEMENT_URL }) {
           fetchGroceryList(apiUrl, token),
         ]);
         if (cancelled || identityRef.current?.userId !== userId) return;
+        hydrationFailedRef.current = false;
 
+        const latestLocalPlan = loadFromStorage(userId);
+        const effectivePlanUpdatedAt = Math.max(localPlan.updatedAt || 0, latestLocalPlan.updatedAt || 0, planUpdatedAtRef.current || 0);
+        const currentPlanState = planStateRef.current;
         const planWinner = chooseWinner({
-          localUpdatedAt: localPlan.updatedAt,
+          localUpdatedAt: effectivePlanUpdatedAt,
           remoteUpdatedAt: remotePlan.clientUpdatedAt,
-          localEmpty: isMealPlanEmpty(localPlan.mealPlan, localPlan.upNext),
+          localEmpty: isMealPlanEmpty(currentPlanState.mealPlan, currentPlanState.upNext),
           remoteEmpty: isMealPlanEmpty(remotePlan.mealPlan, remotePlan.upNext),
         });
         if (planWinner === 'remote') {
@@ -390,21 +466,24 @@ export function MealPlanProvider({ children, apiUrl = USER_MANAGEMENT_URL }) {
           // The browser holds the newer plan (or the only one), so the account
           // gets it: this is what makes a guest plan survive a first sign-in.
           // Never below what an edit made during the fetch already stamped.
-          planUpdatedAtRef.current = Math.max(planUpdatedAtRef.current, localPlan.updatedAt || Date.now());
+          planUpdatedAtRef.current = Math.max(planUpdatedAtRef.current, effectivePlanUpdatedAt || Date.now());
           await pushPlan();
         }
 
+        const latestLocalGrocery = loadGroceryListFromStorage(userId);
+        const effectiveGroceryUpdatedAt = Math.max(localGrocery.updatedAt || 0, latestLocalGrocery.updatedAt || 0, groceryUpdatedAtRef.current || 0);
+        const currentGroceryState = groceryStateRef.current;
         const groceryWinner = chooseWinner({
-          localUpdatedAt: localGrocery.updatedAt,
+          localUpdatedAt: effectiveGroceryUpdatedAt,
           remoteUpdatedAt: remoteGrocery.clientUpdatedAt,
-          localEmpty: isGroceryListEmpty(localGrocery.items),
+          localEmpty: isGroceryListEmpty(currentGroceryState.items),
           remoteEmpty: isGroceryListEmpty(remoteGrocery.items),
         });
         if (groceryWinner === 'remote') {
           applyGroceryDocument(remoteGrocery);
           writeGroceryToStorage(userId, remoteGrocery.items, remoteGrocery.lastGeneratedAt, remoteGrocery.clientUpdatedAt);
         } else {
-          groceryUpdatedAtRef.current = Math.max(groceryUpdatedAtRef.current, localGrocery.updatedAt || Date.now());
+          groceryUpdatedAtRef.current = Math.max(groceryUpdatedAtRef.current, effectiveGroceryUpdatedAt || Date.now());
           await pushGroceryList();
         }
 
@@ -414,6 +493,7 @@ export function MealPlanProvider({ children, apiUrl = USER_MANAGEMENT_URL }) {
         }
       } catch (error) {
         if (cancelled) return;
+        hydrationFailedRef.current = true;
         // Sync is additive: a worker that is down or unreachable leaves the
         // planner working exactly as it did before, on the local copy.
         setPlanSyncStatus('error');
@@ -457,6 +537,100 @@ export function MealPlanProvider({ children, apiUrl = USER_MANAGEMENT_URL }) {
       groceryTimerRef.current = null;
     }
   }, []);
+
+  const retrySync = useCallback(async () => {
+    const active = identityRef.current;
+    if (!apiUrl || !active) return;
+
+    if (planTimerRef.current) {
+      clearTimeout(planTimerRef.current);
+      planTimerRef.current = null;
+    }
+    if (groceryTimerRef.current) {
+      clearTimeout(groceryTimerRef.current);
+      groceryTimerRef.current = null;
+    }
+
+    if (hydrationFailedRef.current) {
+      setPlanSyncStatus('syncing');
+      setGrocerySyncStatus('syncing');
+      setPlanSyncError(null);
+      setGrocerySyncError(null);
+      try {
+        const [remotePlan, remoteGrocery] = await Promise.all([
+          fetchMealPlan(apiUrl, active.token),
+          fetchGroceryList(apiUrl, active.token),
+        ]);
+        if (identityRef.current !== active) return;
+        hydrationFailedRef.current = false;
+
+        const currentPlan = planStateRef.current;
+        const planWinner = chooseWinner({
+          localUpdatedAt: planUpdatedAtRef.current,
+          remoteUpdatedAt: remotePlan.clientUpdatedAt,
+          localEmpty: isMealPlanEmpty(currentPlan.mealPlan, currentPlan.upNext),
+          remoteEmpty: isMealPlanEmpty(remotePlan.mealPlan, remotePlan.upNext),
+        });
+        if (planWinner === 'remote') {
+          applyPlanDocument(remotePlan);
+          writePlanToStorage(active.userId, remotePlan.mealPlan, remotePlan.upNext, remotePlan.clientUpdatedAt);
+          planPendingSyncRef.current = false;
+          setPlanPendingSync(false);
+          setPlanSyncStatus('synced');
+        } else {
+          planUpdatedAtRef.current = Math.max(planUpdatedAtRef.current, Date.now());
+          await pushPlan();
+        }
+
+        const currentGrocery = groceryStateRef.current;
+        const groceryWinner = chooseWinner({
+          localUpdatedAt: groceryUpdatedAtRef.current,
+          remoteUpdatedAt: remoteGrocery.clientUpdatedAt,
+          localEmpty: isGroceryListEmpty(currentGrocery.items),
+          remoteEmpty: isGroceryListEmpty(remoteGrocery.items),
+        });
+        if (groceryWinner === 'remote') {
+          applyGroceryDocument(remoteGrocery);
+          writeGroceryToStorage(active.userId, remoteGrocery.items, remoteGrocery.lastGeneratedAt, remoteGrocery.clientUpdatedAt);
+          groceryPendingSyncRef.current = false;
+          setGroceryPendingSync(false);
+          setGrocerySyncStatus('synced');
+        } else {
+          groceryUpdatedAtRef.current = Math.max(groceryUpdatedAtRef.current, Date.now());
+          await pushGroceryList();
+        }
+      } catch (error) {
+        if (identityRef.current !== active) return;
+        setPlanSyncStatus('error');
+        setGrocerySyncStatus('error');
+        setPlanSyncError(error instanceof Error ? error.message : 'Meal plan sync is unavailable');
+        setGrocerySyncError(error instanceof Error ? error.message : 'Grocery list sync is unavailable');
+      }
+      return;
+    }
+
+    const tasks = [];
+    if (planPendingSyncRef.current) tasks.push(pushPlan());
+    if (groceryPendingSyncRef.current) tasks.push(pushGroceryList());
+    await Promise.all(tasks);
+  }, [apiUrl, applyPlanDocument, applyGroceryDocument, pushPlan, pushGroceryList]);
+
+  // Track online/offline transitions and flush pending offline edits once
+  // connectivity returns.
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const handleOffline = () => setIsOnline(false);
+    const handleOnline = () => {
+      setIsOnline(true);
+      void retrySync();
+    };
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [retrySync]);
 
   // Best effort flush on the way out: a plan edited a moment before the tab
   // closes reaches the worker without waiting out the debounce.
@@ -892,11 +1066,14 @@ export function MealPlanProvider({ children, apiUrl = USER_MANAGEMENT_URL }) {
       clearGroceryList,
       generateGroceryListStart,
       generateGroceryListError,
-      // Cross-device sync
+      // Cross-device sync & offline status
       setSyncIdentity,
       syncStatus,
       syncError,
       syncAvailable,
+      hasPendingSync,
+      isOnline,
+      retrySync,
     }),
     [
       mealPlan, upNext, addMeal, addUpNext, removeUpNext, removeMeal, moveMeal,
@@ -904,7 +1081,7 @@ export function MealPlanProvider({ children, apiUrl = USER_MANAGEMENT_URL }) {
       groceryList, isGeneratingList, listGenerationError, lastListGeneratedAt,
       setGroceryList, addCustomItem, toggleItemCompletion, editItem, deleteItem,
       clearCompletedItems, clearGroceryList, generateGroceryListStart, generateGroceryListError,
-      setSyncIdentity, syncStatus, syncError, syncAvailable,
+      setSyncIdentity, syncStatus, syncError, syncAvailable, hasPendingSync, isOnline, retrySync,
     ]
   );
 

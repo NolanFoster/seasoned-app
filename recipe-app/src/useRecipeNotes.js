@@ -93,10 +93,47 @@ export function useRecipeNotes(token, userId, recipeId, enabled = true, apiUrl =
     }
   }, [apiUrl, enabled, persist, recipeId, request, token, userId])
 
+  const syncPendingNotes = useCallback(async () => {
+    if (!enabled || !token || !userId || !recipeId || !apiUrl) return
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return
+    const cached = readCache(userId, recipeId)
+    const pendingLocal = cached.filter((note) => String(note.id).startsWith('local-'))
+    if (pendingLocal.length > 0) {
+      let current = cached
+      for (const localNote of pendingLocal) {
+        try {
+          const saved = await request('/me/recipe-notes', {
+            method: 'POST',
+            body: JSON.stringify({
+              recipeId,
+              recipeTitle: localNote.recipeTitle || null,
+              body: localNote.body,
+            }),
+          })
+          const normalized = normalizeNote(saved.data || localNote)
+          current = current.map((n) => (n.id === localNote.id ? normalized : n))
+          persist(current)
+          setSyncError('')
+        } catch (error) {
+          setSyncError(errorMessage(error))
+          return
+        }
+      }
+    }
+    await refresh()
+  }, [apiUrl, enabled, persist, recipeId, refresh, request, token, userId])
+
   useEffect(() => {
     setNotes(readCache(userId, recipeId))
     void refresh()
   }, [refresh, userId, recipeId])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined
+    const handleOnline = () => { void syncPendingNotes() }
+    window.addEventListener('online', handleOnline)
+    return () => window.removeEventListener('online', handleOnline)
+  }, [syncPendingNotes])
 
   const addNote = useCallback(async (body, recipeTitle) => {
     const text = String(body || '').trim()
