@@ -236,7 +236,13 @@ export default function MealPlannerDrawer({
     setGroceryList,
     clearGroceryList,
     replacePlan = () => {},
-  } = useMealPlan()
+    syncStatus = 'idle',
+    hasPendingSync = false,
+    isOnline: contextOnline,
+  } = useMealPlan() || {}
+  const isOnline = typeof contextOnline === 'boolean'
+    ? contextOnline
+    : (typeof navigator !== 'undefined' ? navigator.onLine !== false : true)
 
   // True if the meal plan has at least one scheduled or staged recipe
   const hasMeals =
@@ -470,6 +476,13 @@ export default function MealPlannerDrawer({
           </button>
         </div>
         <div className="drawer-content">
+          {(!isOnline || (syncStatus === 'error' && hasPendingSync)) && (
+            <div className="drawer-offline-banner" role="status">
+              {!isOnline
+                ? 'Offline · Meal plan and grocery changes are saved locally and will sync when online.'
+                : 'Sync pending · Changes are saved locally.'}
+            </div>
+          )}
           {pantryPlannerEnabled && expiringPantryItems.length > 0 && (
             <div className="pantry-planner-use-soon" role="status">
               <div>

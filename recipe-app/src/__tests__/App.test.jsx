@@ -1372,3 +1372,26 @@ describe('Recently viewed recipes', () => {
     expect(localStorage.getItem(RECENT_STORAGE_KEY)).toBeNull();
   });
 });
+
+describe('offline recipe search fallback', () => {
+  const originalOnline = window.navigator.onLine;
+
+  afterEach(() => {
+    localStorage.clear();
+    Object.defineProperty(window.navigator, 'onLine', { value: originalOnline, configurable: true });
+  });
+
+  test('searches cached and recent recipes when offline instead of failing', async () => {
+    localStorage.setItem('seasoned_recent_recipes', JSON.stringify([
+      { id: 'r-off-1', name: 'Offline Chickpea Curry', description: 'Warm spiced stew', ingredients: ['chickpeas'], instructions: ['Simmer.'] },
+    ]));
+    Object.defineProperty(window.navigator, 'onLine', { value: false, configurable: true });
+
+    renderApp();
+    setInputValue('chickpea');
+    pressEnter();
+
+    await waitFor(() => expect(screen.getByText('Offline Chickpea Curry')).toBeInTheDocument());
+    expect(screen.getByText(/Offline — searching saved & cached recipes/i)).toBeInTheDocument();
+  });
+});

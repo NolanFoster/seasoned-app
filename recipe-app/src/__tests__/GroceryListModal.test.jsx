@@ -557,4 +557,13 @@ describe('grocery modal a11y', () => {
     fireEvent.keyDown(document, { key: 'Tab', shiftKey: true });
     expect(document.activeElement).toBe(last);
   });
+
+  it('shows offline reassurance banner inside the grocery modal when navigator is offline', () => {
+    const originalOnline = window.navigator.onLine;
+    Object.defineProperty(window.navigator, 'onLine', { value: false, configurable: true });
+    renderModal();
+    expect(screen.getByRole('status')).toHaveTextContent(/Offline/i);
+    expect(screen.getByRole('status')).toHaveTextContent(/saved locally/i);
+    Object.defineProperty(window.navigator, 'onLine', { value: originalOnline, configurable: true });
+  });
 });

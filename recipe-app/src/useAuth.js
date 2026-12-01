@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 
 const AUTH_WORKER_URL = import.meta.env.VITE_AUTH_WORKER_URL
 const TOKEN_KEY = 'seasoned_auth_token'
@@ -110,46 +110,29 @@ export function useAuth() {
   const [user, setUser] = useState(null)
   const [token, setToken] = useState(null)
   const [loading, setLoading] = useState(true)
+  const needsRevalidationRef = useRef(false)
+  const tokenRef = useRef(null)
+  tokenRef.current = token
 
-  useEffect(() => {
-    const stored = getStoredAuth()
-    if (stored) {
-      validateToken(stored.token).then(async (valid) => {
-        if (valid) {
-          // Sliding expiration: renew the token on every app load
-          const refreshed = await refreshToken(stored.token)
-          const activeToken = refreshed ? refreshed.token : stored.token
-          const activeUser = refreshed ? refreshed.user : stored.user
-          storeAuth(activeToken, activeUser)
-          setToken(activeToken)
-          setUser(activeUser)
-        } else {
-          clearAuth()
-        }
-        setLoading(false)
-      })
-    } else {
-      setLoading(false)
-    }
-  }, [])
-
-  async function validateToken(t) {
-    if (!AUTH_WORKER_URL) return false
+  const validateToken = useCallback(async (t) => {
+    if (!AUTH_WORKER_URL) return 'invalid'
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return 'offline'
     try {
       const res = await fetch(`${AUTH_WORKER_URL}/auth/validate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ token: t }),
       })
-      if (!res.ok) return false
+      if (res.status === 401 || res.status === 403) return 'invalid'
+      if (!res.ok) return 'offline'
       const data = await res.json()
-      return data.success && data.valid
+      return data.success && data.valid ? 'valid' : 'invalid'
     } catch {
-      return false
+      return 'offline'
     }
-  }
+  }, [])
 
-  async function refreshToken(t) {
+  const refreshToken = useCallback(async (t) => {
     if (!AUTH_WORKER_URL) return null
     try {
       const res = await fetch(`${AUTH_WORKER_URL}/auth/refresh`, {
@@ -163,7 +146,82 @@ export function useAuth() {
     } catch {
       return null
     }
-  }
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    const stored = getStoredAuth()
+    if (!stored) {
+      setLoading(false)
+      return undefined
+    }
+
+    validateToken(stored.token).then(async (status) => {
+      if (cancelled) return
+      if (status === 'valid') {
+        // Sliding expiration: renew the token on every app load
+        const refreshed = await refreshToken(stored.token)
+        if (cancelled) return
+        const activeToken = refreshed ? refreshed.token : stored.token
+        const activeUser = refreshed ? refreshed.user : stored.user
+        storeAuth(activeToken, activeUser)
+        setToken(activeToken)
+        setUser(activeUser)
+        needsRevalidationRef.current = false
+      } else if (status === 'offline') {
+        // Keep the locally stored session usable when offline; revalidate once
+        // connectivity returns instead of locking the user out of saved data.
+        setToken(stored.token)
+        setUser(stored.user)
+        needsRevalidationRef.current = true
+      } else {
+        clearAuth()
+        needsRevalidationRef.current = false
+      }
+      setLoading(false)
+    })
+
+    return () => { cancelled = true }
+  }, [validateToken, refreshToken])
+
+  // When an offline session comes back online, revalidate and refresh the token
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined
+    let active = true
+
+    const handleOnline = async () => {
+      if (!needsRevalidationRef.current) return
+      const currentToken = tokenRef.current || getStoredAuth()?.token
+      const storedUser = getStoredAuth()?.user
+      if (!currentToken) return
+
+      const status = await validateToken(currentToken)
+      if (!active) return
+      if (status === 'valid') {
+        const refreshed = await refreshToken(currentToken)
+        if (!active) return
+        const nextToken = refreshed ? refreshed.token : currentToken
+        const nextUser = refreshed ? refreshed.user : storedUser
+        if (nextToken && nextUser) {
+          storeAuth(nextToken, nextUser)
+          setToken(nextToken)
+          setUser(nextUser)
+        }
+        needsRevalidationRef.current = false
+      } else if (status === 'invalid') {
+        clearAuth()
+        setToken(null)
+        setUser(null)
+        needsRevalidationRef.current = false
+      }
+    }
+
+    window.addEventListener('online', handleOnline)
+    return () => {
+      active = false
+      window.removeEventListener('online', handleOnline)
+    }
+  }, [validateToken, refreshToken])
 
   async function requestOTP(email) {
     const res = await fetch(`${AUTH_WORKER_URL}/otp/generate`, {
@@ -188,6 +246,7 @@ export function useAuth() {
       storeAuth(data.token, data.user)
       setToken(data.token)
       setUser(data.user)
+      needsRevalidationRef.current = false
     }
     return data
   }
@@ -232,6 +291,7 @@ export function useAuth() {
     storeAuth(completeData.token, completeData.user)
     setToken(completeData.token)
     setUser(completeData.user)
+    needsRevalidationRef.current = false
     return completeData
   }
 
@@ -265,6 +325,7 @@ export function useAuth() {
 
   const signOut = useCallback(() => {
     clearAuth()
+    needsRevalidationRef.current = false
     setToken(null)
     setUser(null)
   }, [])

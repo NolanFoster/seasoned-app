@@ -125,12 +125,42 @@ export function usePantry(token, userId, enabled = true, apiUrl = USER_MANAGEMEN
     }
   }, [apiUrl, enabled, persist, request, token, userId])
 
+  const syncPendingItems = useCallback(async () => {
+    if (!enabled || !token || !userId || !apiUrl) return
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return
+    const pendingLocal = itemsRef.current.filter((item) => String(item.id).startsWith('local-'))
+    if (pendingLocal.length > 0) {
+      for (const localItem of pendingLocal) {
+        try {
+          const body = await request('/me/pantry-items', {
+            method: 'POST',
+            body: JSON.stringify(itemPayload(localItem)),
+          })
+          const saved = normalizeItem(body.data || localItem)
+          persist(itemsRef.current.map((item) => (item.id === localItem.id ? saved : item)))
+          setSyncError('')
+        } catch (error) {
+          setSyncError(errorMessage(error))
+          return
+        }
+      }
+    }
+    await refresh()
+  }, [apiUrl, enabled, persist, refresh, request, token, userId])
+
   useEffect(() => {
     const cached = readCache(userId)
     itemsRef.current = cached
     setItems(cached)
     void refresh()
   }, [refresh, userId])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined
+    const handleOnline = () => { void syncPendingItems() }
+    window.addEventListener('online', handleOnline)
+    return () => window.removeEventListener('online', handleOnline)
+  }, [syncPendingItems])
 
   const addItem = useCallback(async (input) => {
     const optimistic = normalizeItem(itemPayload(input))

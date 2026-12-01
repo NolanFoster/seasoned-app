@@ -378,3 +378,69 @@ describe('in-flight saves', () => {
     expect(true).toBe(true);
   });
 });
+
+describe('offline sync on reconnect', () => {
+  const originalOnline = window.navigator.onLine;
+
+  afterEach(() => {
+    Object.defineProperty(window.navigator, 'onLine', { value: originalOnline, configurable: true });
+  });
+
+  it('queues offline grocery check-offs and meal plan edits and syncs when back online', async () => {
+    const state = {
+      plan: { mealPlan: {}, upNext: [], clientUpdatedAt: 100 },
+      grocery: { items: [{ id: 'g1', name: 'Apples', completed: false }], lastGeneratedAt: 100, clientUpdatedAt: 100 },
+    };
+    mockWorker(state);
+
+    renderPlanner({ token: 'token-a', userId: 'user-a' });
+    await settle();
+
+    // Go offline and toggle a grocery item + add a meal
+    Object.defineProperty(window.navigator, 'onLine', { value: false, configurable: true });
+    await act(async () => {
+      window.dispatchEvent(new Event('offline'));
+      controls.toggleItemCompletion('g1');
+      controls.addMeal('2026-04-02', 'dinner', { id: 'r20', name: 'Offline Tacos' });
+    });
+    await act(async () => { jest.advanceTimersByTime(PUSH_DEBOUNCE_MS); });
+    await settle();
+
+    expect(controls.hasPendingSync).toBe(true);
+    expect(state.grocery.items[0].completed).toBe(false);
+
+    // Reconnect -> pending changes flush automatically
+    Object.defineProperty(window.navigator, 'onLine', { value: true, configurable: true });
+    await act(async () => {
+      window.dispatchEvent(new Event('online'));
+    });
+    await settle();
+
+    await waitFor(() => expect(state.grocery.items[0].completed).toBe(true));
+    expect(state.plan.mealPlan['2026-04-02'].dinner[0].name).toBe('Offline Tacos');
+    expect(controls.hasPendingSync).toBe(false);
+    expect(screen.getByTestId('status')).toHaveTextContent('synced');
+  });
+
+  it('retries initial hydration when opened offline and later reconnected', async () => {
+    Object.defineProperty(window.navigator, 'onLine', { value: false, configurable: true });
+    const state = {
+      plan: { mealPlan: { '2026-04-03': day({ lunch: [{ id: 'r21', name: 'Cloud Salad' }] }) }, upNext: [], clientUpdatedAt: 500 },
+      grocery: { items: [{ id: 'g2', name: 'Spinach', completed: false }], lastGeneratedAt: 500, clientUpdatedAt: 500 },
+    };
+    mockWorker(state);
+
+    renderPlanner({ token: 'token-a', userId: 'user-a' });
+    await settle();
+    expect(screen.getByTestId('scheduled')).toHaveTextContent('');
+
+    Object.defineProperty(window.navigator, 'onLine', { value: true, configurable: true });
+    await act(async () => {
+      window.dispatchEvent(new Event('online'));
+    });
+    await settle();
+
+    await waitFor(() => expect(screen.getByTestId('scheduled')).toHaveTextContent('Cloud Salad'));
+    expect(screen.getByTestId('grocery')).toHaveTextContent('Spinach');
+  });
+});

@@ -123,4 +123,27 @@ describe('usePantry', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Remove rice' }))
     await waitFor(() => expect(screen.getByTestId('count')).toHaveTextContent('1'))
   })
-})
+
+  test('syncs local-only items created offline when connection returns', async () => {
+    global.fetch.mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('offline'));
+    Object.defineProperty(window.navigator, 'onLine', { value: false, configurable: true });
+
+    render(<PantryHarness />);
+    await waitFor(() => expect(screen.getByTestId('error')).toHaveTextContent('offline'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add rice' }));
+    await waitFor(() => expect(screen.getByTestId('count')).toHaveTextContent('1'));
+
+    Object.defineProperty(window.navigator, 'onLine', { value: true, configurable: true });
+    global.fetch.mockImplementation((url, options = {}) => {
+      if (options.method === 'POST') {
+        return Promise.resolve({ ok: true, status: 201, json: () => Promise.resolve({ success: true, data: { id: 99, name: 'Rice', location: 'pantry', tags: [] } }) });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ success: true, data: [{ id: 99, name: 'Rice', location: 'pantry', tags: [] }] }) });
+    });
+
+    window.dispatchEvent(new Event('online'));
+    await waitFor(() => expect(global.fetch).toHaveBeenCalledWith('https://test-user.example.com/me/pantry-items', expect.objectContaining({ method: 'POST' })));
+    Object.defineProperty(window.navigator, 'onLine', { value: true, configurable: true });
+  });
+});

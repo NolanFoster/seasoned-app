@@ -24,6 +24,7 @@ import { withAllergenSummary } from '../../shared/allergen-graph.js'
 import { analyzeProcessSafety } from '../../shared/food-process-safety.js'
 import { getExpiringPantryItems, isPantryItemExpired } from '../../shared/pantry-planning.js'
 import { buildRecipeUncertainty } from '../../shared/uncertainty.js'
+import { cacheRecipe, cacheRecipes, collectPlannedRecipes, searchCachedRecipes } from './utils/offlineRecipeCache.js'
 
 const SEARCH_DB_URL = import.meta.env.VITE_SEARCH_DB_URL
 const CLIPPER_API_URL = import.meta.env.VITE_CLIPPER_API_URL
@@ -331,7 +332,7 @@ export function annotateRecipeForProfile(recipe, profile, uncertaintyEnabled = f
 
 export default function App() {
   const auth = useAuth()
-  const { activeRecipe, setActiveRecipe, clearActiveRecipe, setSyncIdentity } = useMealPlan()
+  const { activeRecipe, setActiveRecipe, clearActiveRecipe, setSyncIdentity, mealPlan, upNext } = useMealPlan()
   const mealPlannerEnabled = useFlag('meal-planner')
   const culinaryProfileEnabled = useFlag('culinary-profile')
   const constraintGenerateEnabled = useFlag('constraint-generate')
@@ -406,6 +407,7 @@ export default function App() {
   const [retryAction, setRetryAction] = useState(null)
   const [searchResults, setSearchResults] = useState([])
   const [lastSearchQuery, setLastSearchQuery] = useState('')
+  const [offlineSearchNotice, setOfflineSearchNotice] = useState(false)
   const [showDropdown, setShowDropdown] = useState(false)
   const [activeOptionKey, setActiveOptionKey] = useState(null)
   const [saveState, setSaveState] = useState('idle') // idle | saving | saved | error
@@ -429,6 +431,17 @@ export default function App() {
     return 'idle'
   }
 
+  function searchOfflineRecipes(normalizedQuery) {
+    const localPool = [...recentRecipes, ...collectPlannedRecipes(mealPlan, upNext)]
+    const localMatches = searchCachedRecipes(normalizedQuery, localPool)
+    setSearchResults(localMatches)
+    setLastSearchQuery(normalizedQuery)
+    setOfflineSearchNotice(true)
+    setRetryAction(null)
+    setStatus('idle')
+    setShowDropdown(true)
+  }
+
   // --- Search ---
   async function doSearch(query) {
     const normalizedQuery = query?.trim() || ''
@@ -436,11 +449,18 @@ export default function App() {
 
     if (normalizedQuery.length < 2 || isValidUrl(normalizedQuery)) {
       setSearchResults([])
+      setOfflineSearchNotice(false)
       setShowDropdown(false)
       setActiveOptionKey(null)
       return
     }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setActiveOptionKey(null)
+      searchOfflineRecipes(normalizedQuery)
+      return
+    }
     setStatus('searching')
+    setOfflineSearchNotice(false)
     setRetryAction({ mode: 'search', query: normalizedQuery })
     setShowDropdown(true)
     setActiveOptionKey(null)
@@ -482,12 +502,19 @@ export default function App() {
         latestInputRef.current.trim() !== normalizedQuery
       ) return
 
-      setSearchResults(results.filter(Boolean))
+      const validResults = results.filter(Boolean)
+      cacheRecipes(validResults)
+      setSearchResults(validResults)
       setLastSearchQuery(normalizedQuery)
       setRetryAction(null)
     } catch (e) {
       if (requestId !== searchRequestIdRef.current) return
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        searchOfflineRecipes(normalizedQuery)
+        return
+      }
       setSearchResults([])
+      setOfflineSearchNotice(false)
       setShowDropdown(false)
       setActiveOptionKey(null)
       setRetryAction({ mode: 'search', query: normalizedQuery })
@@ -537,6 +564,7 @@ export default function App() {
   // Only fires on non-null values — clearing activeRecipe does not re-open the drawer.
   useEffect(() => {
     if (activeRecipe) {
+      cacheRecipe(activeRecipe)
       setIsDrawerOpen(false)
       setShowDropdown(false)
       setActiveOptionKey(null)
@@ -1313,6 +1341,11 @@ export default function App() {
           {/* Search dropdown */}
           {dropdownVisible && (
             <div className="dropdown" ref={dropdownRef}>
+              {offlineSearchNotice && isSearchView && (
+                <div className="dropdown-offline-note" role="status">
+                  Offline — searching saved &amp; cached recipes
+                </div>
+              )}
               {!isSearchView && recentRecipes.length > 0 && (
                 <div className="dropdown-section-label">
                   <span id="recent-recipes-label">Recently Viewed</span>

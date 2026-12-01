@@ -213,4 +213,27 @@ describe('useRecipeNotes', () => {
     await waitFor(() => expect(screen.getByTestId('bodies')).toHaveTextContent(''))
     expect(global.fetch).not.toHaveBeenCalled()
   })
-})
+
+  test('syncs local-only notes created offline when connection returns', async () => {
+    global.fetch.mockRejectedValue(new Error('offline'));
+    Object.defineProperty(window.navigator, 'onLine', { value: false, configurable: true });
+
+    render(<NotesHarness />);
+    await waitFor(() => expect(screen.getByTestId('error')).toHaveTextContent('offline'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(screen.getByTestId('bodies')).toHaveTextContent('New note'));
+
+    Object.defineProperty(window.navigator, 'onLine', { value: true, configurable: true });
+    global.fetch.mockImplementation((url, options = {}) => {
+      if (options.method === 'POST') {
+        return Promise.resolve({ ok: true, status: 201, json: () => Promise.resolve({ success: true, data: { ...listedNote, id: 88, body: 'New note' } }) });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ success: true, data: [{ ...listedNote, id: 88, body: 'New note' }] }) });
+    });
+
+    window.dispatchEvent(new Event('online'));
+    await waitFor(() => expect(global.fetch).toHaveBeenCalledWith('https://test-user.example.com/me/recipe-notes', expect.objectContaining({ method: 'POST' })));
+    Object.defineProperty(window.navigator, 'onLine', { value: true, configurable: true });
+  });
+});
