@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useId } from 'react'
+import { createPortal } from 'react-dom'
 import CookingNavigator from './CookingNavigator.jsx'
 import { useFlag } from './flaggly.js'
 import RecipeCardDisplay, { parseDuration } from './RecipeCardDisplay.jsx'
@@ -52,17 +53,16 @@ export default function RecipeCard({
   const [viewingSideRecipe, setViewingSideRecipe] = useState(null)
   const [cookBlocked, setCookBlocked] = useState(false)
   const [wakeLockActive, setWakeLockActive] = useState(false)
-  // null | 'remix' | 'options'
-  const [openMenu, setOpenMenu] = useState(null)
+  const [menuOpen, setMenuOpen] = useState(false)
   const [showDaySelector, setShowDaySelector] = useState(false)
-  // null | 'success' | 'error'
+  // null | 'success' | 'error' | 'blocked' | 'process-blocked' | 'uncertainty-blocked'
   const [plannerFeedback, setPlannerFeedback] = useState(null)
   const plannerFeedbackTimerRef = useRef(null)
   const cookBlockedTimerRef = useRef(null)
   const wakeLockRef = useRef(null)
   const wakeLockTimerRef = useRef(null)
-  const menusRef = useRef(null)
-  const menuTriggerRefs = useRef({})
+  const menuContainerRef = useRef(null)
+  const menuTriggerRef = useRef(null)
   const menuIdPrefix = useId()
 
   const mealPlanContext = useMealPlan()
@@ -95,6 +95,11 @@ export default function RecipeCard({
   const isStored = Boolean(recipe?.id) && saveState !== 'saving'
   const canEdit = Boolean(recipeEditingEnabled && onEdit && isStored)
   const canAnnotate = Boolean(recipeNotesEnabled && onOpenNotes && isStored)
+  const showAdaptAction = Boolean(recipeAdaptEnabled && onAdapt)
+  const showEditAction = Boolean(recipeEditingEnabled && onEdit)
+  const showNotesAction = Boolean(recipeNotesEnabled && onOpenNotes)
+  const hasCustomizeGroup = Boolean(elevateRecipeEnabled || showAdaptAction || showEditAction || showNotesAction)
+  const hasWakeLock = typeof navigator !== 'undefined' && 'wakeLock' in navigator
 
   const recipeDurationMins =
     parseDurationToMinutes(recipe.prep_time) + parseDurationToMinutes(recipe.cook_time)
@@ -136,7 +141,7 @@ export default function RecipeCard({
     }
   }
 
-  // Release on unmount; clear planner feedback timer
+  // Release on unmount; clear feedback timers
   useEffect(() => () => {
     releaseWakeLock()
     clearTimeout(plannerFeedbackTimerRef.current)
@@ -170,7 +175,7 @@ export default function RecipeCard({
 
   function handleDaySelected(dateString, mealType) {
     setShowDaySelector(false)
-    setOpenMenu(null)
+    setMenuOpen(false)
     if (hasUnresolvedAllergenConflict || hasBlockedProcessHazard || uncertainSafety) {
       setPlannerFeedback(hasUnresolvedAllergenConflict ? 'blocked' : hasBlockedProcessHazard ? 'process-blocked' : 'uncertainty-blocked')
     } else {
@@ -186,9 +191,8 @@ export default function RecipeCard({
   }
 
   function closeMenu({ restoreFocus = false } = {}) {
-    const trigger = menuTriggerRefs.current[openMenu]
-    setOpenMenu(null)
-    if (restoreFocus) trigger?.focus()
+    setMenuOpen(false)
+    if (restoreFocus) menuTriggerRef.current?.focus()
   }
 
   function handleMenuKeyDown(e) {
@@ -198,7 +202,7 @@ export default function RecipeCard({
       return
     }
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return
-    const items = [...(e.currentTarget.querySelectorAll('[role="menuitem"]') || [])]
+    const items = [...(e.currentTarget.querySelectorAll('[role="menuitem"]:not(:disabled)') || [])]
     if (!items.length) return
     e.preventDefault()
     const currentIndex = items.indexOf(document.activeElement)
@@ -212,252 +216,258 @@ export default function RecipeCard({
     items[nextIndex].focus()
   }
 
-  // Close menus on outside click and move focus into an opened menu.
+  // Close menu on outside click and move focus to the first enabled item.
   useEffect(() => {
-    if (!openMenu) return
+    if (!menuOpen) return
     function handleClick(e) {
-      if (menusRef.current && !menusRef.current.contains(e.target)) {
+      if (menuContainerRef.current && !menuContainerRef.current.contains(e.target)) {
         closeMenu()
       }
     }
     document.addEventListener('mousedown', handleClick)
-    const firstItem = menusRef.current?.querySelector('[role="menuitem"]')
+    const firstItem = menuContainerRef.current?.querySelector('[role="menuitem"]:not(:disabled)')
     firstItem?.focus()
     return () => document.removeEventListener('mousedown', handleClick)
-  }, [openMenu])
+  }, [menuOpen])
 
-  return (
-    <div className="recipe-card">
-      <div className="card-menus" ref={menusRef}>
-        {/* Remix menu */}
-        {(elevateRecipeEnabled || (recipeAdaptEnabled && onAdapt)) && (
-        <div className="action-menu">
-          <button
-            ref={(node) => { menuTriggerRefs.current.remix = node }}
-            className="action-menu-btn"
-            onClick={() => setOpenMenu(o => o === 'remix' ? null : 'remix')}
-            title="Remix with AI"
-            aria-label="Remix with AI"
-            aria-haspopup="menu"
-            aria-expanded={openMenu === 'remix'}
-            aria-controls={openMenu === 'remix' ? `${menuIdPrefix}-remix-menu` : undefined}
-          >
-            <svg viewBox="0 0 24 24" fill="currentColor">
-              <path d="M12 1l2.5 8.5L23 12l-8.5 2.5L12 23l-2.5-8.5L1 12l8.5-2.5z"/>
-            </svg>
-          </button>
-          {openMenu === 'remix' && (
-            <div id={`${menuIdPrefix}-remix-menu`} className="action-menu-dropdown" role="menu" aria-label="Remix actions" onKeyDown={handleMenuKeyDown}>
-              <button
-                className="action-menu-item elevate-item"
-                role="menuitem"
-                onClick={() => { if (!isElevating) { onElevate(); closeMenu({ restoreFocus: true }); } }}
-                disabled={isElevating}
-                title="Elevate this recipe with AI — improve instructions, suggest variations, add tips"
-              >
-                {isElevating ? (
-                  <svg className="spinner" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                    <path d="M21 12a9 9 0 11-6.219-8.56"/>
-                  </svg>
-                ) : (
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                    <path d="M5 3l14 9-14 9V3z"/>
-                  </svg>
-                )}
-                {isElevating ? 'Elevating…' : 'Elevate'}
-              </button>
-              {recipeAdaptEnabled && onAdapt && (
-                <button
-                  className="action-menu-item adapt-item"
-                  role="menuitem"
-                  onClick={() => { if (!isAdapting) { onAdapt(); closeMenu({ restoreFocus: true }); } }}
-                  disabled={isAdapting}
-                  title="Adapt this recipe to your diet, time, or equipment"
-                >
-                  {isAdapting ? (
-                    <svg className="spinner" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                      <path d="M21 12a9 9 0 11-6.219-8.56"/>
-                    </svg>
-                  ) : (
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                      <path d="M4 7h16M4 12h10M4 17h16"/>
-                      <circle cx="17" cy="12" r="2"/>
-                    </svg>
-                  )}
-                  {isAdapting ? 'Adapting…' : 'Adapt'}
-                </button>
-              )}
-            </div>
-          )}
-        </div>
-        )}
+  const primaryActions = (
+    <button
+      type="button"
+      className={`recipe-save-btn${saveState === 'saved' ? ' saved' : saveState === 'saving' ? ' saving' : saveState === 'error' ? ' error' : ''}`}
+      onClick={() => { if (saveState !== 'saving' && saveState !== 'saved' && onSave) onSave() }}
+      disabled={saveState === 'saving' || saveState === 'saved'}
+      title={saveState === 'saved' ? 'Recipe saved' : 'Save recipe'}
+      aria-label={saveState === 'saved' ? 'Recipe saved' : saveState === 'saving' ? 'Saving recipe' : 'Save recipe'}
+      aria-pressed={saveState === 'saved'}
+    >
+      {saveState === 'saving' ? (
+        <svg className="spinner" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+          <path d="M21 12a9 9 0 11-6.219-8.56"/>
+        </svg>
+      ) : saveState === 'saved' ? (
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M5 3a2 2 0 00-2 2v16l9-4 9 4V5a2 2 0 00-2-2H5z"/>
+        </svg>
+      ) : (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+          <path d="M19 21l-7-3-7 3V5a2 2 0 012-2h10a2 2 0 012 2v16z"/>
+        </svg>
+      )}
+      <span>{saveState === 'saved' ? 'Saved' : saveState === 'saving' ? 'Saving…' : 'Save'}</span>
+    </button>
+  )
 
-        {/* More options menu */}
-        <div className="action-menu">
-          <button
-            ref={(node) => { menuTriggerRefs.current.options = node }}
-            className="action-menu-btn"
-            onClick={() => setOpenMenu(o => o === 'options' ? null : 'options')}
-            title="More options"
-            aria-label="More recipe options"
-            aria-haspopup="menu"
-            aria-expanded={openMenu === 'options'}
-            aria-controls={openMenu === 'options' ? `${menuIdPrefix}-options-menu` : undefined}
+  const utilityActions = (
+    <>
+      <div className="action-menu" ref={menuContainerRef}>
+        <button
+          ref={menuTriggerRef}
+          type="button"
+          className="action-menu-btn"
+          onClick={() => setMenuOpen((open) => !open)}
+          title="More options"
+          aria-label="More recipe options"
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          aria-controls={menuOpen ? `${menuIdPrefix}-options-menu` : undefined}
+        >
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/>
+          </svg>
+        </button>
+        {menuOpen && (
+          <div
+            id={`${menuIdPrefix}-options-menu`}
+            className="action-menu-dropdown action-menu-dropdown--grouped"
+            role="menu"
+            aria-label="Recipe actions"
+            onKeyDown={handleMenuKeyDown}
           >
-            <svg viewBox="0 0 24 24" fill="currentColor">
-              <circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/>
-            </svg>
-          </button>
-          {openMenu === 'options' && (
-            <div id={`${menuIdPrefix}-options-menu`} className="action-menu-dropdown" role="menu" aria-label="Recipe actions" onKeyDown={handleMenuKeyDown}>
-              <button
-                className="action-menu-item"
-                role="menuitem"
-                onClick={() => { closeMenu({ restoreFocus: true }); onClose(); }}
-                title="Close"
-              >
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M18 6L6 18M6 6l12 12"/>
-                </svg>
-                Close
-              </button>
-              <button
-                className="action-menu-item"
-                role="menuitem"
-                onClick={() => {
-                  closeMenu({ restoreFocus: true })
-                  window.print()
-                }}
-                title="Print this recipe"
-              >
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <polyline points="6 9 6 2 18 2 18 9"/>
-                  <path d="M6 18H4a2 2 0 01-2-2v-5a2 2 0 012-2h16a2 2 0 012 2v5a2 2 0 01-2 2h-2"/>
-                  <rect x="6" y="14" width="12" height="8"/>
-                </svg>
-                Print
-              </button>
-              <button
-                className="action-menu-item"
-                role="menuitem"
-                onClick={() => { closeMenu({ restoreFocus: true }); setShowDaySelector(true) }}
-                disabled={!canAddToPlanner}
-                title={
-                  canAddToPlanner
-                    ? 'Add to meal planner'
-                    : hasUnresolvedAllergenConflict
-                      ? 'Resolve the allergen warning before adding to the planner'
-                      : hasBlockedProcessHazard
-                        ? 'This technique is blocked by the food-process safety check'
-                        : uncertainSafety
-                          ? 'Review the recipe safety information before planning it'
-                          : !mealPlannerEnabled
+            {/* Group 1: Plan, share, and print */}
+            <button
+              type="button"
+              className="action-menu-item"
+              role="menuitem"
+              onClick={() => { closeMenu({ restoreFocus: true }); setShowDaySelector(true) }}
+              disabled={!canAddToPlanner}
+              title={
+                canAddToPlanner
+                  ? 'Add to meal planner'
+                  : hasUnresolvedAllergenConflict
+                    ? 'Resolve the allergen warning before adding to the planner'
+                    : hasBlockedProcessHazard
+                      ? 'This technique is blocked by the food-process safety check'
+                      : uncertainSafety
+                        ? 'Review the recipe safety information before planning it'
+                        : !mealPlannerEnabled
                           ? 'Meal planner is off'
                           : 'Meal planner unavailable'
-                }
-              >
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <rect x="3" y="4" width="18" height="18" rx="2" ry="2"/>
-                  <line x1="16" y1="2" x2="16" y2="6"/>
-                  <line x1="8" y1="2" x2="8" y2="6"/>
-                  <line x1="3" y1="10" x2="21" y2="10"/>
-                  <line x1="12" y1="14" x2="12" y2="18"/>
-                  <line x1="10" y1="16" x2="14" y2="16"/>
-                </svg>
-                Add to Planner
-              </button>
-              {recipeEditingEnabled && onEdit && (
-                <button
-                  className="action-menu-item"
-                  role="menuitem"
-                  onClick={() => { closeMenu({ restoreFocus: true }); onEdit() }}
-                  disabled={!canEdit}
-                  title={canEdit ? 'Edit this recipe' : 'Save this recipe before editing it'}
-                >
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                    <path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/>
-                    <path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/>
-                  </svg>
-                  Edit
-                </button>
-              )}
-              {recipeNotesEnabled && onOpenNotes && (
-                <button
-                  className="action-menu-item"
-                  role="menuitem"
-                  onClick={() => { closeMenu({ restoreFocus: true }); onOpenNotes() }}
-                  disabled={!canAnnotate}
-                  title={canAnnotate ? 'Your private notes on this recipe' : 'Save this recipe before adding notes'}
-                >
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                    <path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/>
-                    <path d="M14 2v6h6M8 13h8M8 17h5"/>
-                  </svg>
-                  Notes
-                  {noteCount > 0 && <span className="action-menu-count">{noteCount}</span>}
-                </button>
-              )}
+              }
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="18" rx="2" ry="2"/>
+                <line x1="16" y1="2" x2="16" y2="6"/>
+                <line x1="8" y1="2" x2="8" y2="6"/>
+                <line x1="3" y1="10" x2="21" y2="10"/>
+                <line x1="12" y1="14" x2="12" y2="18"/>
+                <line x1="10" y1="16" x2="14" y2="16"/>
+              </svg>
+              Add to Planner
+            </button>
+            {shareUrl && (
               <button
-                className={`action-menu-item${saveState === 'saved' ? ' saved' : saveState === 'error' ? ' error' : ''}`}
+                type="button"
+                className={`action-menu-item${shareCopied ? ' copied' : ''}`}
                 role="menuitem"
-                onClick={() => { if (saveState !== 'saving' && saveState !== 'saved') { onSave(); closeMenu({ restoreFocus: true }); } }}
-                disabled={saveState === 'saving' || saveState === 'saved'}
-                title={saveState === 'saved' ? 'Recipe saved' : 'Save recipe'}
+                onClick={() => {
+                  const copyToClipboard = () => {
+                    navigator.clipboard.writeText(shareUrl).then(() => {
+                      setShareCopied(true)
+                      setTimeout(() => setShareCopied(false), 2000)
+                    })
+                  }
+                  if (navigator.share) {
+                    navigator.share({ title: recipe.name, url: shareUrl }).catch(copyToClipboard)
+                  } else {
+                    copyToClipboard()
+                  }
+                }}
+                title={shareCopied ? 'Copied!' : 'Share recipe'}
               >
-                {saveState === 'saving' ? (
-                  <svg className="spinner" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                    <path d="M21 12a9 9 0 11-6.219-8.56"/>
-                  </svg>
-                ) : saveState === 'saved' ? (
-                  <svg viewBox="0 0 24 24" fill="currentColor">
-                    <path d="M5 3a2 2 0 00-2 2v16l9-4 9 4V5a2 2 0 00-2-2H5z"/>
+                {shareCopied ? (
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" aria-hidden="true">
+                    <path d="M20 6L9 17l-5-5"/>
                   </svg>
                 ) : (
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                    <path d="M19 21l-7-3-7 3V5a2 2 0 012-2h10a2 2 0 012 2v16z"/>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                    <path d="M4 12v8a2 2 0 002 2h12a2 2 0 002-2v-8M16 6l-4-4-4 4M12 2v13"/>
                   </svg>
                 )}
-                {saveState === 'saved' ? 'Saved' : saveState === 'saving' ? 'Saving…' : 'Save'}
+                {shareCopied ? 'Copied!' : 'Share'}
               </button>
-              {shareUrl && (
-                <button
-                  className={`action-menu-item${shareCopied ? ' copied' : ''}`}
-                  role="menuitem"
-                  onClick={() => {
-                    const copyToClipboard = () => {
-                      navigator.clipboard.writeText(shareUrl).then(() => {
-                        setShareCopied(true)
-                        setTimeout(() => setShareCopied(false), 2000)
-                      })
-                    }
-                    if (navigator.share) {
-                      navigator.share({ title: recipe.name, url: shareUrl }).catch(copyToClipboard)
-                    } else {
-                      copyToClipboard()
-                    }
-                  }}
-                  title={shareCopied ? 'Copied!' : 'Share recipe'}
-                >
-                  {shareCopied ? (
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                      <path d="M20 6L9 17l-5-5"/>
+            )}
+            <button
+              type="button"
+              className="action-menu-item"
+              role="menuitem"
+              onClick={() => {
+                closeMenu({ restoreFocus: true })
+                window.print()
+              }}
+              title="Print this recipe"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                <polyline points="6 9 6 2 18 2 18 9"/>
+                <path d="M6 18H4a2 2 0 01-2-2v-5a2 2 0 012-2h16a2 2 0 012 2v5a2 2 0 01-2 2h-2"/>
+                <rect x="6" y="14" width="12" height="8"/>
+              </svg>
+              Print
+            </button>
+
+            {/* Group 2: AI remix, edit, and notes */}
+            {hasCustomizeGroup && (
+              <>
+                <div className="action-menu-divider" role="separator" />
+                {elevateRecipeEnabled && (
+                  <button
+                    type="button"
+                    className="action-menu-item elevate-item"
+                    role="menuitem"
+                    onClick={() => { if (!isElevating) { onElevate?.(); closeMenu({ restoreFocus: true }); } }}
+                    disabled={isElevating}
+                    title="Elevate this recipe with AI — improve instructions, suggest variations, add tips"
+                  >
+                    {isElevating ? (
+                      <svg className="spinner" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                        <path d="M21 12a9 9 0 11-6.219-8.56"/>
+                      </svg>
+                    ) : (
+                      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                        <path d="M12 2l2.2 6.8L21 11l-6.8 2.2L12 20l-2.2-6.8L3 11l6.8-2.2z"/>
+                      </svg>
+                    )}
+                    {isElevating ? 'Elevating…' : 'Elevate'}
+                  </button>
+                )}
+                {showAdaptAction && (
+                  <button
+                    type="button"
+                    className="action-menu-item adapt-item"
+                    role="menuitem"
+                    onClick={() => { if (!isAdapting) { onAdapt(); closeMenu({ restoreFocus: true }); } }}
+                    disabled={isAdapting}
+                    title="Adapt this recipe to your diet, time, or equipment"
+                  >
+                    {isAdapting ? (
+                      <svg className="spinner" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                        <path d="M21 12a9 9 0 11-6.219-8.56"/>
+                      </svg>
+                    ) : (
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                        <path d="M4 7h16M4 12h10M4 17h16"/>
+                        <circle cx="17" cy="12" r="2"/>
+                      </svg>
+                    )}
+                    {isAdapting ? 'Adapting…' : 'Adapt'}
+                  </button>
+                )}
+                {showEditAction && (
+                  <button
+                    type="button"
+                    className="action-menu-item"
+                    role="menuitem"
+                    onClick={() => { closeMenu({ restoreFocus: true }); onEdit() }}
+                    disabled={!canEdit}
+                    title={canEdit ? 'Edit this recipe' : 'Save this recipe before editing it'}
+                  >
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                      <path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/>
+                      <path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/>
                     </svg>
-                  ) : (
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                      <path d="M4 12v8a2 2 0 002 2h12a2 2 0 002-2v-8M16 6l-4-4-4 4M12 2v13"/>
+                    Edit
+                  </button>
+                )}
+                {showNotesAction && (
+                  <button
+                    type="button"
+                    className="action-menu-item"
+                    role="menuitem"
+                    onClick={() => { closeMenu({ restoreFocus: true }); onOpenNotes() }}
+                    disabled={!canAnnotate}
+                    title={canAnnotate ? 'Your private notes on this recipe' : 'Save this recipe before adding notes'}
+                  >
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                      <path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/>
+                      <path d="M14 2v6h6M8 13h8M8 17h5"/>
                     </svg>
-                  )}
-                  {shareCopied ? 'Copied!' : 'Share'}
-                </button>
-              )}
-              {'wakeLock' in navigator && (
+                    Notes
+                    {noteCount > 0 && <span className="action-menu-count">{noteCount}</span>}
+                  </button>
+                )}
+              </>
+            )}
+
+            {/* Group 3: Display preference */}
+            {hasWakeLock && (
+              <>
+                <div className="action-menu-divider" role="separator" />
                 <button
+                  type="button"
                   className={`action-menu-item${wakeLockActive ? ' active' : ''}`}
                   role="menuitem"
                   onClick={handleWakeLockToggle}
                   title={wakeLockActive ? 'Screen is staying on – tap to disable' : 'Keep screen on while cooking'}
                 >
-                  <span className="wake-lock-icon">{wakeLockActive ? '☀️' : '🌙'}</span>
+                  {wakeLockActive ? (
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                      <circle cx="12" cy="12" r="4"/>
+                      <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>
+                    </svg>
+                  ) : (
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                      <path d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/>
+                    </svg>
+                  )}
                   {wakeLockActive ? (
                     <>
                       Screen on
@@ -465,15 +475,103 @@ export default function RecipeCard({
                     </>
                   ) : 'Keep awake'}
                 </button>
-              )}
-            </div>
-          )}
-        </div>
+              </>
+            )}
+          </div>
+        )}
       </div>
+      <button
+        type="button"
+        className="recipe-close-btn"
+        onClick={onClose}
+        title="Close"
+        aria-label="Close recipe"
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+          <path d="M18 6L6 18M6 6l12 12"/>
+        </svg>
+      </button>
+    </>
+  )
 
+  const toastPortal = (cookBlocked || plannerFeedback) ? (
+    <>
+      {cookBlocked && (
+        <div className="planner-feedback planner-feedback--process-blocked" role="alert">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" width="16" height="16" aria-hidden="true">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+          <span>Cooking mode is unavailable: follow a tested process from the safety notice above.</span>
+          <button
+            type="button"
+            className="planner-feedback-dismiss"
+            onClick={() => setCookBlocked(false)}
+            aria-label="Dismiss alert"
+          >×</button>
+        </div>
+      )}
+
+      {plannerFeedback && (
+        <div
+          className={`planner-feedback planner-feedback--${plannerFeedback}`}
+          role="status"
+          aria-live="polite"
+        >
+          {plannerFeedback === 'success' ? (
+            <>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" width="16" height="16" aria-hidden="true">
+                <path d="M20 6L9 17l-5-5"/>
+              </svg>
+              <span>Added to planner</span>
+            </>
+          ) : plannerFeedback === 'blocked' ? (
+            <>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" width="16" height="16" aria-hidden="true">
+                <path d="M18 6L6 18M6 6l12 12"/>
+              </svg>
+              <span>Resolve the allergen warning before planning this recipe</span>
+            </>
+          ) : plannerFeedback === 'process-blocked' ? (
+            <>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" width="16" height="16" aria-hidden="true">
+                <path d="M18 6L6 18M6 6l12 12"/>
+              </svg>
+              <span>This technique is blocked by the food-process safety check</span>
+            </>
+          ) : plannerFeedback === 'uncertainty-blocked' ? (
+            <>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" width="16" height="16" aria-hidden="true">
+                <path d="M12 9v4M12 17h.01"/>
+                <path d="M10.3 3.8 2.7 17a2 2 0 0 0 1.7 3h15.2a2 2 0 0 0 1.7-3L13.7 3.8a2 2 0 0 0-3.4 0z"/>
+              </svg>
+              <span>Review the recipe safety information before planning it</span>
+            </>
+          ) : (
+            <>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" width="16" height="16" aria-hidden="true">
+                <path d="M18 6L6 18M6 6l12 12"/>
+              </svg>
+              <span>Could not add to planner</span>
+            </>
+          )}
+          <button
+            type="button"
+            className="planner-feedback-dismiss"
+            onClick={() => setPlannerFeedback(null)}
+            aria-label="Dismiss notification"
+          >×</button>
+        </div>
+      )}
+    </>
+  ) : null
+
+  return (
+    <div className="recipe-card">
       <RecipeCardDisplay
         recipe={recipe}
         onCookClick={handleCookClick}
+        primaryActions={primaryActions}
+        utilityActions={utilityActions}
         onSelectSide={(sideRecipe) => setViewingSideRecipe(sideRecipe)}
         pairedSides={pairings.sides}
         pairingsPending={pairings.pending}
@@ -515,15 +613,6 @@ export default function RecipeCard({
         </div>
       )}
 
-      {cookBlocked && (
-        <div className="planner-feedback planner-feedback--process-blocked" role="alert">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" width="16" height="16">
-            <path d="M18 6L6 18M6 6l12 12"/>
-          </svg>
-          Cooking mode is unavailable: follow a tested process from the safety notice above.
-        </div>
-      )}
-
       {isCooking && (
         <CookingNavigator
           recipe={recipe}
@@ -547,57 +636,7 @@ export default function RecipeCard({
         />
       )}
 
-      {plannerFeedback && (
-        <div
-          className={`planner-feedback planner-feedback--${plannerFeedback}`}
-          role="status"
-          aria-live="polite"
-        >
-          {plannerFeedback === 'success' ? (
-            <>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" width="16" height="16">
-                <path d="M20 6L9 17l-5-5"/>
-              </svg>
-              Added to planner
-            </>
-          ) : plannerFeedback === 'blocked' ? (
-            <>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" width="16" height="16">
-                <path d="M18 6L6 18M6 6l12 12"/>
-              </svg>
-              Resolve the allergen warning before planning this recipe
-            </>
-          ) : plannerFeedback === 'process-blocked' ? (
-            <>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" width="16" height="16">
-                <path d="M18 6L6 18M6 6l12 12"/>
-              </svg>
-              This technique is blocked by the food-process safety check
-            </>
-          ) : plannerFeedback === 'uncertainty-blocked' ? (
-            <>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" width="16" height="16">
-                <path d="M12 9v4M12 17h.01"/>
-                <path d="M10.3 3.8 2.7 17a2 2 0 0 0 1.7 3h15.2a2 2 0 0 0 1.7-3L13.7 3.8a2 2 0 0 0-3.4 0z"/>
-              </svg>
-              Review the recipe safety information before planning it
-            </>
-          ) : (
-            <>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" width="16" height="16">
-                <path d="M18 6L6 18M6 6l12 12"/>
-              </svg>
-              Could not add to planner
-            </>
-          )}
-          <button
-            type="button"
-            className="planner-feedback-dismiss"
-            onClick={() => setPlannerFeedback(null)}
-            aria-label="Dismiss notification"
-          >×</button>
-        </div>
-      )}
+      {toastPortal && (typeof document !== 'undefined' ? createPortal(toastPortal, document.body) : toastPortal)}
     </div>
   )
 }

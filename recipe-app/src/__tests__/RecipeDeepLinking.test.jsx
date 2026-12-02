@@ -148,8 +148,7 @@ describe('Recipe deep-linking: state isolation', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /View Spaghetti Carbonara/i }));
 
-    // RecipeCard is now showing; open the options menu and click Close
-    fireEvent.click(screen.getByTitle('More options'));
+    // RecipeCard is now showing; Close is directly visible in the header
     fireEvent.click(screen.getByTitle('Close'));
 
     // RecipeCard should be gone and drawer should stay closed

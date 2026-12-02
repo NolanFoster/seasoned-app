@@ -655,6 +655,8 @@ export default function RecipeCardDisplay({
   recipe,
   onCookClick,
   cookBtnId,
+  primaryActions = null,
+  utilityActions = null,
   onSelectSide,
   onCookTogether,
   pairedSides,
@@ -708,6 +710,16 @@ export default function RecipeCardDisplay({
 
   const qualityScore = qualityBar?.score ?? provenance?.qualityScore
   const safetyFlagged = pinAllergen || pinProcess || showProcessWarning
+  const showCookAction = Boolean(onCookClick && instructions.length > 0)
+  const hasPrimaryActions = showCookAction || Boolean(primaryActions)
+  const hasHeaderActions = hasPrimaryActions || Boolean(utilityActions)
+  const hasMeta = Boolean(
+    recipe.prep_time
+      || recipe.cook_time
+      || recipe.recipe_yield
+      || recipe.ingredients?.length > 0
+      || (recipe.source_url && recipe.source !== 'ai_generated')
+  )
 
   return (
     <>
@@ -720,6 +732,35 @@ export default function RecipeCardDisplay({
             </span>
           )}
         </div>
+        {hasHeaderActions && (
+          <div className="recipe-header-actions">
+            {hasPrimaryActions && (
+              <div className="recipe-primary-actions">
+                {showCookAction && (
+                  <button
+                    id={cookBtnId}
+                    type="button"
+                    className="cook-btn"
+                    onClick={onCookClick}
+                    title="Step-by-step cooking mode"
+                    aria-label="Start step-by-step cooking mode"
+                  >
+                    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                      <path d="M7 4v16l13-8L7 4z"/>
+                    </svg>
+                    Cook
+                  </button>
+                )}
+                {primaryActions}
+              </div>
+            )}
+            {utilityActions && (
+              <div className="recipe-utility-actions">
+                {utilityActions}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       <RecipeImage recipe={recipe} />
@@ -738,47 +779,34 @@ export default function RecipeCardDisplay({
       )}
       <UncertaintyBanner summary={recipe.uncertaintySummary} />
 
-      <div className="recipe-meta">
-        {recipe.prep_time && (
-          <span className="recipe-meta-pill"><strong>Prep</strong> {parseDuration(recipe.prep_time)}</span>
-        )}
-        {recipe.cook_time && (
-          <span className="recipe-meta-pill"><strong>Cook</strong> {parseDuration(recipe.cook_time)}</span>
-        )}
-        {recipe.recipe_yield && (
-          <span className="recipe-meta-pill"><strong>Serves</strong> {recipe.recipe_yield}</span>
-        )}
-        {recipe.ingredients?.length > 0 && (() => {
-          const costInfo = estimateRecipeCost(recipe)
-          return (
-            <span
-              className="recipe-meta-pill"
-              title={costInfo.disclaimer}
-              style={{ cursor: 'help' }}
-            >
-              <strong>Est. Cost</strong> ${costInfo.estimatedCostPerServingUsd.toFixed(2)}/serving ({costInfo.costBand === 'low' ? '$' : costInfo.costBand === 'medium' ? '$$' : '$$$'})
-            </span>
-          )
-        })()}
-        {recipe.source_url && recipe.source !== 'ai_generated' && (
-          <a className="source-link" href={recipe.source_url} target="_blank" rel="noopener noreferrer">Source ↗</a>
-        )}
-        {instructions.length > 0 && (
-          <button
-            id={cookBtnId}
-            className="cook-btn"
-            onClick={onCookClick}
-            title="Step-by-step cooking mode"
-            aria-label="Start step-by-step cooking mode"
-            style={{ marginLeft: 'auto' }}
-          >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M5 3l14 9-14 9V3z"/>
-            </svg>
-            Cook
-          </button>
-        )}
-      </div>
+      {hasMeta && (
+        <div className="recipe-meta">
+          {recipe.prep_time && (
+            <span className="recipe-meta-pill"><strong>Prep</strong> {parseDuration(recipe.prep_time)}</span>
+          )}
+          {recipe.cook_time && (
+            <span className="recipe-meta-pill"><strong>Cook</strong> {parseDuration(recipe.cook_time)}</span>
+          )}
+          {recipe.recipe_yield && (
+            <span className="recipe-meta-pill"><strong>Serves</strong> {recipe.recipe_yield}</span>
+          )}
+          {recipe.ingredients?.length > 0 && (() => {
+            const costInfo = estimateRecipeCost(recipe)
+            return (
+              <span
+                className="recipe-meta-pill"
+                title={costInfo.disclaimer}
+                style={{ cursor: 'help' }}
+              >
+                <strong>Est. Cost</strong> ${costInfo.estimatedCostPerServingUsd.toFixed(2)}/serving ({costInfo.costBand === 'low' ? '$' : costInfo.costBand === 'medium' ? '$$' : '$$$'})
+              </span>
+            )
+          })()}
+          {recipe.source_url && recipe.source !== 'ai_generated' && (
+            <a className="source-link" href={recipe.source_url} target="_blank" rel="noopener noreferrer">Source ↗</a>
+          )}
+        </div>
+      )}
 
       {/* The recipe itself — ingredients and instructions lead the card. */}
       <div className="recipe-body">
