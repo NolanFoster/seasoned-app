@@ -187,14 +187,15 @@ describe('Generation request builder', () => {
   })
 
   test('includes a bounded pantry ingredient snapshot only when requested', () => {
+    const futureExpiry = new Date(Date.now() + 7 * 86400_000).toISOString().slice(0, 10)
     expect(buildGenerationRequest({
       dishName: 'Chickpea bowl',
       overrides: { usePantry: true },
       pantryPlannerEnabled: true,
-      pantryItems: [{ id: 1, name: 'chickpeas', quantity: 2, unit: 'cans', expiresOn: '2026-12-01', tags: ['staple'] }],
+      pantryItems: [{ id: 1, name: 'chickpeas', quantity: 2, unit: 'cans', expiresOn: futureExpiry, tags: ['staple'] }],
     })).toMatchObject({
       usePantry: true,
-      pantryIngredients: [{ name: 'chickpeas', quantity: 2, unit: 'cans', expiresOn: '2026-12-01' }],
+      pantryIngredients: [{ name: 'chickpeas', quantity: 2, unit: 'cans', expiresOn: futureExpiry }],
     })
   })
 })
@@ -887,7 +888,6 @@ describe('Generation feedback on save', () => {
 
   async function saveOpenRecipe(saveResponse = { id: 'saved-123' }) {
     mockFetchOk(saveResponse);
-    fireEvent.click(screen.getByTitle('More options'));
     fireEvent.click(screen.getByTitle('Save recipe'));
     await waitFor(() => expect(findCall(SAVE_URL)).toBeDefined());
   }
@@ -937,11 +937,9 @@ describe('Generation feedback on save', () => {
 
     mockFetchOk({ id: 'saved-123' });
     global.fetch.mockRejectedValueOnce(new Error('feedback offline'));
-    fireEvent.click(screen.getByTitle('More options'));
     fireEvent.click(screen.getByTitle('Save recipe'));
 
     await waitFor(() => expect(findCall(FEEDBACK_URL)).toBeDefined());
-    fireEvent.click(screen.getByTitle('More options'));
     expect(screen.getByTitle('Recipe saved')).toBeInTheDocument();
   });
 
@@ -981,7 +979,7 @@ describe('Elevate behaviour', () => {
       recipe: { ...GENERATE_RESPONSE.recipe, name: 'Elevated Chocolate Cake' },
     });
 
-    fireEvent.click(screen.getByTitle('Remix with AI'));
+    fireEvent.click(screen.getByTitle('More options'));
     fireEvent.click(screen.getByTitle(/Elevate this recipe/i));
 
     await waitFor(() => {
@@ -1003,7 +1001,7 @@ describe('Elevate behaviour', () => {
       recipe: { ...GENERATE_RESPONSE.recipe, name: 'Elevated Chocolate Cake' },
     });
 
-    fireEvent.click(screen.getByTitle('Remix with AI'));
+    fireEvent.click(screen.getByTitle('More options'));
     fireEvent.click(screen.getByTitle(/Elevate this recipe/i));
 
     await waitFor(() => {
@@ -1023,7 +1021,7 @@ describe('Elevate behaviour', () => {
       recipe: { ...GENERATE_RESPONSE.recipe, name: 'Elevated Chocolate Cake' },
     });
 
-    fireEvent.click(screen.getByTitle('Remix with AI'));
+    fireEvent.click(screen.getByTitle('More options'));
     fireEvent.click(screen.getByTitle(/Elevate this recipe/i));
 
     await waitFor(() => screen.getByText('Elevated'));
@@ -1034,7 +1032,7 @@ describe('Elevate behaviour', () => {
     await loadRecipe();
     mockFetchFail(500);
 
-    fireEvent.click(screen.getByTitle('Remix with AI'));
+    fireEvent.click(screen.getByTitle('More options'));
     fireEvent.click(screen.getByTitle(/Elevate this recipe/i));
 
     await waitFor(() =>
@@ -1074,7 +1072,7 @@ describe('RecipeAdapt behaviour', () => {
       },
     })
 
-    fireEvent.click(screen.getByTitle('Remix with AI'))
+    fireEvent.click(screen.getByTitle('More options'))
     fireEvent.click(screen.getByTitle(/Adapt this recipe/i))
     fireEvent.click(screen.getByRole('button', { name: 'Adapt recipe' }))
 
@@ -1101,7 +1099,6 @@ describe('Recipe card lifecycle', () => {
     fireEvent.click(screen.getByText('Generate'));
 
     await waitFor(() => screen.getByRole('heading', { name: /AI Omelette/i }));
-    fireEvent.click(screen.getByTitle('More options'));
     fireEvent.click(screen.getByTitle('Close'));
 
     expect(screen.queryByRole('heading', { name: /AI Omelette/i })).not.toBeInTheDocument();
@@ -1284,7 +1281,6 @@ describe('Recently viewed recipes', () => {
     // View the same recipe again
     mockFetchOk(SEARCH_RESPONSE);
     mockFetchOk(FULL_RECIPE_RESPONSE);
-    fireEvent.click(screen.getByTitle('More options'));
     fireEvent.click(screen.getByTitle('Close'));
     setInputValue('cake');
     pressEnter();
