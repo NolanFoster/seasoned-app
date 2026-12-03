@@ -55,6 +55,9 @@
   --color-success-soft: #a5d6b2;
   --color-scrim-rgb: 4 10 5;
   --color-shadow-rgb: 0 0 0;
+  --color-warning: #e8b84b;
+  --color-warning-rgb: 232 184 75;
+  --color-surface-raised: rgb(var(--color-white-rgb) / var(--state-hover));
   --color-on-dark: #fff;
 
   /* Interaction state layers */
@@ -105,9 +108,10 @@
   --duration-short: 150ms;
   --duration-medium: 280ms;
 
-  /* Stacking hierarchy */
+  /* Stacking hierarchy (all z-index rules must reference these tokens) */
   --z-content: 1;
   --z-content-raised: 2;
+  --z-content-overlay: 3;
   --z-popover: 10;
   --z-overlay: 50;
   --z-dropdown: 100;
@@ -123,6 +127,7 @@
 
   /* Shape */
   --radius-sm: 8px;
+  --radius-md: 12px;
   --radius: 14px;
   --radius-lg: 16px;
 
@@ -1937,7 +1942,7 @@ textarea:focus-visible {
   flex-direction: column;
   max-height: 85vh;
   overflow: hidden;
-  box-shadow: 0 8px 30px rgb(var(--color-shadow-rgb) / 0.25);
+  box-shadow: var(--elev-3);
 }
 .csa-intake-header {
   display: flex;
@@ -2062,7 +2067,7 @@ textarea:focus-visible {
   flex-direction: column;
   max-height: 85vh;
   overflow: hidden;
-  box-shadow: 0 8px 30px rgb(var(--color-shadow-rgb) / 0.25);
+  box-shadow: var(--elev-3);
 }
 .multi-home-header {
   display: flex;
@@ -2169,7 +2174,7 @@ textarea:focus-visible {
   flex-direction: column;
   max-height: 85vh;
   overflow: hidden;
-  box-shadow: 0 8px 30px rgb(var(--color-shadow-rgb) / 0.25);
+  box-shadow: var(--elev-3);
 }
 .arrival-reconcile-header {
   display: flex;
@@ -2220,8 +2225,8 @@ textarea:focus-visible {
 }
 .arrival-allergen-alert {
   padding: 10px 14px;
-  background: rgb(var(--color-danger-rgb, 220 53 69) / 0.15);
-  border-left: 4px solid var(--color-danger, #dc3545);
+  background: rgb(var(--color-error-rgb) / 0.15);
+  border-left: 4px solid var(--color-error);
   border-radius: var(--radius-sm);
   color: var(--text);
   font-size: var(--fs-sm);
@@ -2242,8 +2247,8 @@ textarea:focus-visible {
   font-size: var(--fs-sm);
 }
 .arrival-diff-card.allergen-conflict {
-  border-color: var(--color-danger, #dc3545);
-  background: rgb(var(--color-danger-rgb, 220 53 69) / 0.1);
+  border-color: var(--color-error);
+  background: rgb(var(--color-error-rgb) / 0.1);
 }
 .arrival-diff-badge {
   font-size: 0.68rem;
@@ -2258,8 +2263,8 @@ textarea:focus-visible {
   color: var(--color-warning);
 }
 .arrival-diff-card--missing .arrival-diff-badge {
-  background: rgb(var(--color-danger-rgb, 220 53 69) / 0.2);
-  color: var(--color-danger, #dc3545);
+  background: rgb(var(--color-error-rgb) / 0.2);
+  color: var(--color-error);
 }
 .arrival-reconcile-actions {
   display: flex;
@@ -2312,7 +2317,7 @@ textarea:focus-visible {
   flex-direction: column;
   max-height: 85vh;
   overflow: hidden;
-  box-shadow: 0 8px 30px rgb(var(--color-shadow-rgb) / 0.25);
+  box-shadow: var(--elev-3);
 }
 .meal-atom-header {
   display: flex;
@@ -2455,7 +2460,7 @@ textarea:focus-visible {
   flex-direction: column;
   max-height: 85vh;
   overflow: hidden;
-  box-shadow: 0 8px 30px rgb(var(--color-shadow-rgb) / 0.25);
+  box-shadow: var(--elev-3);
 }
 .travel-kitchen-header {
   display: flex;
@@ -2624,7 +2629,7 @@ textarea:focus-visible {
   flex-direction: column;
   max-height: 85vh;
   overflow: hidden;
-  box-shadow: 0 8px 30px rgb(var(--color-shadow-rgb) / 0.25);
+  box-shadow: var(--elev-3);
 }
 .living-project-header {
   display: flex;
@@ -2789,9 +2794,9 @@ textarea:focus-visible {
   border: 1px solid var(--color-warning);
 }
 .nutrition-traffic--red {
-  background: rgb(var(--color-danger-rgb, 220 53 69) / 0.2);
-  color: var(--color-danger, #dc3545);
-  border: 1px solid var(--color-danger, #dc3545);
+  background: rgb(var(--color-error-rgb) / 0.2);
+  color: var(--color-error);
+  border: 1px solid var(--color-error);
 }
 .nutrition-traffic--unknown {
   background: var(--surface2);
@@ -2832,7 +2837,7 @@ textarea:focus-visible {
   flex-direction: column;
   max-height: 85vh;
   overflow: hidden;
-  box-shadow: 0 8px 30px rgb(var(--color-shadow-rgb) / 0.2);
+  box-shadow: var(--elev-3);
 }
 .collections-modal-header {
   display: flex;
@@ -3075,7 +3080,7 @@ textarea:focus-visible {
   flex-direction: column;
   max-height: 85vh;
   overflow: hidden;
-  box-shadow: 0 8px 30px rgb(var(--color-shadow-rgb) / 0.25);
+  box-shadow: var(--elev-3);
 }
 .side-recipe-modal-header {
   display: flex;
@@ -4879,9 +4884,9 @@ button.generation-composer-check[aria-pressed="true"] {
 .recipe-provenance {
   margin: 1rem 0;
   padding: 0.9rem 1rem;
-  border: 1px solid rgba(200, 169, 110, 0.35);
-  border-radius: 12px;
-  background: rgba(200, 169, 110, 0.08);
+  border: 1px solid rgb(var(--color-primary-rgb) / 0.35);
+  border-radius: var(--radius-md);
+  background: rgb(var(--color-primary-rgb) / var(--state-hover));
 }
 
 .recipe-provenance-heading {
@@ -4898,7 +4903,7 @@ button.generation-composer-check[aria-pressed="true"] {
 }
 
 .recipe-provenance-method {
-  color: var(--text-muted, #6f685d);
+  color: var(--color-on-surface-variant);
   font-size: 0.8rem;
   font-weight: 600;
   text-transform: capitalize;
@@ -4916,30 +4921,30 @@ button.generation-composer-check[aria-pressed="true"] {
   gap: 0.25rem;
   align-items: center;
   padding: 0.35rem 0.55rem;
-  border: 1px solid rgba(120, 112, 99, 0.2);
+  border: 1px solid var(--color-outline);
   border-radius: 999px;
-  color: var(--text-primary, #302c26);
-  background: rgba(255, 255, 255, 0.55);
+  color: var(--color-on-surface);
+  background: var(--color-surface-container);
   font-size: 0.78rem;
 }
 
 .recipe-provenance-item--passed {
-  border-color: rgba(63, 145, 91, 0.45);
+  border-color: rgb(var(--color-secondary-rgb) / 0.45);
 }
 
 .recipe-provenance-item--needs_review,
 .recipe-provenance-item--not_checked {
-  border-color: rgba(190, 132, 37, 0.45);
+  border-color: rgb(var(--color-warning-rgb) / 0.5);
 }
 
 .recipe-provenance-item--blocked {
-  border-color: rgba(177, 61, 61, 0.55);
-  color: #8f2f2f;
+  border-color: rgb(var(--color-error-rgb) / 0.55);
+  color: var(--color-error-on-container);
 }
 
 .recipe-provenance-disclaimer {
   margin: 0.7rem 0 0;
-  color: var(--text-muted, #6f685d);
+  color: var(--color-on-surface-variant);
   font-size: 0.75rem;
   line-height: 1.4;
 }
@@ -4948,10 +4953,10 @@ button.generation-composer-check[aria-pressed="true"] {
 .pantry-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 260;
+  z-index: var(--z-system);
   display: flex;
   justify-content: flex-end;
-  background: rgba(12, 19, 16, 0.48);
+  background: rgb(var(--color-scrim-rgb) / 0.55);
   padding: 1rem;
 }
 
@@ -4962,11 +4967,11 @@ button.generation-composer-check[aria-pressed="true"] {
   max-height: calc(100vh - 2rem);
   overflow: auto;
   padding: 1.4rem;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 1.25rem;
-  background: var(--surface, #18221d);
-  color: var(--text, #f2f5ef);
-  box-shadow: 0 1.5rem 4rem rgba(0, 0, 0, 0.35);
+  border: 1px solid rgb(var(--color-white-rgb) / 0.12);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  color: var(--color-on-surface);
+  box-shadow: var(--elev-4);
 }
 
 .pantry-header,
@@ -4996,7 +5001,7 @@ button.generation-composer-check[aria-pressed="true"] {
 .pantry-header p {
   max-width: 28rem;
   margin-top: 0.3rem;
-  color: var(--muted, #aab5ad);
+  color: var(--color-on-surface-variant);
   font-size: 0.86rem;
   line-height: 1.4;
 }
@@ -5020,12 +5025,12 @@ button.generation-composer-check[aria-pressed="true"] {
 
 .pantry-status {
   margin: 0 0 0.8rem;
-  color: var(--accent, #c8a96e);
+  color: var(--color-primary);
   font-size: 0.86rem;
 }
 
 .pantry-status--offline {
-  color: #e6b477;
+  color: var(--color-warning);
 }
 
 .pantry-leftovers,
@@ -5072,7 +5077,7 @@ button.generation-composer-check[aria-pressed="true"] {
 .pantry-form-cancel {
   border: 0;
   background: transparent;
-  color: var(--accent, #c8a96e);
+  color: var(--color-primary);
   cursor: pointer;
 }
 
@@ -5086,7 +5091,7 @@ button.generation-composer-check[aria-pressed="true"] {
   display: flex;
   flex-direction: column;
   gap: 0.35rem;
-  color: var(--muted, #aab5ad);
+  color: var(--color-on-surface-variant);
   font-size: 0.78rem;
   font-weight: 600;
 }
@@ -5104,19 +5109,19 @@ button.generation-composer-check[aria-pressed="true"] {
   border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: 0.55rem;
   background: rgba(0, 0, 0, 0.18);
-  color: var(--text, #f2f5ef);
+  color: var(--color-on-surface);
   font: inherit;
   font-weight: 400;
 }
 
 .pantry-field input:focus,
 .pantry-field select:focus {
-  border-color: var(--accent, #c8a96e);
+  border-color: var(--color-primary);
   outline: 2px solid rgba(200, 169, 110, 0.25);
 }
 
 .pantry-help {
-  color: var(--muted, #aab5ad);
+  color: var(--color-on-surface-variant);
   font-weight: 400;
 }
 
@@ -5141,7 +5146,7 @@ button.generation-composer-check[aria-pressed="true"] {
 }
 
 .pantry-list-heading span {
-  color: var(--muted, #aab5ad);
+  color: var(--color-on-surface-variant);
   font-size: 0.82rem;
 }
 
@@ -5151,7 +5156,7 @@ button.generation-composer-check[aria-pressed="true"] {
 
 .pantry-group h4 {
   margin-bottom: 0.35rem;
-  color: var(--accent, #c8a96e);
+  color: var(--color-primary);
   font-size: 0.8rem;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -5186,16 +5191,16 @@ button.generation-composer-check[aria-pressed="true"] {
 
 .pantry-item-copy > span,
 .pantry-expiry {
-  color: var(--muted, #aab5ad);
+  color: var(--color-on-surface-variant);
   font-size: 0.76rem;
 }
 
 .pantry-expiry--soon {
-  color: #e6b477;
+  color: var(--color-warning);
 }
 
 .pantry-expiry--expired {
-  color: #ed8b83;
+  color: var(--color-error-on-container);
 }
 
 .pantry-item-actions {
@@ -5209,14 +5214,14 @@ button.generation-composer-check[aria-pressed="true"] {
   border: 0;
   border-radius: 0.45rem;
   background: transparent;
-  color: var(--accent, #c8a96e);
+  color: var(--color-primary);
   font: inherit;
   font-size: 0.78rem;
   cursor: pointer;
 }
 
 .pantry-item-actions button:last-child {
-  color: #ed9a92;
+  color: var(--color-error-on-container);
 }
 
 .pantry-item-actions button:hover,
@@ -5226,14 +5231,14 @@ button.generation-composer-check[aria-pressed="true"] {
 
 .pantry-empty {
   padding: 1.25rem 0;
-  color: var(--muted, #aab5ad);
+  color: var(--color-on-surface-variant);
   line-height: 1.45;
 }
 
 .pantry-empty strong {
   display: block;
   margin-bottom: 0.3rem;
-  color: var(--text, #f2f5ef);
+  color: var(--color-on-surface);
 }
 
 @media (max-width: 600px) {
@@ -5258,7 +5263,7 @@ button.generation-composer-check[aria-pressed="true"] {
   border: 1px dashed rgba(200, 169, 110, 0.7);
   border-radius: 0.7rem;
   background: transparent;
-  color: var(--accent, #c8a96e);
+  color: var(--color-primary);
   font: inherit;
   font-weight: 600;
   cursor: pointer;
@@ -5295,7 +5300,7 @@ button.generation-composer-check[aria-pressed="true"] {
 .pantry-scan-heading p,
 .pantry-scan-results > p {
   margin: 0.3rem 0 0;
-  color: var(--muted, #aab5ad);
+  color: var(--color-on-surface-variant);
   font-size: 0.78rem;
   line-height: 1.45;
 }
@@ -5309,7 +5314,7 @@ button.generation-composer-check[aria-pressed="true"] {
   padding: 0.55rem 0.7rem;
   border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: 0.55rem;
-  color: var(--text, #f2f5ef);
+  color: var(--color-on-surface);
   font-size: 0.8rem;
   font-weight: 600;
   cursor: pointer;
@@ -5317,7 +5322,7 @@ button.generation-composer-check[aria-pressed="true"] {
 
 .pantry-scan-upload input {
   max-width: 10rem;
-  color: var(--muted, #aab5ad);
+  color: var(--color-on-surface-variant);
   font: inherit;
   font-size: 0.72rem;
 }
@@ -5333,7 +5338,7 @@ button.generation-composer-check[aria-pressed="true"] {
 .pantry-scan-file,
 .pantry-scan-confidence {
   margin: 0;
-  color: var(--muted, #aab5ad);
+  color: var(--color-on-surface-variant);
   font-size: 0.75rem;
 }
 
@@ -5380,7 +5385,7 @@ button.generation-composer-check[aria-pressed="true"] {
   align-items: center;
   gap: 0.45rem;
   min-height: 2rem;
-  color: var(--text, #f2f5ef);
+  color: var(--color-on-surface);
   font-size: 0.78rem;
   font-weight: 600;
 }
@@ -5409,10 +5414,10 @@ button.generation-composer-check[aria-pressed="true"] {
 .recipe-notes-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 260;
+  z-index: var(--z-system);
   display: flex;
   justify-content: flex-end;
-  background: rgba(12, 19, 16, 0.48);
+  background: rgb(var(--color-scrim-rgb) / 0.55);
   padding: 1rem;
 }
 
@@ -5424,11 +5429,11 @@ button.generation-composer-check[aria-pressed="true"] {
   max-height: calc(100vh - 2rem);
   overflow: auto;
   padding: 1.4rem;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 1.25rem;
-  background: var(--surface, #18221d);
-  color: var(--text, #f2f5ef);
-  box-shadow: 0 1.5rem 4rem rgba(0, 0, 0, 0.35);
+  border: 1px solid rgb(var(--color-white-rgb) / 0.12);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  color: var(--color-on-surface);
+  box-shadow: var(--elev-4);
 }
 
 .recipe-notes-sheet {
@@ -5467,7 +5472,7 @@ button.generation-composer-check[aria-pressed="true"] {
 .recipe-notes-header p {
   max-width: 28rem;
   margin-top: 0.3rem;
-  color: var(--muted, #aab5ad);
+  color: var(--color-on-surface-variant);
   font-size: 0.86rem;
   line-height: 1.4;
 }
@@ -5495,12 +5500,12 @@ button.generation-composer-check[aria-pressed="true"] {
 .recipe-editor-status,
 .recipe-notes-status {
   margin: 0 0 0.8rem;
-  color: var(--accent, #c8a96e);
+  color: var(--color-primary);
   font-size: 0.86rem;
 }
 
 .recipe-notes-status--offline {
-  color: #e6b477;
+  color: var(--color-warning);
 }
 
 .recipe-editor-form,
@@ -5525,7 +5530,7 @@ button.generation-composer-check[aria-pressed="true"] {
   display: flex;
   flex-direction: column;
   gap: 0.35rem;
-  color: var(--muted, #aab5ad);
+  color: var(--color-on-surface-variant);
   font-size: 0.78rem;
   font-weight: 600;
 }
@@ -5547,7 +5552,7 @@ button.generation-composer-check[aria-pressed="true"] {
   border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: 0.55rem;
   background: rgba(0, 0, 0, 0.18);
-  color: var(--text, #f2f5ef);
+  color: var(--color-on-surface);
   font: inherit;
   font-weight: 400;
   resize: vertical;
@@ -5559,7 +5564,7 @@ button.generation-composer-check[aria-pressed="true"] {
 .recipe-editor-list textarea:focus,
 .recipe-notes-form textarea:focus,
 .recipe-note-edit textarea:focus {
-  border-color: var(--accent, #c8a96e);
+  border-color: var(--color-primary);
   outline: 2px solid rgba(200, 169, 110, 0.25);
 }
 
@@ -5573,7 +5578,7 @@ button.generation-composer-check[aria-pressed="true"] {
 
 .recipe-editor-list legend {
   padding: 0 0.35rem;
-  color: var(--muted, #aab5ad);
+  color: var(--color-on-surface-variant);
   font-size: 0.78rem;
   font-weight: 600;
 }
@@ -5677,7 +5682,7 @@ button.generation-composer-check[aria-pressed="true"] {
   justify-content: space-between;
   gap: 0.75rem;
   margin-bottom: 0.6rem;
-  color: var(--muted, #aab5ad);
+  color: var(--color-on-surface-variant);
   font-size: 0.82rem;
 }
 
@@ -5713,7 +5718,7 @@ button.generation-composer-check[aria-pressed="true"] {
 .recipe-note-copy small {
   display: block;
   margin-top: 0.35rem;
-  color: var(--muted, #aab5ad);
+  color: var(--color-on-surface-variant);
   font-size: 0.75rem;
 }
 
@@ -5734,7 +5739,7 @@ button.generation-composer-check[aria-pressed="true"] {
   padding: 1rem;
   border: 1px dashed rgba(255, 255, 255, 0.14);
   border-radius: 0.7rem;
-  color: var(--muted, #aab5ad);
+  color: var(--color-on-surface-variant);
   font-size: 0.86rem;
   text-align: center;
 }
@@ -5742,7 +5747,7 @@ button.generation-composer-check[aria-pressed="true"] {
 .recipe-notes-empty strong {
   display: block;
   margin-bottom: 0.3rem;
-  color: var(--text, #f2f5ef);
+  color: var(--color-on-surface);
 }
 
 /* Note count beside the Notes item in the recipe options menu. */
@@ -5752,7 +5757,7 @@ button.generation-composer-check[aria-pressed="true"] {
   padding: 0.05rem 0.35rem;
   border-radius: 999px;
   background: rgba(200, 169, 110, 0.22);
-  color: var(--accent, #c8a96e);
+  color: var(--color-primary);
   font-size: 0.72rem;
   font-weight: 600;
   text-align: center;
@@ -5788,30 +5793,30 @@ button.generation-composer-check[aria-pressed="true"] {
 
 /* Pantry depletion confirmation at the end of a cook session. */
 .cn-nav-btn--finish {
-  border-color: rgba(168, 208, 141, 0.7);
-  background: rgba(168, 208, 141, 0.16);
-  color: var(--accent, #a8d08d);
+  border-color: rgb(var(--color-secondary-rgb) / 0.7);
+  background: rgb(var(--color-secondary-rgb) / 0.16);
+  color: var(--color-secondary);
 }
 
 .cn-completion-sheet {
   position: absolute;
-  z-index: 3;
+  z-index: var(--z-content-overlay);
   inset: 72px 18px 78px;
   overflow: auto;
   padding: clamp(1rem, 4vw, 2rem);
-  border: 1px solid rgba(200, 169, 110, 0.4);
-  border-radius: 1rem;
-  background: var(--surface, #172019);
-  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.35);
+  border: 1px solid rgb(var(--color-primary-rgb) / 0.4);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  box-shadow: var(--elev-4);
 }
 
 .cn-completion-sheet h2 {
   margin: 0 0 0.55rem;
-  color: var(--accent, #c8a96e);
+  color: var(--color-primary);
 }
 
 .cn-completion-sheet p {
-  color: var(--muted, #aab5ad);
+  color: var(--color-on-surface-variant);
 }
 
 .cn-depletion-list {
@@ -5839,7 +5844,7 @@ button.generation-composer-check[aria-pressed="true"] {
 }
 
 .cn-depletion-item-copy small {
-  color: var(--muted, #aab5ad);
+  color: var(--color-on-surface-variant);
 }
 
 .cn-depletion-item-controls {
@@ -5856,8 +5861,8 @@ button.generation-composer-check[aria-pressed="true"] {
   border: 1px solid rgba(255, 255, 255, 0.18);
   border-radius: 0.4rem;
   padding: 0.35rem 0.45rem;
-  background: var(--surface2, #202b23);
-  color: var(--text, #f2f5ef);
+  background: var(--color-surface-container);
+  color: var(--color-on-surface);
 }
 
 .cn-depletion-item-controls select {
@@ -5868,7 +5873,7 @@ button.generation-composer-check[aria-pressed="true"] {
   display: inline-flex;
   align-items: center;
   gap: 0.25rem;
-  color: var(--muted, #aab5ad);
+  color: var(--color-on-surface-variant);
   font-size: var(--fs-xs);
 }
 
@@ -5889,7 +5894,7 @@ button.generation-composer-check[aria-pressed="true"] {
   border-radius: 0.6rem;
   padding: 0.6rem 0.8rem;
   background: rgba(168, 208, 141, 0.16);
-  color: var(--text, #f2f5ef);
+  color: var(--color-on-surface);
   cursor: pointer;
   font-weight: 700;
 }
@@ -5897,11 +5902,11 @@ button.generation-composer-check[aria-pressed="true"] {
 .cn-completion-actions .cn-completion-secondary {
   border-color: rgba(255, 255, 255, 0.18);
   background: transparent;
-  color: var(--muted, #aab5ad);
+  color: var(--color-on-surface-variant);
 }
 
 .cn-completion-error {
-  color: #f0a0a0 !important;
+  color: var(--color-error-on-container) !important;
 }
 
 @media (max-width: 560px) {
@@ -6018,8 +6023,8 @@ button.generation-composer-check[aria-pressed="true"] {
 
 .recipe-provenance-item--abstain,
 .recipe-provenance-item--low {
-  border-color: rgba(177, 61, 61, 0.55);
-  color: #8f2f2f;
+  border-color: rgb(var(--color-error-rgb) / 0.55);
+  color: var(--color-error-on-container);
 }
 /* --------------------------------------------------------------------------
    Auto-fill meal plan modal
@@ -6440,7 +6445,7 @@ button.generation-composer-check[aria-pressed="true"] {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  box-shadow: 0 2px 8px rgb(var(--color-shadow-rgb) / 0.06);
+  box-shadow: var(--elev-1);
 }
 
 .cn-state-board-header {
@@ -6510,8 +6515,8 @@ button.generation-composer-check[aria-pressed="true"] {
 }
 
 .cn-state-board-warning--critical {
-  background: rgb(var(--color-danger-rgb, 220 53 69) / 0.15);
-  border-left: 4px solid var(--color-danger, #dc3545);
+  background: rgb(var(--color-error-rgb) / 0.15);
+  border-left: 4px solid var(--color-error);
   color: var(--text);
 }
 
@@ -6733,7 +6738,7 @@ button.generation-composer-check[aria-pressed="true"] {
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: var(--z-modal, 1000);
+  z-index: var(--z-modal);
   padding: 16px;
 }
 
@@ -6744,7 +6749,7 @@ button.generation-composer-check[aria-pressed="true"] {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: var(--spacing-md);
-  box-shadow: 0 8px 30px rgb(var(--color-shadow-rgb) / 0.2);
+  box-shadow: var(--elev-3);
 }
 
 .cn-state-add-modal h3 {

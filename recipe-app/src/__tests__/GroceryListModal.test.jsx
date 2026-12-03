@@ -558,6 +558,19 @@ describe('grocery modal a11y', () => {
     expect(document.activeElement).toBe(last);
   });
 
+
+  it('opens the export menu with tokenized elevation and dropdown z-index', () => {
+    renderModal();
+    const exportBtn = screen.getByRole('button', { name: /export grocery list/i });
+    fireEvent.click(exportBtn);
+    const buyOnlyCheckbox = screen.getByLabelText(/buy items only/i);
+    const menu = buyOnlyCheckbox.closest('div');
+    expect(menu).toHaveStyle({
+      boxShadow: 'var(--elev-2)',
+      zIndex: 'var(--z-dropdown)',
+    });
+  });
+
   it('shows offline reassurance banner inside the grocery modal when navigator is offline', () => {
     const originalOnline = window.navigator.onLine;
     Object.defineProperty(window.navigator, 'onLine', { value: false, configurable: true });
