@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useMealPlan } from './MealPlanContext.jsx'
 import { getLocalizedIngredientName } from '../../shared/ingredient-locale-graph.js'
+import { parseIngredientHeader } from '../../shared/ingredient-sections.js'
 
 // ── Utility exports (preserved for backward-compatibility and tests) ──────────
 
@@ -27,6 +28,7 @@ export function aggregateIngredients(mealPlan, upNext) {
   allRecipes.forEach((recipe) => {
     if (!recipe || !Array.isArray(recipe.ingredients)) return
     recipe.ingredients.forEach((ing) => {
+      if (parseIngredientHeader(ing)) return
       if (typeof ing === 'string' && ing.trim() !== '') {
         countMap.set(ing, (countMap.get(ing) ?? 0) + 1)
       }
@@ -63,6 +65,7 @@ export function flattenIngredients(mealPlan, upNext) {
   allRecipes.forEach((recipe) => {
     if (!recipe || !Array.isArray(recipe.ingredients)) return
     recipe.ingredients.forEach((ing) => {
+      if (parseIngredientHeader(ing)) return
       if (typeof ing === 'string' && ing.trim() !== '') {
         result.push(ing)
       }

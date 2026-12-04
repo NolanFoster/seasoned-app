@@ -619,3 +619,99 @@ describe('RecipeImage', () => {
     expect(screen.getByRole('img')).toHaveAttribute('src', 'https://example.com/b.png')
   })
 })
+
+describe('Ingredient sub-sections and grouping (#642)', () => {
+  const baseRecipe = {
+    name: 'Layered Cake',
+    instructions: ['Bake cake.', 'Frost cake.'],
+  }
+
+  test('renders colon-terminated sub-headers as h4 headings with semantic ul lists', () => {
+    const { container } = render(
+      <RecipeCardDisplay
+        recipe={{
+          ...baseRecipe,
+          ingredients: [
+            'For the cake:',
+            '2 cups flour',
+            '1 cup sugar',
+            'For the frosting:',
+            '1 cup butter',
+            '2 cups powdered sugar',
+          ],
+        }}
+      />
+    )
+
+    const headings = Array.from(container.querySelectorAll('.recipe-ingredient-subheading'))
+    expect(headings.map((h) => h.tagName)).toEqual(['H4', 'H4'])
+    expect(headings.map((h) => h.textContent)).toEqual(['For the cake', 'For the frosting'])
+
+    const groups = container.querySelectorAll('.recipe-ingredient-group')
+    expect(groups).toHaveLength(2)
+    expect(groups[0].querySelectorAll('ul > li')).toHaveLength(2)
+    expect(groups[1].querySelectorAll('ul > li')).toHaveLength(2)
+    // Ensure headings are never placed directly inside <ul>
+    expect(container.querySelectorAll('ul h4')).toHaveLength(0)
+  })
+
+  test('renders ungrouped leading ingredients before named sub-sections', () => {
+    const { container } = render(
+      <RecipeCardDisplay
+        recipe={{
+          ...baseRecipe,
+          ingredients: [
+            'Cooking spray',
+            'For the filling:',
+            '3 apples',
+            '1 tsp cinnamon',
+          ],
+        }}
+      />
+    )
+
+    const ingredientsSection = container.querySelector('.recipe-section')
+    const lists = ingredientsSection.querySelectorAll('ul')
+    expect(lists).toHaveLength(2)
+    expect(lists[0].textContent).toContain('Cooking spray')
+    expect(screen.getByRole('heading', { level: 4, name: 'For the filling' })).toBeInTheDocument()
+    expect(lists[1].textContent).toContain('3 apples')
+  })
+
+  test('supports explicit header objects and preserves entity index mapping', () => {
+    render(
+      <RecipeCardDisplay
+        recipe={{
+          ...baseRecipe,
+          ingredients: [
+            { type: 'header', name: 'For the glaze' },
+            '1 cup powdered sugar',
+          ],
+          ingredientEntities: [
+            { index: 0, isHeader: true, parseStatus: 'header', attributes: null },
+            { index: 1, attributes: { name: 'powdered sugar', quantity: 1, unit: 'cup' }, parseStatus: 'parsed' },
+          ],
+        }}
+      />
+    )
+
+    expect(screen.getByRole('heading', { level: 4, name: 'For the glaze' })).toBeInTheDocument()
+    expect(screen.getByText('1 cup powdered sugar')).toBeInTheDocument()
+    expect(screen.getAllByText('Ingredient details')).toHaveLength(1)
+  })
+
+  test('renders flat recipes with a single list and no subheadings', () => {
+    const { container } = render(
+      <RecipeCardDisplay
+        recipe={{
+          ...baseRecipe,
+          ingredients: ['2 eggs', '1 cup milk'],
+        }}
+      />
+    )
+
+    expect(container.querySelectorAll('.recipe-ingredient-group')).toHaveLength(0)
+    expect(container.querySelectorAll('.recipe-ingredient-subheading')).toHaveLength(0)
+    expect(container.querySelector('.recipe-section').querySelectorAll('ul')).toHaveLength(1)
+  })
+})

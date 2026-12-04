@@ -176,3 +176,42 @@ describe('renderRecipeCard uncertainty disclosure', () => {
     expect(html).not.toContain('recipe-uncertainty-banner')
   })
 })
+
+describe('renderRecipeCard ingredient sub-sections (#642)', () => {
+  it('renders grouped sub-sections with h4 headings and separate semantic ul lists', () => {
+    const html = renderRecipeCard({
+      name: 'Layer Cake',
+      ingredients: [
+        'Cooking spray',
+        'For the cake:',
+        '2 cups flour',
+        '### For the frosting:',
+        '**Glaze:**',
+        '1 cup sugar',
+        'For the topping',
+        '1 cup berries',
+        { type: 'header', name: 'Garnish' },
+        '1 sprig parsley',
+        { name: 'mint leaves', section: 'Finishing' },
+        { name: 'lemon zest', group: 'Finishing' },
+      ],
+    });
+
+    expect(html).toContain('<ul><li>Cooking spray</li></ul>');
+    expect(html).toContain('<div class="recipe-ingredient-group"><h4 class="recipe-ingredient-subheading">For the cake</h4><ul><li>2 cups flour</li></ul></div>');
+    expect(html).toContain('<h4 class="recipe-ingredient-subheading">Glaze</h4>');
+    expect(html).toContain('<h4 class="recipe-ingredient-subheading">For the topping</h4>');
+    expect(html).toContain('<h4 class="recipe-ingredient-subheading">Garnish</h4>');
+    expect(html).toContain('<h4 class="recipe-ingredient-subheading">Finishing</h4>');
+    expect(html).not.toContain('For the frosting</h4>');
+  });
+
+  it('escapes HTML in ingredient sub-section headings', () => {
+    const html = renderRecipeCard({
+      name: 'Escaped',
+      ingredients: ['<script>bad</script>:', '1 cup rice'],
+    });
+    expect(html).not.toContain('<script>bad</script>');
+    expect(html).toContain('&lt;script&gt;bad&lt;/script&gt;');
+  });
+});

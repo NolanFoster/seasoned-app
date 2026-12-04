@@ -133,6 +133,22 @@ describe('aggregateIngredients', () => {
     expect(new Set(ids).size).toBe(ids.length);
   });
 
+  test('skips ingredient sub-section headers when aggregating', () => {
+    const plan = {
+      '2024-01-15': {
+        breakfast: [{
+          id: 'r1',
+          name: 'Cake',
+          ingredients: ['For the cake:', '2 cups flour', 'For the frosting', '1 cup butter'],
+        }],
+        lunch: [], dinner: [], snack: [],
+      },
+    };
+    const result = aggregateIngredients(plan, []);
+    expect(result.map((r) => r.ingredient)).toEqual(['2 cups flour', '1 cup butter']);
+    expect(flattenIngredients(plan, [])).toEqual(['2 cups flour', '1 cup butter']);
+  });
+
   test('handles null/undefined recipes in a slot gracefully', () => {
     const plan = {
       '2024-01-15': {
