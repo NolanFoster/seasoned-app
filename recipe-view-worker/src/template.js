@@ -610,6 +610,27 @@ function generateStyles() {
       margin-bottom: 6px;
     }
 
+    .recipe-ingredient-group {
+      margin-top: 16px;
+    }
+
+    .recipe-ingredient-group:first-of-type {
+      margin-top: 0;
+    }
+
+    .recipe-section ul + .recipe-ingredient-group {
+      margin-top: 16px;
+    }
+
+    .recipe-ingredient-subheading {
+      font-size: 0.875rem;
+      font-weight: 700;
+      color: var(--text);
+      margin-bottom: 8px;
+      padding-bottom: 4px;
+      border-bottom: 1px solid var(--border);
+    }
+
     /* Wake Lock — floating button, touch devices only */
     .wake-lock-float {
       display: none;

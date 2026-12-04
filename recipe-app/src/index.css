@@ -1196,6 +1196,27 @@ textarea:focus-visible {
   margin-bottom: 6px;
 }
 
+.recipe-ingredient-group {
+  margin-top: var(--spacing-4);
+}
+
+.recipe-ingredient-group:first-of-type {
+  margin-top: 0;
+}
+
+.recipe-section ul + .recipe-ingredient-group {
+  margin-top: var(--spacing-4);
+}
+
+.recipe-ingredient-subheading {
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  color: var(--color-on-surface);
+  margin-bottom: var(--spacing-2);
+  padding-bottom: var(--spacing-1);
+  border-bottom: 1px solid var(--color-outline);
+}
+
 
 .ingredient-entity-evidence {
   display: flex;
@@ -6814,6 +6835,15 @@ button.generation-composer-check[aria-pressed="true"] {
   .recipe-section h3 {
     margin-top: 1.2rem;
     font-size: 1.1rem;
+  }
+
+  .recipe-ingredient-group {
+    break-inside: avoid;
+  }
+
+  .recipe-ingredient-subheading {
+    color: #000;
+    border-bottom-color: #ccc;
   }
 
   .source-link[href]::after {

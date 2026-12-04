@@ -27,6 +27,7 @@ import { composeMealSides, pairSideToRecipeObject } from '../../shared/complete-
 import { computeTrafficLights, computeNutritionConfidence } from '../../shared/nutrition-friction.js'
 import { suggestLeftoverTransforms } from '../../shared/leftover-transforms.js'
 import { evaluateRatioIntegrity } from '../../shared/ratio-integrity.js'
+import { groupIngredientsBySection } from '../../shared/ingredient-sections.js'
 import { useFlag } from './flaggly.js'
 
 function appliedConstraintLabels(constraints) {
@@ -710,6 +711,8 @@ export default function RecipeCardDisplay({
 
   const qualityScore = qualityBar?.score ?? provenance?.qualityScore
   const safetyFlagged = pinAllergen || pinProcess || showProcessWarning
+  const ingredientSections = groupIngredientsBySection(recipe.ingredients || [])
+  const hasIngredients = ingredientSections.length > 0
   const showCookAction = Boolean(onCookClick && instructions.length > 0)
   const hasPrimaryActions = showCookAction || Boolean(primaryActions)
   const hasHeaderActions = hasPrimaryActions || Boolean(utilityActions)
@@ -717,7 +720,7 @@ export default function RecipeCardDisplay({
     recipe.prep_time
       || recipe.cook_time
       || recipe.recipe_yield
-      || recipe.ingredients?.length > 0
+      || hasIngredients
       || (recipe.source_url && recipe.source !== 'ai_generated')
   )
 
@@ -790,7 +793,7 @@ export default function RecipeCardDisplay({
           {recipe.recipe_yield && (
             <span className="recipe-meta-pill"><strong>Serves</strong> {recipe.recipe_yield}</span>
           )}
-          {recipe.ingredients?.length > 0 && (() => {
+          {hasIngredients && (() => {
             const costInfo = estimateRecipeCost(recipe)
             return (
               <span
@@ -810,21 +813,34 @@ export default function RecipeCardDisplay({
 
       {/* The recipe itself — ingredients and instructions lead the card. */}
       <div className="recipe-body">
-        {recipe.ingredients?.length > 0 && (
+        {hasIngredients && (
           <div className="recipe-section">
             <h3>Ingredients</h3>
             <IngredientEntityEvidence recipe={recipe} />
-            <ul>
-              {recipe.ingredients.map((ing, i) => {
-                const entity = recipe.ingredientEntities?.find((item) => item.index === i)
-                return (
-                  <li key={i}>
-                    {typeof ing === 'string' ? ing : ing.name || JSON.stringify(ing)}
-                    <IngredientEntityDisclosure entity={entity} />
-                  </li>
-                )
-              })}
-            </ul>
+            {ingredientSections.map((section, sectionIdx) => {
+              const list = (
+                <ul>
+                  {section.items.map(({ index, text }) => {
+                    const entity = recipe.ingredientEntities?.find((item) => item.index === index)
+                    return (
+                      <li key={index}>
+                        {text}
+                        <IngredientEntityDisclosure entity={entity} />
+                      </li>
+                    )
+                  })}
+                </ul>
+              )
+              if (!section.title) {
+                return <React.Fragment key={`section-${sectionIdx}`}>{list}</React.Fragment>
+              }
+              return (
+                <div key={`section-${sectionIdx}`} className="recipe-ingredient-group">
+                  <h4 className="recipe-ingredient-subheading">{section.title}</h4>
+                  {list}
+                </div>
+              )
+            })}
           </div>
         )}
 

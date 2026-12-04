@@ -6,6 +6,13 @@ import {
   normalizeGroundingIngredient,
   parseIngredientString
 } from './nutrition-grounding.js';
+import {
+  formatIngredientLine,
+  groupIngredientsBySection,
+  parseIngredientHeader
+} from './ingredient-sections.js';
+
+export { formatIngredientLine, groupIngredientsBySection, parseIngredientHeader };
 
 export const INGREDIENT_ENTITY_MODEL_ID = 'ingredient-entity-v1';
 export const INGREDIENT_ENTITY_FLAG = 'ingredient_entity_v1';
@@ -126,11 +133,14 @@ function lookupCategory(name) {
   return category || { id: 'unknown', source: 'miss', reviewed: false };
 }
 
+
 function lineText(ingredient) {
   if (typeof ingredient === 'string') return ingredient;
   if (!ingredient || typeof ingredient !== 'object' || Array.isArray(ingredient)) return '';
   const raw = cleanText(ingredient.raw);
   if (raw) return raw;
+  const label = cleanText(ingredient.label || ingredient.title || ingredient.text);
+  if (label) return label;
   const name = cleanText(ingredient.name || ingredient.ingredient || ingredient.item);
   const quantity = ingredient.quantity ?? ingredient.amount ?? ingredient.value;
   const unit = cleanText(ingredient.unit || ingredient.measure);
@@ -292,6 +302,20 @@ export function parseIngredientEntities(lines, { groundedIngredients = [] } = {}
 
   return lines.map((ingredient, index) => {
     const raw = lineText(ingredient);
+    const header = parseIngredientHeader(ingredient);
+    if (header) {
+      return {
+        modelId: INGREDIENT_ENTITY_MODEL_ID,
+        index,
+        raw: raw || header.raw,
+        isHeader: true,
+        headerLabel: header.label,
+        attributes: null,
+        category: { id: 'header', source: 'parser' },
+        parseStatus: 'header',
+        unparsedSpans: []
+      };
+    }
     const inputText = typeof ingredient === 'string' ? ingredient : typeof ingredient?.raw === 'string' ? ingredient.raw : '';
     const unsupportedMeasure = inputText.match(AMBIGUOUS_MEASURE_PATTERN);
     const leadingDegree = inputText.match(/^\s*\d+(?:\.\d+)?\s*°\s*[fc]\b/i);
@@ -343,13 +367,18 @@ function isUnresolvedEntity(entity) {
 }
 
 /** Derive all culinary styles that meet the fail-closed category rules. */
+function isHeaderEntity(entity) {
+  return Boolean(entity?.isHeader || entity?.parseStatus === 'header');
+}
+
 export function deriveDietaryStyles(entities) {
-  if (!Array.isArray(entities) || entities.length === 0 || entities.some(isUnresolvedEntity)) {
+  const activeEntities = Array.isArray(entities) ? entities.filter((entity) => !isHeaderEntity(entity)) : [];
+  if (activeEntities.length === 0 || activeEntities.some(isUnresolvedEntity)) {
     return ['undetermined'];
   }
 
-  const categories = entities.map((entity) => entity.category.id);
-  const dietaryBlocks = entities.flatMap((entity) => entity.category.dietBlocks || []);
+  const categories = activeEntities.map((entity) => entity.category.id);
+  const dietaryBlocks = activeEntities.flatMap((entity) => entity.category.dietBlocks || []);
   const styles = [];
   if (!categories.some((category) => VEGAN_BLOCKED_CATEGORIES.has(category)) && !dietaryBlocks.includes('vegan')) {
     styles.push('vegan');
@@ -425,6 +454,7 @@ export function compareRequestedDiet(entities, requestedDietary) {
     for (const style of supported) {
       if (derivedDietaryStyles.includes(style)) continue;
       for (const entity of Array.isArray(entities) ? entities : []) {
+        if (isHeaderEntity(entity)) continue;
         const reason = blockerReason(entity, style);
         if (!reason) continue;
         const key = `${entity.index}:${reason}`;
@@ -557,15 +587,16 @@ export function withIngredientEntityFeature(recipe, envOrValue, options = {}) {
   if (mode === 'off') return { recipe: withoutIngredientEntityFields(baseRecipe), mode, telemetry: null };
 
   const metadata = buildIngredientEntityMetadata(baseRecipe, options);
-  const parsedCount = metadata.ingredientEntities.filter((entity) => entity.parseStatus === 'parsed').length;
-  const partialCount = metadata.ingredientEntities.filter((entity) => entity.parseStatus === 'partial').length;
-  const total = metadata.ingredientEntities.length;
+  const activeEntities = metadata.ingredientEntities.filter((entity) => !isHeaderEntity(entity));
+  const parsedCount = activeEntities.filter((entity) => entity.parseStatus === 'parsed').length;
+  const partialCount = activeEntities.filter((entity) => entity.parseStatus === 'partial').length;
+  const total = activeEntities.length;
   const telemetry = {
     total,
     parsed: parsedCount,
     partial: partialCount,
-    abstained: metadata.ingredientEntities.filter((entity) => entity.parseStatus === 'abstained').length,
-    unknown_category: metadata.ingredientEntities.filter((entity) => entity.category.id === 'unknown').length,
+    abstained: activeEntities.filter((entity) => entity.parseStatus === 'abstained').length,
+    unknown_category: activeEntities.filter((entity) => entity.category.id === 'unknown').length,
     derived_style: metadata.derivedDietaryStyles.filter((style) => style !== 'undetermined').length,
     parse_rate: total ? (parsedCount + partialCount) / total : 0,
     undetermined_rate: metadata.derivedDietaryStyles.includes('undetermined') ? 1 : 0,

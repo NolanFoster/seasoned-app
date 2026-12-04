@@ -51,6 +51,86 @@ function renderUncertaintyNotice(recipe) {
   </section>`;
 }
 
+
+function stripHeaderDecoration(value) {
+  let label = String(value ?? '').trim().replace(/\s+/g, ' ');
+  const boldWrapped = label.match(/^(?:\*\*(.+?)\*\*|__(.+?)__)\s*:?$/);
+  if (boldWrapped) {
+    label = String(boldWrapped[1] || boldWrapped[2]).trim();
+  }
+  return label.replace(/:+\s*$/, '').trim();
+}
+
+function parseIngredientHeader(ingredient) {
+  if (typeof ingredient === 'string') {
+    const trimmed = ingredient.trim().replace(/\s+/g, ' ');
+    if (!trimmed || /https?:\/\//i.test(trimmed)) return null;
+    const candidate = trimmed.replace(/^(?:[•-]\s+|\*(?!\*)\s+)/, '').trim();
+    if (!candidate) return null;
+
+    const mdHeading = candidate.match(/^#{1,6}\s+(.+)$/);
+    if (mdHeading) {
+      const label = stripHeaderDecoration(mdHeading[1]);
+      return label && /\p{L}/u.test(label) ? label : null;
+    }
+
+    const boldLine = candidate.match(/^(?:\*\*([^*]+)\*\*|__([^_]+)__)\s*:?$/);
+    if (boldLine) {
+      const label = stripHeaderDecoration(boldLine[1] || boldLine[2]);
+      return label && /\p{L}/u.test(label) ? label : null;
+    }
+
+    if (candidate.endsWith(':') && candidate.length <= 80) {
+      const label = stripHeaderDecoration(candidate);
+      return label && /\p{L}/u.test(label) ? label : null;
+    }
+
+    const forMatch = candidate.match(/^(for\s+(?:the\s+[\p{L}\s'’&/-]{2,50}|serving|garnish))$/iu);
+    return forMatch ? forMatch[1].trim() : null;
+  }
+
+  if (ingredient && typeof ingredient === 'object' && !Array.isArray(ingredient)) {
+    const explicitType = String(ingredient.type || ingredient.kind || '').trim().toLowerCase();
+    const isExplicit = ingredient.isHeader === true
+      || ingredient.header === true
+      || ingredient.section === true
+      || ['header', 'section', 'subheading', 'group'].includes(explicitType);
+    if (isExplicit) {
+      const label = stripHeaderDecoration(ingredient.label ?? ingredient.title ?? ingredient.text ?? ingredient.name ?? '');
+      return label || null;
+    }
+  }
+  return null;
+}
+
+function groupIngredientSections(ingredients) {
+  const sections = [];
+  let current = null;
+  for (const ing of ingredients || []) {
+    const headerLabel = parseIngredientHeader(ing);
+    if (headerLabel) {
+      current = { title: headerLabel, items: [] };
+      sections.push(current);
+      continue;
+    }
+    const groupTitle = ing && typeof ing === 'object' && !Array.isArray(ing)
+      ? (typeof ing.section === 'string' ? ing.section.trim() : typeof ing.group === 'string' ? ing.group.trim() : '')
+      : '';
+    if (groupTitle) {
+      if (!current || current.title !== groupTitle) {
+        current = { title: groupTitle, items: [] };
+        sections.push(current);
+      }
+    } else if (!current) {
+      current = { title: null, items: [] };
+      sections.push(current);
+    }
+    const text = typeof ing === 'string' ? ing : (ing.name || ing.text || JSON.stringify(ing));
+    current.items.push(text);
+  }
+  return sections.filter((section) => section.items.length > 0);
+}
+
 export function renderRecipeCard(recipe) {
   const instructions = (recipe.instructions || []).map((inst) => {
     if (typeof inst === 'string') return inst;
@@ -59,10 +139,11 @@ export function renderRecipeCard(recipe) {
 
   const sourceBadge = sourceBadgeMap[recipe.source];
 
-  const ingredientItems = (recipe.ingredients || [])
-    .map((ing) => {
-      const text = typeof ing === 'string' ? ing : (ing.name || JSON.stringify(ing));
-      return `<li>${escapeHtml(text)}</li>`;
+  const ingredientSectionsHtml = groupIngredientSections(recipe.ingredients)
+    .map((section) => {
+      const listHtml = `<ul>${section.items.map((text) => `<li>${escapeHtml(text)}</li>`).join('')}</ul>`;
+      if (!section.title) return listHtml;
+      return `<div class="recipe-ingredient-group"><h4 class="recipe-ingredient-subheading">${escapeHtml(section.title)}</h4>${listHtml}</div>`;
     })
     .join('');
 
@@ -98,7 +179,7 @@ export function renderRecipeCard(recipe) {
   </div>
 
   <div class="recipe-body">
-    ${ingredientItems.length > 0 ? `<div class="recipe-section"><h3>Ingredients</h3><ul>${ingredientItems}</ul></div>` : ''}
+    ${ingredientSectionsHtml.length > 0 ? `<div class="recipe-section"><h3>Ingredients</h3>${ingredientSectionsHtml}</div>` : ''}
     ${instructionItems.length > 0 ? `<div class="recipe-section"><h3>Instructions</h3><ol>${instructionItems}</ol></div>` : ''}
   </div>
 </div>`;
