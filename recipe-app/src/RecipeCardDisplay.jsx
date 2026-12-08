@@ -231,6 +231,8 @@ function qualityStatusLabel(value) {
  * exposing retrieved recipe payloads or presenting a score as a guarantee.
  */
 export function RecipeProvenance({ recipe }) {
+  const ratioIntegrityEnabled = useFlag('ratio-integrity')
+  const kitchenPhysicsEnabled = useFlag('kitchen-physics-packs')
   const provenance = recipe.provenance || recipe.provenance_metadata
   const qualityBar = recipe.qualityBar || recipe.quality_bar
   const isAiRecipe = Boolean(
@@ -301,7 +303,7 @@ export function RecipeProvenance({ recipe }) {
         <span className="recipe-provenance-item">
           <strong>Nutrition</strong> {nutritionLabel}
         </span>
-        {useFlag('ratio-integrity') && (() => {
+        {ratioIntegrityEnabled && (() => {
           const ratioReport = evaluateRatioIntegrity(recipe)
           return (
             <span className={`recipe-provenance-item recipe-provenance-item--${ratioReport.status}`}>
@@ -309,7 +311,7 @@ export function RecipeProvenance({ recipe }) {
             </span>
           )
         })()}
-        {useFlag('kitchen-physics-packs') && (
+        {kitchenPhysicsEnabled && (
           <span className="recipe-provenance-item">
             <strong>Physics</strong> Density & heat adjusted
           </span>
@@ -327,6 +329,7 @@ export function RecipeProvenance({ recipe }) {
  * expandable micronutrients when available, and clear honest non-medical disclaimers.
  */
 export function NutritionPanel({ recipe, onGoalAdaptClick }) {
+  const overtrustFrictionEnabled = useFlag('nutrition-overtrust-friction')
   const nutrition = recipe?.nutrition
   const nutritionProvenance = recipe?.nutritionProvenance || recipe?.nutrition_provenance
   const coveragePct = typeof nutritionProvenance?.coverage_pct === 'number'
@@ -426,7 +429,7 @@ export function NutritionPanel({ recipe, onGoalAdaptClick }) {
         </div>
       )}
 
-      {useFlag('nutrition-overtrust-friction') && (() => {
+      {overtrustFrictionEnabled && (() => {
         const lights = computeTrafficLights(nutrition, nutritionProvenance)
         const confidence = computeNutritionConfidence(nutritionProvenance)
         return (
@@ -664,6 +667,8 @@ export default function RecipeCardDisplay({
   pairingsPending = false,
   pairingsSectionRef,
 }) {
+  const completeMealComposerEnabled = useFlag('complete-meal-composer')
+  const leftoverTransformCascadeEnabled = useFlag('leftover-transform-cascade')
   const instructions = (recipe.instructions || []).map((inst) => {
     if (typeof inst === 'string') return inst
     return inst.text || inst.name || JSON.stringify(inst)
@@ -928,7 +933,7 @@ export default function RecipeCardDisplay({
         </details>
       )}
 
-      {useFlag('complete-meal-composer') && recipe.generationMethod !== 'complete-meal-composer' && (() => {
+      {completeMealComposerEnabled && recipe.generationMethod !== 'complete-meal-composer' && (() => {
         if (pairingsPending) {
           return (
             <section
@@ -1002,7 +1007,7 @@ export default function RecipeCardDisplay({
         )
       })()}
 
-      {useFlag('leftover-transform-cascade') && (() => {
+      {leftoverTransformCascadeEnabled && (() => {
         const transforms = suggestLeftoverTransforms(recipe)
         if (transforms.length === 0) return null
         return (

@@ -715,3 +715,56 @@ describe('Ingredient sub-sections and grouping (#642)', () => {
     expect(container.querySelector('.recipe-section').querySelectorAll('ul')).toHaveLength(1)
   })
 })
+
+describe('Hook-order stability across recipe transitions (#692)', () => {
+  test('rerenders in place from a clipped recipe with allergenSummary to an AI-generated recipe without hook-order errors', () => {
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const clippedRecipe = {
+        name: 'Clipped Pasta',
+        source: 'clipped',
+        ingredients: ['8 oz pasta', '2 tbsp olive oil'],
+        instructions: ['Boil pasta.', 'Toss with oil.'],
+        appliedConstraints: { hardAllergens: ['peanuts'] },
+        allergenSummary: { checked: true, blocked: [] },
+      }
+      const aiRecipe = {
+        name: 'AI Herb Pasta',
+        source: 'ai_generated',
+        generationMethod: 'llama-ai',
+        ingredients: ['8 oz pasta', '1 tbsp butter'],
+        instructions: ['Boil pasta.', 'Finish with butter.'],
+        qualityBar: { status: 'passed', score: 94, allergenCheck: 'passed' },
+        provenance: {
+          source: 'ai_generated',
+          generationMethod: 'llama-ai',
+          nutritionCoverage: 100,
+        },
+        nutrition: {
+          calories: '420',
+          proteinContent: '14g',
+          carbohydrateContent: '58g',
+          fatContent: '14g',
+        },
+        nutritionProvenance: {
+          coverage_pct: 100,
+          estimated: false,
+          uncertain_ingredients: [],
+        },
+      }
+
+      const { rerender } = render(<RecipeCardDisplay recipe={clippedRecipe} />)
+      expect(screen.queryByRole('region', { name: 'How this was made' })).not.toBeInTheDocument()
+
+      rerender(<RecipeCardDisplay recipe={aiRecipe} />)
+      expect(screen.getByRole('region', { name: 'How this was made' })).toBeInTheDocument()
+      expect(screen.getByRole('region', { name: 'Nutritional facts per serving' })).toBeInTheDocument()
+
+      rerender(<RecipeCardDisplay recipe={clippedRecipe} />)
+      expect(screen.queryByRole('region', { name: 'How this was made' })).not.toBeInTheDocument()
+      expect(consoleErrorSpy).not.toHaveBeenCalled()
+    } finally {
+      consoleErrorSpy.mockRestore()
+    }
+  })
+})
