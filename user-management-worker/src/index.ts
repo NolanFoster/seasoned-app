@@ -16,9 +16,13 @@ import {
   EMPTY_MEAL_PLAN,
   MealPlanService,
   isStaleWrite,
+  parseExpectedRevision,
   validateGroceryListInput,
   validateMealPlanInput,
 } from './services/meal-plan';
+import type { PatchOutcome } from './services/meal-plan';
+import { ITEM_SOURCES, parseGroceryOps, parseMealPlanOps } from './services/document-ops';
+import type { ItemSource } from './services/document-ops';
 
 const app = new Hono<{ Bindings: Bindings; Variables: { userId: string } }>();
 
@@ -665,6 +669,70 @@ app.put('/me/grocery-list', async (c) => {
     return c.json({ success: true, data: result });
   } catch (error) {
     console.error('Error saving grocery list:', error);
+    return c.json({ success: false, message: 'Internal server error' }, 500);
+  }
+});
+
+// Item-level edits. Unlike PUT, a PATCH names only what changes, and the
+// worker applies it to the stored document with compare-and-swap, so a second
+// writer (another tab, or an agent) cannot overwrite edits it never saw.
+type PatchBody = { ops?: unknown; source?: unknown } & Record<string, unknown>;
+
+function parsePatchEnvelope(body: unknown): { body: PatchBody; source: ItemSource; errors: string[] } {
+  const envelope = (body && typeof body === 'object' && !Array.isArray(body) ? body : {}) as PatchBody;
+  const errors: string[] = [];
+  const source = envelope.source ?? 'user-added';
+  if (!ITEM_SOURCES.includes(source as ItemSource)) errors.push(`source must be one of ${ITEM_SOURCES.join(', ')}`);
+  const rawRevision = envelope.expectedRevision ?? envelope.expected_revision;
+  if (rawRevision !== undefined && rawRevision !== null && parseExpectedRevision(envelope) === null) {
+    errors.push('expectedRevision must be a non-negative integer');
+  }
+  return { body: envelope, source: source as ItemSource, errors };
+}
+
+function patchResponse<T>(c: { json: (body: unknown, status?: number) => Response }, outcome: PatchOutcome<T>, label: string): Response {
+  switch (outcome.status) {
+    case 'ok':
+      return c.json({ success: true, data: outcome.document, results: outcome.results });
+    case 'stale':
+      return c.json({ success: false, stale: true, message: `The ${label} changed; re-read it and retry`, data: outcome.current }, 409);
+    case 'invalid':
+      return c.json({ success: false, message: `Invalid ${label}`, errors: outcome.errors }, 400);
+    case 'busy':
+      return c.json({ success: false, code: 'conflict_retry', message: `The ${label} is being edited elsewhere; retry shortly` }, 409);
+  }
+}
+
+app.patch('/me/grocery-list', async (c) => {
+  try {
+    const { body, source, errors } = parsePatchEnvelope(await c.req.json());
+    const parsed = parseGroceryOps(body.ops);
+    errors.push(...parsed.errors);
+    if (errors.length > 0 || !parsed.ops) return c.json({ success: false, message: 'Invalid grocery list patch', errors }, 400);
+    const outcome = await new MealPlanService(c.env.USER_DB).patchGroceryList(c.get('userId'), parsed.ops, {
+      expectedRevision: parseExpectedRevision(body),
+      source,
+    });
+    return patchResponse(c, outcome, 'grocery list');
+  } catch (error) {
+    console.error('Error patching grocery list:', error);
+    return c.json({ success: false, message: 'Internal server error' }, 500);
+  }
+});
+
+app.patch('/me/meal-plan', async (c) => {
+  try {
+    const { body, source, errors } = parsePatchEnvelope(await c.req.json());
+    const parsed = parseMealPlanOps(body.ops);
+    errors.push(...parsed.errors);
+    if (errors.length > 0 || !parsed.ops) return c.json({ success: false, message: 'Invalid meal plan patch', errors }, 400);
+    const outcome = await new MealPlanService(c.env.USER_DB).patchMealPlan(c.get('userId'), parsed.ops, {
+      expectedRevision: parseExpectedRevision(body),
+      source,
+    });
+    return patchResponse(c, outcome, 'meal plan');
+  } catch (error) {
+    console.error('Error patching meal plan:', error);
     return c.json({ success: false, message: 'Internal server error' }, 500);
   }
 });

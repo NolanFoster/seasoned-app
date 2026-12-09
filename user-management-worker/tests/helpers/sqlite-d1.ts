@@ -23,6 +23,7 @@ const MIGRATIONS = [
   '003_add_pantry_items.sql',
   '005_add_meal_plan_sync.sql',
   '007_add_pantry_ledger.sql',
+  '008_add_document_revisions.sql',
 ];
 
 function toSqlValue(value: unknown): null | number | bigint | string | Uint8Array {
