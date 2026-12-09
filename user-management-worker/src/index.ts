@@ -5,7 +5,7 @@ import { logger } from 'hono/logger';
 import { Bindings } from './types/env';
 import { UserDatabaseService } from './services/user-database';
 import { DEFAULT_PROFILE, validateCulinaryProfileInput } from './services/culinary-profile';
-import { PantryService, validatePantryItemInput } from './services/pantry';
+import { PantryService, normalizePantryItemInput, validatePantryItemInput } from './services/pantry';
 import { PantryLedgerConflictError, PantryLedgerService, validatePantryLedgerEventInput } from './services/pantry-ledger';
 import { detectPantryItems, MAX_PANTRY_PHOTO_BYTES, validatePantryPhoto } from './services/pantry-scan';
 import type { PantryScanFile } from './services/pantry-scan';
@@ -106,6 +106,11 @@ function isCulinaryEventsPath(path: string): boolean {
   return path === '/me/culinary-events' || path === '/me/inferred-preferences';
 }
 
+function expectsJsonBody(method: string, path: string): boolean {
+  if (path === '/me/pantry-scan') return false; // multipart photo upload
+  return method === 'POST' || method === 'PUT' || method === 'PATCH';
+}
+
 function hasPasskeyServiceAccess(c: { env: Bindings; req: { header(name: string): string | undefined } }): boolean {
   const configuredToken = c.env.PASSKEY_SERVICE_TOKEN;
   if (c.env.ENVIRONMENT === 'development') return true;
@@ -147,6 +152,17 @@ app.use('*', async (c, next) => {
       return c.json({ success: false, message: 'Authentication required' }, 401);
     }
     c.set('userId', auth.userId);
+    // A body that is not JSON is the caller's mistake, so it is a 400, never
+    // the generic 500 each route's catch-all would otherwise report. Agents
+    // treat 5xx as retryable, and retrying a malformed body never succeeds.
+    // Hono caches the parsed body, so routes reuse this parse.
+    if (expectsJsonBody(c.req.method, c.req.path)) {
+      try {
+        await c.req.json();
+      } catch {
+        return c.json({ success: false, code: 'invalid_json', message: 'Request body must be valid JSON' }, 400);
+      }
+    }
     await next();
     return;
   }
@@ -355,6 +371,9 @@ app.patch('/me/pantry-items/:item_id', async (c) => {
       : body;
     const errors = validatePantryItemInput(input, { partial: true });
     if (errors.length > 0) return c.json({ success: false, message: 'Invalid pantry item', errors }, 400);
+    if (Object.keys(normalizePantryItemInput(input, { partial: true })).length === 0) {
+      return c.json({ success: false, message: 'Invalid pantry item', errors: ['Provide at least one field to update'] }, 400);
+    }
 
     const item = await new PantryService(c.env.USER_DB).updateItem(c.get('userId'), itemId, input);
     if (!item) return c.json({ success: false, message: 'Pantry item not found or no fields to update' }, 404);

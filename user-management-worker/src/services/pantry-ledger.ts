@@ -17,6 +17,12 @@ const MAX_LINES = 100;
 const MAX_ID_LENGTH = 120;
 const MAX_NAME_LENGTH = 200;
 const MAX_UNIT_LENGTH = 40;
+/** Prefix of the cook_session_id the server assigns when a client sends none. */
+const SERVER_SESSION_PREFIX = 'srv:';
+const QUANTITY_TOLERANCE = '1e-9';
+/** True when pantry row `p` still holds the quantity in json_each row `j`. */
+const QUANTITY_MATCHES_JSON = `(p.quantity IS NULL AND json_type(j.value, '$.q') = 'null')
+  OR abs(p.quantity - json_extract(j.value, '$.q')) <= ${QUANTITY_TOLERANCE}`;
 const UNIT_ALIASES: Record<string, string> = {
   bag: 'bag', bags: 'bag', bottle: 'bottle', bottles: 'bottle', box: 'box', boxes: 'box',
   can: 'can', cans: 'can', cup: 'cup', cups: 'cup', c: 'cup',
@@ -203,6 +209,9 @@ export function validatePantryLedgerEventInput(input: unknown, expectedType?: Pa
   if (cookSessionId !== undefined && cookSessionId !== null && (typeof cookSessionId !== 'string' || cookSessionId.trim().length > MAX_ID_LENGTH)) {
     return [`cookSessionId must be at most ${MAX_ID_LENGTH} characters`];
   }
+  if (typeof cookSessionId === 'string' && cookSessionId.trim().startsWith(SERVER_SESSION_PREFIX)) {
+    return [`cookSessionId must not start with "${SERVER_SESSION_PREFIX}"`];
+  }
   return parseLines(input.lines).errors;
 }
 
@@ -235,7 +244,9 @@ function eventFromRow(row: Record<string, unknown>): PantryLedgerEvent {
     user_id: String(row.user_id),
     type: String(row.type) as PantryLedgerEventType,
     recipe_id: row.recipe_id ? String(row.recipe_id) : null,
-    cook_session_id: row.cook_session_id ? String(row.cook_session_id) : null,
+    cook_session_id: row.cook_session_id && !String(row.cook_session_id).startsWith(SERVER_SESSION_PREFIX)
+      ? String(row.cook_session_id)
+      : null,
     lines,
     source: String(row.source) as PantryLedgerSource,
     created_at: String(row.created_at),
@@ -289,10 +300,12 @@ export class PantryLedgerService {
       return { event: existing, items: await new PantryService(this.db).listItems(userId), alreadyApplied: true };
     }
 
+    const observedQuantities = new Map<number, number | null>();
     for (const line of normalized.lines) {
       const item = await this.getItem(userId, line.pantryItemId);
       if (!item) throw new PantryLedgerConflictError(`Pantry item ${line.pantryItemId} is no longer available`);
       const currentQuantity = item.quantity === null ? null : Number(item.quantity);
+      observedQuantities.set(line.pantryItemId, currentQuantity);
       if (line.expectedQuantity !== undefined && !quantityEqual(currentQuantity, line.expectedQuantity)) {
         throw new PantryLedgerConflictError(`${item.name} changed while this cook was being reviewed; refresh and review it again`);
       }
@@ -310,47 +323,73 @@ export class PantryLedgerService {
       }
     }
 
-    const statements: D1PreparedStatement[] = [];
+    // The checks above read each item before the write, so on their own they
+    // leave a window in which another cook or an edit on another device can
+    // change the item. Lines carry an absolute remaining quantity, so applying
+    // one over such a change would silently lose that change. The batch below
+    // therefore re-checks, inside its own transaction, that every item still
+    // holds the quantity observed here:
+    //   1. the event is inserted only if every observed quantity still holds;
+    //   2. each snapshot write applies only if that event now exists and the
+    //      item still holds its observed quantity.
+    // If anything moved, nothing is written and the caller gets a 409.
+    //
+    // Step 2 needs to find the event step 1 inserted. When the client sent no
+    // cookSessionId, a server-side one (SERVER_SESSION_PREFIX) is used for
+    // that, and it is hidden again when the event is read back.
+    const sessionId = normalized.cookSessionId ?? `${SERVER_SESSION_PREFIX}${crypto.randomUUID()}`;
+    const observed = JSON.stringify(normalized.lines.map((line) => ({
+      id: line.pantryItemId,
+      q: observedQuantities.get(line.pantryItemId) ?? null,
+    })));
+
+    const statements: D1PreparedStatement[] = [
+      this.db.prepare(`
+        INSERT OR IGNORE INTO pantry_ledger_events (user_id, type, recipe_id, cook_session_id, lines, source)
+        SELECT ?, ?, ?, ?, ?, ?
+        WHERE (
+          SELECT COUNT(*) FROM pantry_items p
+          JOIN json_each(?) j ON p.id = json_extract(j.value, '$.id')
+          WHERE p.user_id = ? AND (${QUANTITY_MATCHES_JSON})
+        ) = ?
+        RETURNING *
+      `).bind(
+        userId,
+        normalized.type,
+        normalized.recipeId,
+        sessionId,
+        JSON.stringify(normalized.lines),
+        normalized.source,
+        observed,
+        userId,
+        normalized.lines.length,
+      ),
+    ];
     for (const line of normalized.lines) {
-      if (line.action === 'remove') {
-        statements.push(this.db.prepare(`
-          DELETE FROM pantry_items WHERE user_id = ? AND id = ?
-        `).bind(userId, line.pantryItemId));
-      } else {
-        statements.push(this.db.prepare(`
-          UPDATE pantry_items SET quantity = ?, updated_at = CURRENT_TIMESTAMP
-          WHERE user_id = ? AND id = ?
-        `).bind(line.remainingQuantity, userId, line.pantryItemId));
-      }
+      const quantity = observedQuantities.get(line.pantryItemId) ?? null;
+      const guard = `
+        WHERE user_id = ? AND id = ?
+          AND EXISTS (SELECT 1 FROM pantry_ledger_events WHERE user_id = ? AND cook_session_id = ?)
+          AND ((quantity IS NULL AND ? IS NULL) OR abs(quantity - ?) <= ${QUANTITY_TOLERANCE})
+      `;
+      const guardArgs = [userId, line.pantryItemId, userId, sessionId, quantity, quantity];
+      statements.push(line.action === 'remove'
+        ? this.db.prepare(`DELETE FROM pantry_items ${guard}`).bind(...guardArgs)
+        : this.db.prepare(`UPDATE pantry_items SET quantity = ?, updated_at = CURRENT_TIMESTAMP ${guard}`)
+          .bind(line.remainingQuantity, ...guardArgs));
     }
-    statements.push(this.db.prepare(`
-      INSERT INTO pantry_ledger_events (user_id, type, recipe_id, cook_session_id, lines, source)
-      VALUES (?, ?, ?, ?, ?, ?)
-      RETURNING *
-    `).bind(
-      userId,
-      normalized.type,
-      normalized.recipeId,
-      normalized.cookSessionId,
-      JSON.stringify(normalized.lines),
-      normalized.source,
-    ));
 
     const batchResults = await this.db.batch(statements);
-    const inserted = (batchResults?.[batchResults.length - 1] as { results?: unknown[] } | undefined)?.results?.[0];
-    const event = inserted && isRecord(inserted)
-      ? eventFromRow(inserted)
-      : {
-        id: 0,
-        user_id: userId,
-        type: normalized.type,
-        recipe_id: normalized.recipeId,
-        cook_session_id: normalized.cookSessionId,
-        lines: normalized.lines,
-        source: normalized.source,
-        created_at: new Date().toISOString(),
-      };
-    return { event, items: await new PantryService(this.db).listItems(userId) };
+    const inserted = (batchResults?.[0] as { results?: unknown[] } | undefined)?.results?.[0];
+    if (!inserted || !isRecord(inserted)) {
+      // Nothing was written. Either a concurrent request with the same
+      // cookSessionId applied first (a retry: report it as already applied),
+      // or an item changed under this review.
+      const applied = normalized.cookSessionId ? await this.findEvent(userId, normalized.cookSessionId) : null;
+      if (applied) return { event: applied, items: await new PantryService(this.db).listItems(userId), alreadyApplied: true };
+      throw new PantryLedgerConflictError('Your pantry changed while this was being reviewed; refresh and review it again');
+    }
+    return { event: eventFromRow(inserted), items: await new PantryService(this.db).listItems(userId) };
   }
 
   async listEvents(userId: string, limit = 100): Promise<PantryLedgerEvent[]> {

@@ -264,6 +264,7 @@ export class MealPlanService {
         up_next = excluded.up_next,
         client_updated_at = excluded.client_updated_at,
         updated_at = CURRENT_TIMESTAMP
+      WHERE excluded.client_updated_at >= meal_plans.client_updated_at
       RETURNING *
     `).bind(
       userId,
@@ -271,7 +272,11 @@ export class MealPlanService {
       JSON.stringify(values.upNext),
       values.clientUpdatedAt,
     ).first<Record<string, unknown>>();
-    return row ? mealPlanFromRow(row) : { ...EMPTY_MEAL_PLAN, ...values };
+    if (row) return mealPlanFromRow(row);
+    // The conditional upsert wrote nothing: a newer plan landed between the
+    // read above and this write.
+    const current = await this.getMealPlan(userId);
+    return current ? { stale: true, current } : { ...EMPTY_MEAL_PLAN, ...values };
   }
 
   async getGroceryList(userId: string): Promise<GroceryListDocument | null> {
@@ -297,6 +302,7 @@ export class MealPlanService {
         last_generated_at = excluded.last_generated_at,
         client_updated_at = excluded.client_updated_at,
         updated_at = CURRENT_TIMESTAMP
+      WHERE excluded.client_updated_at >= grocery_lists.client_updated_at
       RETURNING *
     `).bind(
       userId,
@@ -304,6 +310,8 @@ export class MealPlanService {
       values.lastGeneratedAt,
       values.clientUpdatedAt,
     ).first<Record<string, unknown>>();
-    return row ? groceryListFromRow(row) : { ...EMPTY_GROCERY_LIST, ...values };
+    if (row) return groceryListFromRow(row);
+    const current = await this.getGroceryList(userId);
+    return current ? { stale: true, current } : { ...EMPTY_GROCERY_LIST, ...values };
   }
 }
