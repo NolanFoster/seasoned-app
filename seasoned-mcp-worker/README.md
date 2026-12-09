@@ -1,0 +1,107 @@
+# seasoned-mcp-worker
+
+An [MCP](https://modelcontextprotocol.io) server that lets agents such as Claude
+read and manage one Seasoned user's pantry, meal plan, grocery list and recipe
+notes, and search the shared recipe catalog. The design and the reasoning behind
+it are in [`docs/AGENT_MCP.md`](../docs/AGENT_MCP.md).
+
+It is a thin, stateless layer. It holds no data: every tool call becomes requests
+to the existing workers over service bindings.
+
+```
+agent ──Streamable HTTP──▶ seasoned-mcp-worker ──USER_MGMT──▶ user-management-worker (pantry, ledger, plan, grocery, notes)
+                                               ──RECIPE_SAVE─▶ recipe-save-worker      (recipe details)
+                                               ──SEARCH_DB───▶ recipe-search-db        (catalog search)
+```
+
+## Endpoint and auth
+
+- `POST /mcp`: MCP over Streamable HTTP, stateless (no `Mcp-Session-Id`), with JSON responses.
+- `GET /health`: liveness.
+
+Every `/mcp` request needs `Authorization: Bearer <token>`. The token is a
+Seasoned session JWT from auth-worker (HS256, `iss` auth-worker, `aud`
+`seasoned-app`). It is verified here with `JWT_SECRET`, then forwarded to
+user-management-worker, which checks it again and scopes every read and write
+to `sub`. A missing or invalid token gets `401` with `WWW-Authenticate: Bearer`.
+
+> **v1 limitation:** a session token grants full access to the user's data, and
+> lasts 7 days. There are no scopes and no per-agent identity yet. The OAuth flow
+> with scoped, short-lived downstream tokens (design §3) is still to be built. Until
+> then, only give tokens to agents the user runs themselves.
+
+The user's token is sent only to user-management-worker. Recipe and search
+calls go out without it.
+
+## Tools
+
+| Area | Tool | Notes |
+|---|---|---|
+| Pantry | `pantry_list` | Filter by location, name, or expiring within N days |
+| | `pantry_add_items` | Merges into a matching item (same name, unit, location) unless `merge: false` |
+| | `pantry_update_item` | |
+| | `pantry_record_usage` | Cooked or wasted. **Two-step:** preview, then confirm with `proposal_id` |
+| | `pantry_history` | Ledger events, newest first |
+| Grocery | `grocery_list_get` | Includes `revision` |
+| | `grocery_add_items` | Merges duplicates into unchecked items by default |
+| | `grocery_update_item`, `grocery_set_checked`, `grocery_remove_items` | |
+| | `grocery_mark_purchased` | Checks items off and restocks the pantry |
+| Meal plan | `meal_plan_get` | Default: next 7 days, at most 31 days |
+| | `meal_plan_add` | Stores a recipe snapshot, as the app does, so grocery generation sees the ingredients |
+| | `meal_plan_move`, `meal_plan_remove` | |
+| Recipes | `recipes_search`, `recipe_get` | Shared catalog, read-only |
+| | `recipe_notes_list`, `recipe_note_add` | The user's private notes |
+
+Each result is a one-line summary followed by JSON. The same JSON is also in
+`structuredContent`. Tools carry `readOnlyHint` / `destructiveHint` /
+`idempotentHint` annotations.
+
+### Safety properties
+
+- **No whole-document writes.** Grocery and meal plan edits are PATCH ops applied
+  on the server to the current document, so agent and app edits to different
+  items don't overwrite each other.
+- **Optimistic concurrency.** Write tools take an optional `expected_revision`.
+  If the document has moved, nothing is applied and the error carries the
+  current document.
+- **Pantry debits apply exactly what was previewed.** `proposal_id` is a nonce
+  plus a hash of the lines and the quantities they were computed from. If the
+  pantry changes between preview and confirm, the confirm is refused with a new
+  preview. user-management-worker also guards each row against the quantity
+  observed at preview time.
+- **Confirms are idempotent.** The proposal becomes the ledger session id
+  (`mcp-<proposal_id>`), so a retried confirm is reported as already applied.
+  Each preview gets a fresh nonce, so cooking the same dish twice records two
+  events.
+- **Attribution.** Grocery and plan edits are marked `source: 'agent'`.
+
+## Development
+
+```bash
+npm install
+npm test                 # unit tests: tools against fake service bindings
+npm run test:coverage    # thresholds come from .github/coverage-thresholds.json
+npm run test:contract    # tools against the real user-management-worker on SQLite
+                         # (run `npm ci` in ../user-management-worker first)
+npm run typecheck
+npm run build            # wrangler dry-run bundle (needs Node 22.12+)
+```
+
+To run it locally, put `JWT_SECRET=...` in `.dev.vars` (gitignored) and run
+`npm run dev`. Service bindings only resolve if the other workers are also
+running under `wrangler dev`; otherwise backend calls fail with a clear tool
+error. [MCP Inspector](https://github.com/modelcontextprotocol/inspector) can
+connect to `http://localhost:8787/mcp` with a bearer token.
+
+## Deploying
+
+1. **Deploy user-management-worker with migration 008 first** (see its README:
+   apply `migrate:revisions:<env>`, then deploy). The PATCH routes and
+   `revision` that these tools need come from that release.
+2. Set the secret. It must be the same `JWT_SECRET` that auth-worker signs with:
+   ```bash
+   wrangler secret put JWT_SECRET --env <preview|staging|production>
+   ```
+3. `npm run deploy:<preview|staging|production>`.
+
+Service names for each environment are in `wrangler.toml`.

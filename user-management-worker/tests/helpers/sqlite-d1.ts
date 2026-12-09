@@ -18,6 +18,7 @@ const SQL = await initSqlJs();
 
 const MIGRATIONS = [
   '003_add_pantry_items.sql',
+  '004_add_recipe_notes.sql',
   '005_add_meal_plan_sync.sql',
   '007_add_pantry_ledger.sql',
   '008_add_document_revisions.sql',

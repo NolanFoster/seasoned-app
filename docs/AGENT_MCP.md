@@ -1,6 +1,7 @@
 # Seasoned MCP: agent access to pantry, recipes, meal plan and grocery list
 
-Status: design, not implemented. Written 2026-12-09.
+Status: Phases 0–1 and the v1 tool server are implemented; see
+[Implementation status](#implementation-status). Written 2026-12-09.
 
 This document has two parts:
 
@@ -10,6 +11,62 @@ This document has two parts:
 2. **Design:** an MCP server (`seasoned-mcp-worker`) that lets agents such as
    Claude read and change a signed-in user's kitchen state safely, plus the
    backend changes it depends on.
+
+## Implementation status
+
+**Done**
+
+- **Phase 0 (user-management-worker):**
+  - P1: ledger confirm is one guarded batch. Each row update requires the
+    quantity observed at preview, and a mismatch is a 409 that writes nothing.
+  - G2: stale-write check is atomic (`ON CONFLICT ... WHERE`).
+  - P2: malformed JSON returns 400 `invalid_json`.
+  - P3: an empty pantry PATCH returns 400.
+- **Phase 1:**
+  - Migration 008 adds `revision` to the meal plan and grocery list.
+  - `PATCH /me/grocery-list` and `PATCH /me/meal-plan` apply ops on the server,
+    with an optional `expectedRevision` (compare-and-swap, retried on races).
+  - Tests run against real SQLite (sql.js) with the real migrations.
+- **`seasoned-mcp-worker` v1:** 19 tools (pantry, grocery, meal plan, recipes),
+  stateless Streamable HTTP, and two-step pantry debits with idempotent confirms.
+  - Unit tests run against fake bindings.
+  - Contract tests run against the real user-management-worker.
+  - The server is smoke-tested in workerd via `wrangler dev`.
+  - See [`seasoned-mcp-worker/README.md`](../seasoned-mcp-worker/README.md).
+
+**Deviations from the design below**
+
+- **Auth (§3) is not built.** v1 accepts the app's own session JWT (7 days,
+  full access) instead of OAuth with scoped, short-lived downstream tokens.
+  There is no `act` claim and no per-route scope check. Until §3 lands, only
+  give tokens to agents the user runs themselves.
+- **Proposals (§7) are a nonce plus a content hash, not an HMAC with expiry.**
+  - Applying something other than what was previewed is still impossible: the
+    hash covers the lines and the quantities they were computed from, and the
+    backend rechecks each quantity.
+  - A preview does not expire, but it is refused once the pantry has moved.
+- **Attribution:**
+  - Grocery and plan ops record `source: 'agent'`.
+  - Ledger events are marked by their `mcp-` session id.
+  - There is no `actor` column yet (Phase 2 #9).
+- `grocery_mark_purchased` runs in the MCP layer as two steps (check off, then
+  restock), not as the atomic backend route of Phase 2 #11. If the restock
+  fails partway, the items stay checked off and the tool names the items that
+  were not restocked, telling the agent to add only those rather than repeat
+  the call.
+- **Not built:** resources and prompts (§5); the per-call audit log line (§7);
+  a shared zod schema in `shared/` (Phase 1 #7).
+
+**Still open, in priority order**
+
+1. **App focus-pull (Phase 1 #8).** The app still pulls the plan and grocery
+   list only at sign-in and writes whole documents. A tab left open overwrites
+   agent edits on its next local change. Until this lands, agent edits are safe
+   against each other but not against a stale app tab.
+2. **R1/R3:** authenticate recipe-save-worker and recipe-search-db writes.
+3. **OAuth and scopes (§3).**
+4. **Phase 2:** batch pantry adds with an actor column, server-side grocery
+   build, and an atomic purchase route.
 
 ---
 

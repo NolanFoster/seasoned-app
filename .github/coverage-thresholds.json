@@ -109,8 +109,14 @@
     "user-management-worker": {
       "path": "user-management-worker",
       "nodeVersion": "20",
-      "note": "Below defaults: the existing suites are thin smoke tests. Highest-priority package to improve.",
-      "thresholds": { "lines": 25, "statements": 25, "functions": 45, "branches": 40 }
+      "note": "Below defaults on lines: the route handlers in src/index.ts are still mostly untested. The pantry ledger, document revisions and PATCH ops are covered against real SQLite.",
+      "thresholds": { "lines": 65, "statements": 65, "functions": 85, "branches": 70 }
+    },
+
+    "seasoned-mcp-worker": {
+      "path": "seasoned-mcp-worker",
+      "nodeVersion": "20",
+      "thresholds": { "lines": 95, "statements": 95, "functions": 95, "branches": 80 }
     }
   }
 }
