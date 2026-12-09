@@ -1,23 +1,20 @@
 /**
- * A small D1Database stand-in backed by a real in-memory SQLite (node:sqlite),
- * so tests exercise the worker's actual SQL: RETURNING, ON CONFLICT ... WHERE,
- * json_each and batch atomicity. The mock-based tests cannot check those.
+ * A small D1Database stand-in backed by a real in-memory SQLite (sql.js, the
+ * SQLite engine compiled to WebAssembly, so it runs on every Node version CI
+ * uses). Tests exercise the worker's actual SQL: RETURNING,
+ * ON CONFLICT ... WHERE, json_each and batch atomicity, none of which the
+ * mock-based tests can check.
  *
  * `beforeStatement` hooks run just before a matching statement executes. They
  * stand in for a concurrent request landing between a service's read and its
  * write.
  */
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { join } from 'node:path';
-import type { DatabaseSync as DatabaseSyncType } from 'node:sqlite';
+import initSqlJs from 'sql.js';
+import type { Database, SqlValue } from 'sql.js';
 
-// Vite's resolver drops the `node:` prefix and cannot find a bare `sqlite`
-// builtin, so load it through Node's own require.
-const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
-type DatabaseSync = DatabaseSyncType;
-
-type Hook = { match: RegExp; run: (db: DatabaseSync) => void; once: boolean; fired: boolean };
+const SQL = await initSqlJs();
 
 const MIGRATIONS = [
   '003_add_pantry_items.sql',
@@ -26,18 +23,49 @@ const MIGRATIONS = [
   '008_add_document_revisions.sql',
 ];
 
-function toSqlValue(value: unknown): null | number | bigint | string | Uint8Array {
+export const SEEDED_USERS = ['user-a', 'user-b'];
+
+type Row = Record<string, unknown>;
+
+function toSqlValue(value: unknown): SqlValue {
   if (value === undefined || value === null) return null;
   if (typeof value === 'boolean') return value ? 1 : 0;
-  if (typeof value === 'number' || typeof value === 'bigint' || typeof value === 'string' || value instanceof Uint8Array) return value;
+  if (typeof value === 'number' || typeof value === 'string' || value instanceof Uint8Array) return value;
   return String(value);
 }
 
-function plain(row: unknown): Record<string, unknown> {
-  return { ...(row as Record<string, unknown>) };
+/** The subset of a synchronous SQLite handle the tests use directly. */
+export class RawDb {
+  constructor(private readonly db: Database) {}
+
+  exec(sql: string): void {
+    this.db.exec(sql);
+  }
+
+  prepare(sql: string) {
+    return {
+      run: (...args: unknown[]) => {
+        this.db.run(sql, args.map(toSqlValue));
+        return { changes: this.db.getRowsModified() };
+      },
+      all: (...args: unknown[]) => this.query(sql, args),
+    };
+  }
+
+  query(sql: string, args: unknown[]): Row[] {
+    const statement = this.db.prepare(sql);
+    try {
+      statement.bind(args.map(toSqlValue));
+      const rows: Row[] = [];
+      while (statement.step()) rows.push(statement.getAsObject() as Row);
+      return rows;
+    } finally {
+      statement.free();
+    }
+  }
 }
 
-export const SEEDED_USERS = ['user-a', 'user-b'];
+type Hook = { match: RegExp; run: (db: RawDb) => void; once: boolean; fired: boolean };
 
 const RETURNS_ROWS = /^\s*(SELECT|WITH|PRAGMA)\b|\bRETURNING\b/i;
 
@@ -48,43 +76,42 @@ class Statement {
     return new Statement(this.owner, this.sql, args);
   }
 
-  execute(): { results: Record<string, unknown>[]; meta: { changes: number; last_row_id: number } } {
+  execute(): { results: Row[]; meta: { changes: number } } {
     this.owner.runHooks(this.sql);
-    const statement = this.owner.raw.prepare(this.sql);
-    const args = this.args.map(toSqlValue);
     if (RETURNS_ROWS.test(this.sql)) {
-      const results = statement.all(...args).map(plain);
-      return { results, meta: { changes: results.length, last_row_id: 0 } };
+      const results = this.owner.raw.query(this.sql, this.args);
+      return { results, meta: { changes: results.length } };
     }
-    const info = statement.run(...args);
-    return { results: [], meta: { changes: Number(info.changes), last_row_id: Number(info.lastInsertRowid) } };
+    const { changes } = this.owner.raw.prepare(this.sql).run(...this.args);
+    return { results: [], meta: { changes } };
   }
 
-  async first<T = Record<string, unknown>>(column?: string): Promise<T | null> {
+  async first<T = Row>(column?: string): Promise<T | null> {
     const row = this.execute().results[0];
     if (!row) return null;
     return (column ? row[column] : row) as T;
   }
 
-  async all<T = Record<string, unknown>>(): Promise<{ results: T[]; success: true; meta: { changes: number } }> {
+  async all<T = Row>(): Promise<{ results: T[]; success: true; meta: { changes: number } }> {
     const { results, meta } = this.execute();
     return { results: results as T[], success: true, meta };
   }
 
-  async run(): Promise<{ success: true; meta: { changes: number; last_row_id: number }; results: unknown[] }> {
+  async run(): Promise<{ success: true; meta: { changes: number }; results: unknown[] }> {
     const { results, meta } = this.execute();
     return { success: true, meta, results };
   }
 }
 
 export class SqliteD1 {
-  readonly raw: DatabaseSync;
+  readonly raw: RawDb;
   private hooks: Hook[] = [];
 
   constructor() {
-    this.raw = new DatabaseSync(':memory:');
-    // D1 enforces foreign keys, and so does node:sqlite, so the user rows the
-    // feature tables reference must exist.
+    this.raw = new RawDb(new SQL.Database());
+    // D1 enforces foreign keys, so the user rows the feature tables reference
+    // must exist.
+    this.raw.exec('PRAGMA foreign_keys = ON');
     this.raw.exec('CREATE TABLE users (user_id TEXT PRIMARY KEY)');
     for (const userId of SEEDED_USERS) this.raw.prepare('INSERT INTO users (user_id) VALUES (?)').run(userId);
     for (const file of MIGRATIONS) {
@@ -109,11 +136,7 @@ export class SqliteD1 {
     }
   }
 
-  async exec(sql: string): Promise<void> {
-    this.raw.exec(sql);
-  }
-
-  beforeStatement(match: RegExp, run: (db: DatabaseSync) => void, { once = true } = {}): void {
+  beforeStatement(match: RegExp, run: (db: RawDb) => void, { once = true } = {}): void {
     this.hooks.push({ match, run, once, fired: false });
   }
 
@@ -127,7 +150,7 @@ export class SqliteD1 {
   }
 
   /** Convenience for assertions. */
-  rows(sql: string, ...args: unknown[]): Record<string, unknown>[] {
-    return this.raw.prepare(sql).all(...args.map(toSqlValue)).map(plain);
+  rows(sql: string, ...args: unknown[]): Row[] {
+    return this.raw.query(sql, args);
   }
 }
