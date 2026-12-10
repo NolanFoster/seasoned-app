@@ -1,0 +1,145 @@
+/**
+ * Contract test: drives the MCP tools against the real user-management-worker
+ * app, backed by its real migrations on SQLite (sql.js). The unit tests use
+ * fake backends and prove the tools send what we *think* the backend wants;
+ * this proves the backend accepts it.
+ *
+ * Needs user-management-worker's dependencies installed (`npm ci` there).
+ * Run with `npm run test:contract`.
+ */
+import { describe, expect, it } from 'vitest';
+import userManagement from '../../user-management-worker/src/index';
+import { SqliteD1 } from '../../user-management-worker/tests/helpers/sqlite-d1';
+import { callTool, connect, makeEnv, SECRET, tokenFor } from '../tests/helpers';
+
+function backend() {
+  const db = new SqliteD1();
+  const env = { ENVIRONMENT: 'preview', JWT_SECRET: SECRET, USER_DB: db };
+  const binding = { fetch: (request: Request) => userManagement.fetch(request, env as never) } as unknown as Fetcher;
+  return { db, env: makeEnv({ USER_MGMT: binding }) };
+}
+
+describe('MCP tools against the real user-management-worker', () => {
+  it('stocks the pantry, records a cook once, and keeps users apart', async () => {
+    const { env } = backend();
+    const client = await connect(env);
+
+    const added = await callTool(client, 'pantry_add_items', {
+      items: [
+        { name: 'Rice', quantity: 2, unit: 'kg' },
+        { name: 'Whole milk', quantity: 1, unit: 'l', location: 'fridge', expires_on: '2026-03-05' },
+        { name: 'Salt' },
+      ],
+    });
+    expect(added.isError).toBe(false);
+    const merged = await callTool(client, 'pantry_add_items', { items: [{ name: 'rice', quantity: 1, unit: 'kilograms' }] });
+    expect(merged.data.results[0]).toMatchObject({ action: 'merged', item: { quantity: 3 } });
+
+    const pantry = (await callTool(client, 'pantry_list')).data.items;
+    const id = (name: string) => pantry.find((item: any) => item.name === name).id;
+    const lines = [{ pantry_item_id: id('Rice'), used_quantity: 0.5 }, { pantry_item_id: id('Salt'), remove: true }];
+
+    const preview = await callTool(client, 'pantry_record_usage', { kind: 'cooked', recipe_id: 'r1', lines });
+    expect(preview.isError).toBe(false);
+    const confirm = { kind: 'cooked', recipe_id: 'r1', lines, confirm: true, proposal_id: preview.data.proposal_id };
+    const applied = await callTool(client, 'pantry_record_usage', confirm);
+    expect(applied).toMatchObject({ isError: false, data: { already_applied: false } });
+
+    // The response was "lost" and the agent retries: nothing is applied twice.
+    const retried = await callTool(client, 'pantry_record_usage', confirm);
+    expect(retried).toMatchObject({ isError: false, data: { already_applied: true } });
+
+    const after = (await callTool(client, 'pantry_list')).data.items;
+    expect(after.map((item: any) => [item.name, item.quantity])).toEqual(
+      expect.arrayContaining([['Rice', 2.5], ['Whole milk', 1]]),
+    );
+    expect(after.some((item: any) => item.name === 'Salt')).toBe(false);
+    expect((await callTool(client, 'pantry_history')).data.events).toHaveLength(1);
+
+    // Cooking the same thing again is a second event, not a retry.
+    const again = await callTool(client, 'pantry_record_usage', { kind: 'cooked', lines: [{ pantry_item_id: id('Rice'), used_quantity: 0.5 }] });
+    await callTool(client, 'pantry_record_usage', {
+      kind: 'cooked', lines: [{ pantry_item_id: id('Rice'), used_quantity: 0.5 }], confirm: true, proposal_id: again.data.proposal_id,
+    });
+    expect((await callTool(client, 'pantry_list', { query: 'rice' })).data.items[0].quantity).toBe(2);
+
+    const other = await connect(env, await tokenFor('user-b'));
+    expect((await callTool(other, 'pantry_list')).data.items).toEqual([]);
+  });
+
+  it('refuses a confirm after someone else changed the pantry', async () => {
+    const { env } = backend();
+    const client = await connect(env);
+    await callTool(client, 'pantry_add_items', { items: [{ name: 'Eggs', quantity: 6 }] });
+    const eggs = (await callTool(client, 'pantry_list')).data.items[0];
+    const lines = [{ pantry_item_id: eggs.id, used_quantity: 2 }];
+    const preview = await callTool(client, 'pantry_record_usage', { kind: 'cooked', lines });
+
+    await callTool(client, 'pantry_update_item', { id: eggs.id, quantity: 12 }); // the app restocked meanwhile
+    const stale = await callTool(client, 'pantry_record_usage', { kind: 'cooked', lines, confirm: true, proposal_id: preview.data.proposal_id });
+    expect(stale.isError).toBe(true);
+    expect(stale.data.changes[0]).toMatchObject({ before: 12, after: 10 });
+    expect((await callTool(client, 'pantry_list')).data.items[0].quantity).toBe(12);
+  });
+
+  it('edits the grocery list through PATCH ops and detects stale revisions', async () => {
+    const { env } = backend();
+    const client = await connect(env);
+
+    const added = await callTool(client, 'grocery_add_items', { items: [{ name: 'Lemons', quantity: '3' }, { name: 'Basil' }] });
+    expect(added.isError).toBe(false);
+    const merged = await callTool(client, 'grocery_add_items', { items: [{ name: 'lemons', quantity: '2' }] });
+    expect(merged.summary).toContain('merged 1');
+
+    const list = await callTool(client, 'grocery_list_get');
+    expect(list.data.items.map((item: any) => [item.name, item.quantity, item.source])).toEqual([
+      ['Lemons', '5', 'agent'],
+      ['Basil', '', 'agent'],
+    ]);
+    const revision = list.data.revision;
+
+    const lemons = list.data.items[0].id;
+    await callTool(client, 'grocery_set_checked', { ids: [lemons], checked: true });
+    const stale = await callTool(client, 'grocery_add_items', { items: [{ name: 'Mint' }], expected_revision: revision });
+    expect(stale.isError).toBe(true);
+    expect(stale.data.current.revision).toBe(revision + 1);
+
+    const bought = await callTool(client, 'grocery_mark_purchased', { items: [{ id: list.data.items[1].id }] });
+    expect(bought.isError).toBe(false);
+    expect((await callTool(client, 'pantry_list')).data.items.map((item: any) => item.name)).toEqual(['Basil']);
+
+    await callTool(client, 'grocery_remove_items', { checked_only: true });
+    expect((await callTool(client, 'grocery_list_get')).data.items).toEqual([]);
+  });
+
+  it('plans meals with recipe snapshots and moves and removes them', async () => {
+    const { env: base } = backend();
+    const recipes = {
+      fetch: async () => new Response(JSON.stringify({ id: 'r1', name: 'Dal', ingredients: ['1 cup lentils'], instructions: ['Simmer.'] }), {
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    } as unknown as Fetcher;
+    const client = await connect({ ...base, RECIPE_SAVE: recipes });
+
+    const added = await callTool(client, 'meal_plan_add', { entries: [{ date: '2026-03-03', meal_type: 'dinner', recipe_id: 'r1' }] });
+    expect(added.isError).toBe(false);
+    const entry = added.data.added[0].entry_id;
+
+    const moved = await callTool(client, 'meal_plan_move', { entry_id: entry, to_date: '2026-03-04', to_meal_type: 'lunch' });
+    expect(moved.isError).toBe(false);
+    const plan = await callTool(client, 'meal_plan_get', { from: '2026-03-03', to: '2026-03-04' });
+    expect(plan.data.days[0].dinner).toEqual([]);
+    expect(plan.data.days[1].lunch).toEqual([{ entry_id: entry, recipe_id: 'r1', name: 'Dal', added_by: 'agent' }]);
+
+    expect((await callTool(client, 'meal_plan_move', { entry_id: 'nope', to_date: '2026-03-04', to_meal_type: 'lunch' })).isError).toBe(true);
+    expect((await callTool(client, 'meal_plan_remove', { entry_ids: [entry] })).summary).toBe('Removed 1 meal(s).');
+  });
+
+  it('keeps private recipe notes', async () => {
+    const { env } = backend();
+    const client = await connect(env);
+    const added = await callTool(client, 'recipe_note_add', { recipe_id: 'r1', body: 'Half the chilli' });
+    expect(added.isError).toBe(false);
+    expect((await callTool(client, 'recipe_notes_list', { recipe_id: 'r1' })).data.notes).toHaveLength(1);
+  });
+});

@@ -1,0 +1,206 @@
+import type { Env } from './env';
+
+/** A backend answered with a non-2xx status. `body` is its parsed JSON, when any. */
+export class BackendError extends Error {
+  constructor(
+    readonly service: string,
+    readonly status: number,
+    readonly body: Record<string, unknown> | null,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'BackendError';
+  }
+
+  /** The document a 409 carries (stale writes return the current version). */
+  get current(): unknown {
+    return this.body?.data;
+  }
+}
+
+type Json = Record<string, unknown>;
+
+async function call(binding: Fetcher, service: string, path: string, init: RequestInit = {}): Promise<Json> {
+  // Service bindings ignore the host; it only has to be a valid URL.
+  const response = await binding.fetch(new Request(`https://${service}.internal${path}`, init));
+  const text = await response.text();
+  let body: Json | null = null;
+  try {
+    const parsed = text ? JSON.parse(text) : null;
+    body = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    body = null;
+  }
+  if (!response.ok) {
+    const detail = body?.errors && Array.isArray(body.errors) ? `: ${body.errors.join('; ')}` : '';
+    const message = String(body?.message ?? body?.error ?? `${service} answered ${response.status}`);
+    throw new BackendError(service, response.status, body, `${message}${detail}`);
+  }
+  return body ?? {};
+}
+
+/** Typed access to the user's data on user-management-worker, as the token's subject. */
+export class UserApi {
+  constructor(private readonly env: Env, private readonly token: string) {}
+
+  private request(path: string, method = 'GET', body?: unknown): Promise<Json> {
+    const headers: Record<string, string> = { Authorization: `Bearer ${this.token}` };
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    return call(this.env.USER_MGMT, 'user-management', path, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  }
+
+  async listPantry(): Promise<PantryItem[]> {
+    return ((await this.request('/me/pantry-items')).data as PantryItem[]) ?? [];
+  }
+
+  async createPantryItem(item: PantryItemInput): Promise<PantryItem> {
+    return (await this.request('/me/pantry-items', 'POST', item)).data as PantryItem;
+  }
+
+  async updatePantryItem(id: number, fields: Partial<PantryItemInput>): Promise<PantryItem> {
+    return (await this.request(`/me/pantry-items/${id}`, 'PATCH', fields)).data as PantryItem;
+  }
+
+  async proposeLedger(event: LedgerEvent): Promise<Json> {
+    return (await this.request('/me/pantry-ledger/propose', 'POST', event)).data as Json;
+  }
+
+  /** Cook debits go to /confirm, waste to /waste; both are idempotent on cookSessionId. */
+  async confirmLedger(event: LedgerEvent): Promise<{ event: Json; items: PantryItem[]; alreadyApplied?: boolean }> {
+    const path = event.type === 'debit_waste' ? '/me/pantry-ledger/waste' : '/me/pantry-ledger/confirm';
+    return (await this.request(path, 'POST', event)).data as { event: Json; items: PantryItem[]; alreadyApplied?: boolean };
+  }
+
+  async ledgerHistory(limit: number): Promise<Json[]> {
+    return ((await this.request(`/me/pantry-ledger?limit=${limit}`)).data as Json[]) ?? [];
+  }
+
+  async getGroceryList(): Promise<GroceryListDocument> {
+    return (await this.request('/me/grocery-list')).data as GroceryListDocument;
+  }
+
+  async patchGroceryList(ops: unknown[], expectedRevision?: number): Promise<PatchResult<GroceryListDocument>> {
+    const body = await this.request('/me/grocery-list', 'PATCH', { ops, source: 'agent', ...revision(expectedRevision) });
+    return { document: body.data as GroceryListDocument, results: body.results as OpResult[] };
+  }
+
+  async getMealPlan(): Promise<MealPlanDocument> {
+    return (await this.request('/me/meal-plan')).data as MealPlanDocument;
+  }
+
+  async patchMealPlan(ops: unknown[], expectedRevision?: number): Promise<PatchResult<MealPlanDocument>> {
+    const body = await this.request('/me/meal-plan', 'PATCH', { ops, source: 'agent', ...revision(expectedRevision) });
+    return { document: body.data as MealPlanDocument, results: body.results as OpResult[] };
+  }
+
+  async listRecipeNotes(recipeId?: string): Promise<Json[]> {
+    const query = recipeId ? `?recipeId=${encodeURIComponent(recipeId)}` : '';
+    return ((await this.request(`/me/recipe-notes${query}`)).data as Json[]) ?? [];
+  }
+
+  async addRecipeNote(note: { recipe_id: string; body: string; title?: string }): Promise<Json> {
+    return (await this.request('/me/recipe-notes', 'POST', note)).data as Json;
+  }
+}
+
+function revision(expectedRevision?: number): { expectedRevision?: number } {
+  return expectedRevision === undefined ? {} : { expectedRevision };
+}
+
+/** The shared recipe catalog and its search index. Both are read-only here. */
+export class RecipeApi {
+  constructor(private readonly env: Env) {}
+
+  async get(id: string): Promise<Json> {
+    const body = await call(this.env.RECIPE_SAVE, 'recipe-save', `/api/recipes/${encodeURIComponent(id)}`);
+    return ((body.data as Json | undefined) ?? body) as Json;
+  }
+
+  async search(query: string, limit: number): Promise<Json[]> {
+    const params = new URLSearchParams({ q: query, type: 'recipe', limit: String(limit) });
+    const body = await call(this.env.SEARCH_DB, 'recipe-search', `/api/search?${params}`);
+    return (body.results as Json[]) ?? [];
+  }
+}
+
+export interface PantryItem {
+  id: number;
+  name: string;
+  quantity: number | null;
+  unit: string | null;
+  location: 'fridge' | 'freezer' | 'pantry' | 'other';
+  expires_on: string | null;
+  tags: string[];
+}
+
+export interface PantryItemInput {
+  name: string;
+  quantity?: number | null;
+  unit?: string | null;
+  location?: PantryItem['location'];
+  expires_on?: string | null;
+  tags?: string[];
+}
+
+export interface LedgerLine {
+  pantryItemId: number;
+  nameNorm: string;
+  qty: number | null;
+  unit: string | null;
+  action: 'update' | 'remove';
+  remainingQuantity?: number | null;
+  expectedQuantity: number | null;
+}
+
+export interface LedgerEvent {
+  type: 'debit_cook' | 'debit_waste';
+  source: 'workflow' | 'pantry';
+  recipeId?: string;
+  cookSessionId: string;
+  lines: LedgerLine[];
+}
+
+export interface GroceryItem {
+  id: string;
+  name: string;
+  quantity?: string;
+  unit?: string;
+  category?: string;
+  completed?: boolean;
+  notes?: string;
+  source?: string;
+  inventoryStatus?: string;
+  [key: string]: unknown;
+}
+
+export interface GroceryListDocument {
+  items: GroceryItem[];
+  lastGeneratedAt: number | null;
+  revision: number;
+  updatedAt: string | null;
+}
+
+export interface MealPlanDocument {
+  mealPlan: Record<string, Record<string, Array<Record<string, unknown>>>>;
+  upNext: Array<Record<string, unknown>>;
+  revision: number;
+  updatedAt: string | null;
+}
+
+export interface OpResult {
+  op: string;
+  index: number;
+  ids?: string[];
+  merged?: boolean;
+  notFound?: string[];
+  removed?: number;
+}
+
+export interface PatchResult<T> {
+  document: T;
+  results: OpResult[];
+}

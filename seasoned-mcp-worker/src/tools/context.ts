@@ -1,0 +1,17 @@
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { RecipeApi, UserApi } from '../backend';
+
+/** What every tool handler gets for the authenticated request it serves. */
+export interface ToolContext {
+  user: UserApi;
+  recipes: RecipeApi;
+  now: () => Date;
+}
+
+export type RegisterTools = (server: McpServer, ctx: ToolContext) => void;
+
+/** Annotation presets (MCP tool hints that clients use for approval and parallelism). */
+export const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
+export const WRITE = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false } as const;
+export const IDEMPOTENT_WRITE = { ...WRITE, idempotentHint: true } as const;
+export const DESTRUCTIVE = { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false } as const;

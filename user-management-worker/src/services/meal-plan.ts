@@ -1,4 +1,12 @@
 import type { D1Database } from '@cloudflare/workers-types';
+import {
+  applyGroceryOps,
+  applyMealPlanOps,
+  type GroceryOp,
+  type ItemSource,
+  type MealPlanOp,
+  type OpResult,
+} from './document-ops';
 
 /**
  * Server-side storage for the meal planner and its grocery list.
@@ -27,6 +35,8 @@ export interface MealPlanDocument {
   mealPlan: Record<string, Record<string, unknown[]>>;
   upNext: unknown[];
   clientUpdatedAt: number;
+  /** Server-assigned; increments on every write. 0 when nothing is stored. */
+  revision: number;
   updatedAt: string | null;
 }
 
@@ -34,6 +44,8 @@ export interface GroceryListDocument {
   items: unknown[];
   lastGeneratedAt: number | null;
   clientUpdatedAt: number;
+  /** Server-assigned; increments on every write. 0 when nothing is stored. */
+  revision: number;
   updatedAt: string | null;
 }
 
@@ -61,6 +73,18 @@ function parseClientUpdatedAt(value: unknown): number | null {
     if (Number.isFinite(parsed) && parsed >= 0) return Math.floor(parsed);
   }
   return null;
+}
+
+/** Optional optimistic-concurrency guard on whole-document saves and patches. */
+export function parseExpectedRevision(input: Record<string, unknown>): number | null {
+  const value = valueFor(input, 'expected_revision', 'expectedRevision');
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+function validateExpectedRevision(input: Record<string, unknown>): string[] {
+  const value = valueFor(input, 'expected_revision', 'expectedRevision');
+  if (value === undefined || value === null) return [];
+  return parseExpectedRevision(input) === null ? ['expectedRevision must be a non-negative integer'] : [];
 }
 
 export function validateMealPlanInput(input: unknown): string[] {
@@ -107,6 +131,8 @@ export function validateMealPlanInput(input: unknown): string[] {
     errors.push('clientUpdatedAt must be a non-negative epoch milliseconds value');
   }
 
+  errors.push(...validateExpectedRevision(input));
+
   if (errors.length === 0 && jsonSize({ plan, upNext }) > MAX_PLAN_BYTES) {
     errors.push(`meal plan must serialize to at most ${MAX_PLAN_BYTES} characters`);
   }
@@ -135,6 +161,8 @@ export function validateGroceryListInput(input: unknown): string[] {
   if (clientUpdatedAt !== undefined && clientUpdatedAt !== null && parseClientUpdatedAt(clientUpdatedAt) === null) {
     errors.push('clientUpdatedAt must be a non-negative epoch milliseconds value');
   }
+
+  errors.push(...validateExpectedRevision(input));
 
   if (errors.length === 0 && jsonSize(items) > MAX_GROCERY_BYTES) {
     errors.push(`grocery list must serialize to at most ${MAX_GROCERY_BYTES} characters`);
@@ -205,6 +233,7 @@ function mealPlanFromRow(row: Record<string, unknown>): MealPlanDocument {
     mealPlan: parseJsonColumn<Record<string, Record<string, unknown[]>>>(row.plan, {}),
     upNext: parseJsonColumn<unknown[]>(row.up_next, []),
     clientUpdatedAt: Number(row.client_updated_at || 0),
+    revision: Number(row.revision || 0),
     updatedAt: row.updated_at ? String(row.updated_at) : null,
   };
 }
@@ -216,12 +245,13 @@ function groceryListFromRow(row: Record<string, unknown>): GroceryListDocument {
       ? null
       : Number(row.last_generated_at),
     clientUpdatedAt: Number(row.client_updated_at || 0),
+    revision: Number(row.revision || 0),
     updatedAt: row.updated_at ? String(row.updated_at) : null,
   };
 }
 
-export const EMPTY_MEAL_PLAN: MealPlanDocument = { mealPlan: {}, upNext: [], clientUpdatedAt: 0, updatedAt: null };
-export const EMPTY_GROCERY_LIST: GroceryListDocument = { items: [], lastGeneratedAt: null, clientUpdatedAt: 0, updatedAt: null };
+export const EMPTY_MEAL_PLAN: MealPlanDocument = { mealPlan: {}, upNext: [], clientUpdatedAt: 0, revision: 0, updatedAt: null };
+export const EMPTY_GROCERY_LIST: GroceryListDocument = { items: [], lastGeneratedAt: null, clientUpdatedAt: 0, revision: 0, updatedAt: null };
 
 /** A save older than what the server already holds; the caller adopts `current`. */
 export interface StaleWrite<T> {
@@ -231,6 +261,33 @@ export interface StaleWrite<T> {
 
 export function isStaleWrite<T>(result: T | StaleWrite<T>): result is StaleWrite<T> {
   return Boolean(result) && (result as StaleWrite<T>).stale === true;
+}
+
+export type PatchOutcome<T> =
+  | { status: 'ok'; document: T; results: OpResult[] }
+  | { status: 'stale'; current: T }
+  | { status: 'invalid'; errors: string[] }
+  | { status: 'busy' };
+
+export interface PatchOptions {
+  expectedRevision: number | null;
+  source: ItemSource;
+}
+
+/** Concurrent patches without expectedRevision re-apply their ops this many times before giving up. */
+const PATCH_ATTEMPTS = 3;
+
+/**
+ * A patch is newer than anything stored, including a client clock running
+ * slightly ahead, so the app's timestamp comparison adopts it.
+ */
+function patchTimestamp(current: { clientUpdatedAt: number }): number {
+  return Math.max(Date.now(), current.clientUpdatedAt + 1);
+}
+
+/** The id the server gives a new grocery item or meal entry. */
+function newId(): string {
+  return crypto.randomUUID();
 }
 
 export class MealPlanService {
@@ -251,27 +308,40 @@ export class MealPlanService {
    */
   async saveMealPlan(userId: string, input: Record<string, unknown>): Promise<MealPlanDocument | StaleWrite<MealPlanDocument>> {
     const values = normalizeMealPlanInput(input);
+    const expectedRevision = parseExpectedRevision(input);
     const existing = await this.getMealPlan(userId);
     if (existing && existing.clientUpdatedAt > values.clientUpdatedAt) {
       return { stale: true, current: existing };
     }
+    if (expectedRevision !== null && (existing?.revision ?? 0) !== expectedRevision) {
+      return { stale: true, current: existing ?? EMPTY_MEAL_PLAN };
+    }
 
     const row = await this.db.prepare(`
-      INSERT INTO meal_plans (user_id, plan, up_next, client_updated_at, updated_at)
-      VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+      INSERT INTO meal_plans (user_id, plan, up_next, client_updated_at, revision, updated_at)
+      VALUES (?, ?, ?, ?, 1, CURRENT_TIMESTAMP)
       ON CONFLICT(user_id) DO UPDATE SET
         plan = excluded.plan,
         up_next = excluded.up_next,
         client_updated_at = excluded.client_updated_at,
+        revision = meal_plans.revision + 1,
         updated_at = CURRENT_TIMESTAMP
+      WHERE excluded.client_updated_at >= meal_plans.client_updated_at
+        AND (? IS NULL OR meal_plans.revision = ?)
       RETURNING *
     `).bind(
       userId,
       JSON.stringify(values.mealPlan),
       JSON.stringify(values.upNext),
       values.clientUpdatedAt,
+      expectedRevision,
+      expectedRevision,
     ).first<Record<string, unknown>>();
-    return row ? mealPlanFromRow(row) : { ...EMPTY_MEAL_PLAN, ...values };
+    if (row) return mealPlanFromRow(row);
+    // The conditional upsert wrote nothing: a newer plan landed between the
+    // read above and this write.
+    const current = await this.getMealPlan(userId);
+    return current ? { stale: true, current } : { ...EMPTY_MEAL_PLAN, ...values };
   }
 
   async getGroceryList(userId: string): Promise<GroceryListDocument | null> {
@@ -284,26 +354,103 @@ export class MealPlanService {
 
   async saveGroceryList(userId: string, input: Record<string, unknown>): Promise<GroceryListDocument | StaleWrite<GroceryListDocument>> {
     const values = normalizeGroceryListInput(input);
+    const expectedRevision = parseExpectedRevision(input);
     const existing = await this.getGroceryList(userId);
     if (existing && existing.clientUpdatedAt > values.clientUpdatedAt) {
       return { stale: true, current: existing };
     }
+    if (expectedRevision !== null && (existing?.revision ?? 0) !== expectedRevision) {
+      return { stale: true, current: existing ?? EMPTY_GROCERY_LIST };
+    }
 
     const row = await this.db.prepare(`
-      INSERT INTO grocery_lists (user_id, items, last_generated_at, client_updated_at, updated_at)
-      VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+      INSERT INTO grocery_lists (user_id, items, last_generated_at, client_updated_at, revision, updated_at)
+      VALUES (?, ?, ?, ?, 1, CURRENT_TIMESTAMP)
       ON CONFLICT(user_id) DO UPDATE SET
         items = excluded.items,
         last_generated_at = excluded.last_generated_at,
         client_updated_at = excluded.client_updated_at,
+        revision = grocery_lists.revision + 1,
         updated_at = CURRENT_TIMESTAMP
+      WHERE excluded.client_updated_at >= grocery_lists.client_updated_at
+        AND (? IS NULL OR grocery_lists.revision = ?)
       RETURNING *
     `).bind(
       userId,
       JSON.stringify(values.items),
       values.lastGeneratedAt,
       values.clientUpdatedAt,
+      expectedRevision,
+      expectedRevision,
     ).first<Record<string, unknown>>();
-    return row ? groceryListFromRow(row) : { ...EMPTY_GROCERY_LIST, ...values };
+    if (row) return groceryListFromRow(row);
+    const current = await this.getGroceryList(userId);
+    return current ? { stale: true, current } : { ...EMPTY_GROCERY_LIST, ...values };
+  }
+  /**
+   * Applies item-level ops to the stored grocery list with compare-and-swap
+   * on its revision. Without expectedRevision, a patch that loses a race is
+   * re-applied to the newer list (ops address items by id, so this is safe).
+   * With expectedRevision, a moved list is reported as stale instead.
+   */
+  async patchGroceryList(userId: string, ops: GroceryOp[], options: PatchOptions): Promise<PatchOutcome<GroceryListDocument>> {
+    for (let attempt = 0; attempt < PATCH_ATTEMPTS; attempt++) {
+      const current = (await this.getGroceryList(userId)) ?? EMPTY_GROCERY_LIST;
+      if (options.expectedRevision !== null && current.revision !== options.expectedRevision) {
+        return { status: 'stale', current };
+      }
+      const { items, results } = applyGroceryOps(current.items, ops, { now: Date.now(), newId, source: options.source });
+      const errors = validateGroceryListInput({ items });
+      if (errors.length) return { status: 'invalid', errors };
+
+      const row = await this.db.prepare(`
+        INSERT INTO grocery_lists (user_id, items, last_generated_at, client_updated_at, revision, updated_at)
+        VALUES (?, ?, ?, ?, 1, CURRENT_TIMESTAMP)
+        ON CONFLICT(user_id) DO UPDATE SET
+          items = excluded.items,
+          client_updated_at = excluded.client_updated_at,
+          revision = grocery_lists.revision + 1,
+          updated_at = CURRENT_TIMESTAMP
+        WHERE grocery_lists.revision = ?
+        RETURNING *
+      `).bind(userId, JSON.stringify(items), current.lastGeneratedAt, patchTimestamp(current), current.revision)
+        .first<Record<string, unknown>>();
+      if (row) return { status: 'ok', document: groceryListFromRow(row), results };
+      if (options.expectedRevision !== null) {
+        return { status: 'stale', current: (await this.getGroceryList(userId)) ?? EMPTY_GROCERY_LIST };
+      }
+    }
+    return { status: 'busy' };
+  }
+
+  /** Meal plan counterpart of patchGroceryList. */
+  async patchMealPlan(userId: string, ops: MealPlanOp[], options: PatchOptions): Promise<PatchOutcome<MealPlanDocument>> {
+    for (let attempt = 0; attempt < PATCH_ATTEMPTS; attempt++) {
+      const current = (await this.getMealPlan(userId)) ?? EMPTY_MEAL_PLAN;
+      if (options.expectedRevision !== null && current.revision !== options.expectedRevision) {
+        return { status: 'stale', current };
+      }
+      const { mealPlan, results } = applyMealPlanOps(current.mealPlan, ops, { now: Date.now(), newId, source: options.source });
+      const errors = validateMealPlanInput({ mealPlan, upNext: current.upNext });
+      if (errors.length) return { status: 'invalid', errors };
+
+      const row = await this.db.prepare(`
+        INSERT INTO meal_plans (user_id, plan, up_next, client_updated_at, revision, updated_at)
+        VALUES (?, ?, ?, ?, 1, CURRENT_TIMESTAMP)
+        ON CONFLICT(user_id) DO UPDATE SET
+          plan = excluded.plan,
+          client_updated_at = excluded.client_updated_at,
+          revision = meal_plans.revision + 1,
+          updated_at = CURRENT_TIMESTAMP
+        WHERE meal_plans.revision = ?
+        RETURNING *
+      `).bind(userId, JSON.stringify(mealPlan), JSON.stringify(current.upNext), patchTimestamp(current), current.revision)
+        .first<Record<string, unknown>>();
+      if (row) return { status: 'ok', document: mealPlanFromRow(row), results };
+      if (options.expectedRevision !== null) {
+        return { status: 'stale', current: (await this.getMealPlan(userId)) ?? EMPTY_MEAL_PLAN };
+      }
+    }
+    return { status: 'busy' };
   }
 }

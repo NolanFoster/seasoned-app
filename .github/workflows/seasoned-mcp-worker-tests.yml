@@ -1,0 +1,86 @@
+name: Seasoned MCP Worker Tests
+
+on:
+  push:
+    branches: [ main, staging, develop ]
+    paths:
+      - 'seasoned-mcp-worker/**'
+      - 'user-management-worker/src/**'
+      - 'user-management-worker/migrations/**'
+      - 'user-management-worker/tests/helpers/**'
+      - '.github/workflows/seasoned-mcp-worker-tests.yml'
+  pull_request:
+    branches: [ main, staging ]
+    paths:
+      - 'seasoned-mcp-worker/**'
+      - 'user-management-worker/src/**'
+      - 'user-management-worker/migrations/**'
+      - 'user-management-worker/tests/helpers/**'
+      - '.github/workflows/seasoned-mcp-worker-tests.yml'
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    strategy:
+      matrix:
+        node-version: [18.x, 20.x]
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Use Node.js ${{ matrix.node-version }}
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ matrix.node-version }}
+        cache: 'npm'
+        cache-dependency-path: |
+          seasoned-mcp-worker/package-lock.json
+          user-management-worker/package-lock.json
+
+    - name: Install dependencies
+      working-directory: seasoned-mcp-worker
+      run: npm ci
+
+    - name: Type check
+      working-directory: seasoned-mcp-worker
+      run: npm run typecheck
+
+    - name: Unit tests with coverage
+      working-directory: seasoned-mcp-worker
+      run: npm run test:coverage
+
+    - name: Check coverage thresholds
+      if: always()
+      run: node scripts/check-coverage.mjs --package seasoned-mcp-worker
+
+    # The contract suite drives the MCP tools against the real
+    # user-management-worker app and its migrations, so a backend change that
+    # breaks an agent tool fails here rather than in production.
+    - name: Install user-management-worker dependencies
+      working-directory: user-management-worker
+      run: npm ci
+
+    - name: Contract tests against user-management-worker
+      working-directory: seasoned-mcp-worker
+      run: npm run test:contract
+
+  # Wrangler needs Node 22.12+, so the bundle check runs on its own.
+  bundle:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22.x
+        cache: 'npm'
+        cache-dependency-path: seasoned-mcp-worker/package-lock.json
+
+    - name: Install dependencies
+      working-directory: seasoned-mcp-worker
+      run: npm ci
+
+    - name: Bundle with wrangler (dry run)
+      working-directory: seasoned-mcp-worker
+      run: npm run build

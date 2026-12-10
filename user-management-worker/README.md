@@ -107,6 +107,32 @@ is the only key — a caller cannot read or write another person's plan.
 | `PUT` | `/me/meal-plan` | Replace the plan and the Up Next staging list |
 | `GET` | `/me/grocery-list` | Read the authenticated user's grocery list |
 | `PUT` | `/me/grocery-list` | Replace the grocery list and its last-generated timestamp |
+| `PATCH` | `/me/meal-plan` | Apply item-level ops (`add`, `remove`, `move`) to the stored plan |
+| `PATCH` | `/me/grocery-list` | Apply item-level ops (`add`, `update`, `set_completed`, `remove`, `remove_completed`) |
+
+Every stored document carries a server-assigned `revision` that increments on each write.
+A `PUT` may send `expectedRevision` to be refused with `409` if the document moved since it
+was read.
+
+`PATCH` is for writers that should not replace the whole document, such as agents. It names
+only what changes, and the worker applies the ops to the current stored document with
+compare-and-swap on `revision`. Without `expectedRevision`, a patch that loses a race is
+re-applied to the newer document. With it, the patch is refused with `409` and the current
+document. Each op is safe to retry: unknown ids come back as `notFound` in `results` rather
+than failing the patch. `add` merges into an unchecked item with the same name and unit
+unless `mergeDuplicates` is `false`. `source` (`user-added` or `agent`) is recorded on new
+items and entries.
+
+```json
+{
+  "ops": [
+    { "op": "add", "item": { "name": "Eggs", "quantity": "12" } },
+    { "op": "set_completed", "ids": ["k3x9..."], "completed": true }
+  ],
+  "expectedRevision": 7,
+  "source": "agent"
+}
+```
 
 Both `PUT`s take `clientUpdatedAt`, the epoch-millisecond time of the edit as the client saw
 it. A save whose timestamp predates the stored one is refused with `409` and the newer stored
@@ -455,6 +481,15 @@ npm run migrate:mealplan:preview   # or :staging / :production
 
 The migration is additive: it creates `meal_plans` and `grocery_lists` and touches no existing
 table.
+
+`migrations/008_add_document_revisions.sql` adds the `revision` column to both tables. Apply it
+**before** deploying a worker version with the `PATCH` routes, because every meal plan and
+grocery list write now updates that column. `ALTER TABLE ... ADD COLUMN` is not idempotent, so
+run it once per database:
+
+```sh
+npm run migrate:revisions:preview   # or :staging / :production
+```
 
 ### Passkey storage and internal access
 

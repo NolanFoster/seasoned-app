@@ -1,0 +1,51 @@
+# Seasoned MCP server: lets agents (Claude and other MCP clients) read and manage
+# a signed-in user's pantry, recipes, meal plan and grocery list.
+#
+# Backends are reached over service bindings, not public URLs, so no request
+# leaves Cloudflare and the public workers can later be locked to bindings only.
+#
+# Secret (set per environment, the same value user-management-worker uses):
+#   wrangler secret put JWT_SECRET --env <preview|staging|production>
+name = "seasoned-mcp-worker"
+main = "src/index.ts"
+compatibility_date = "2025-09-01"
+compatibility_flags = ["nodejs_compat"]
+
+services = [
+  { binding = "USER_MGMT", service = "user-management-worker" },
+  { binding = "RECIPE_SAVE", service = "recipe-save-worker" },
+  { binding = "SEARCH_DB", service = "recipe-search-db" },
+]
+
+[observability]
+enabled = true
+
+[vars]
+ENVIRONMENT = "development"
+
+[env.preview]
+name = "seasoned-mcp-worker-preview"
+vars = { ENVIRONMENT = "preview" }
+services = [
+  { binding = "USER_MGMT", service = "user-management-worker-preview" },
+  { binding = "RECIPE_SAVE", service = "preview-recipe-save-worker" },
+  { binding = "SEARCH_DB", service = "preview-recipe-search-db" },
+]
+
+[env.staging]
+name = "seasoned-mcp-worker-staging"
+vars = { ENVIRONMENT = "staging" }
+services = [
+  { binding = "USER_MGMT", service = "user-management-worker-staging" },
+  { binding = "RECIPE_SAVE", service = "staging-recipe-save-worker" },
+  { binding = "SEARCH_DB", service = "staging-recipe-search-db" },
+]
+
+[env.production]
+name = "seasoned-mcp-worker-production"
+vars = { ENVIRONMENT = "production" }
+services = [
+  { binding = "USER_MGMT", service = "user-management-worker-production" },
+  { binding = "RECIPE_SAVE", service = "recipe-save-worker" },
+  { binding = "SEARCH_DB", service = "recipe-search-db" },
+]
