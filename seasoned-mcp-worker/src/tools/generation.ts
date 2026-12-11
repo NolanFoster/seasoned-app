@@ -4,7 +4,7 @@ import { BackendError, type MealPlanDocument, type RecipeApi, type UserApi } fro
 import { fail, fromError, guard, type GuardOptions, isRecord, ok, ToolInputError } from '../result';
 import { addDays, isoDate, sha256 } from '../text';
 import { WRITE, type RegisterTools, type ToolContext } from './context';
-import { addGroceryOps, formatMealPlanConflict, GroceryBatchError, groceryOpsForRecipes, MEAL_TYPES } from './meal-plan';
+import { addGroceryOps, formatMealPlanConflict, groceryFailure, groceryOpsForRecipes, MEAL_TYPES } from './meal-plan';
 import { normalizeRecipe } from './recipes';
 
 /**
@@ -543,6 +543,7 @@ interface ApplyResult {
   grocery_items_added?: number;
   grocery_items_merged?: number;
   grocery_error?: string;
+  grocery_items_not_added?: string[];
   /** Whether the proposal's applied slots were stored (not returned to the agent). */
   stored?: boolean;
 }
@@ -578,7 +579,7 @@ async function applyProposal(
   let revision = plan.revision;
   let stored = false;
   const added: ApplyResult['added'] = [];
-  let grocery: Pick<ApplyResult, 'grocery_revision' | 'grocery_items_added' | 'grocery_items_merged' | 'grocery_error'> = {};
+  let grocery: Pick<ApplyResult, 'grocery_revision' | 'grocery_items_added' | 'grocery_items_merged' | 'grocery_error' | 'grocery_items_not_added'> = {};
   if (toAdd.length > 0) {
     // The revision read above guards the occupancy check: if the plan moves
     // before this write, nothing is applied and the agent retries.
@@ -600,14 +601,7 @@ async function applyProposal(
         const patched = await addGroceryOps(ctx.user, groceryOpsForRecipes(toAdd.map((meal) => meal.recipe)));
         if (patched) grocery = { grocery_revision: patched.revision, grocery_items_added: patched.added, grocery_items_merged: patched.merged };
       } catch (error) {
-        const message = error instanceof Error ? error.message : 'unknown error';
-        const partial = error instanceof GroceryBatchError && error.applied > 0;
-        grocery = {
-          grocery_error: partial
-            ? `Meals were planned, but only ${(error as GroceryBatchError).applied} of ${(error as GroceryBatchError).total} grocery items were added before the grocery list failed (${message}). `
-              + 'Call grocery_list_get and add only what is missing with grocery_add_items; grocery_build_from_plan would count the added items twice.'
-            : `Meals were planned, but adding their ingredients to the grocery list failed (${message}). Call grocery_build_from_plan to add them (needs grocery:write).`,
-        };
+        grocery = groceryFailure(error);
       }
     }
   }
@@ -764,7 +758,8 @@ export const registerGenerationTools: RegisterTools = (server, ctx) => {
   server.registerTool('recipe_pairings', {
     title: 'Suggest sides for a dish',
     description: 'Suggest a complete meal around a dish: a vegetable side, a starch and a sauce, each a short recipe with ingredients and steps, '
-      + 'chosen to suit the dish and excluding the user\'s allergens. Takes a catalog recipe_id or an inline recipe. '
+      + 'chosen to suit the dish. Allergens in excluded_allergens are checked; any in unverified_allergens are not, so check those sides with the user. '
+      + 'Takes a catalog recipe_id or an inline recipe. '
       + `Counts 1 toward ${GENERATION_UNITS_PER_HOUR} generated recipes per hour.`,
     inputSchema: {
       recipe_id: z.string().trim().min(1).max(200).optional().describe('Catalog recipe id of the main dish'),
@@ -802,14 +797,25 @@ export const registerGenerationTools: RegisterTools = (server, ctx) => {
       instructions: textLines(side.instructions),
     }));
 
+    // Only the allergen graph's allergens are verified. Custom saved ones are
+    // screened by the ingredient text containing the exact word, which misses
+    // plurals ("tomato" vs "tomatoes") and foods that contain them.
+    const verified = hardAllergens.filter((allergen) => (HARD_ALLERGENS as readonly string[]).includes(allergen));
+    const unverified = hardAllergens.filter((allergen) => !(HARD_ALLERGENS as readonly string[]).includes(allergen));
+    const warning = unverified.length
+      ? `These sides were NOT verified safe for the user's saved allerg${unverified.length > 1 ? 'ies' : 'y'} ${unverified.join(', ')}: `
+        + 'they were only screened for that exact word in the ingredients. Go through every ingredient with the user before suggesting them.'
+      : undefined;
     return ok(
       `${sides.length} pairing(s) for "${base.name}": ${sides.map((side) => side.name).join(', ') || 'none'}.`
+        + (warning ? ` WARNING: ${warning}` : '')
         + (profile.note ? ` Note: ${profile.note}` : ''),
       {
         main_dish: base.name,
         sides,
         method: response.method === 'curated' ? 'curated' : 'generated',
-        excluded_allergens: Array.isArray(response.hardAllergens) ? response.hardAllergens : hardAllergens,
+        excluded_allergens: verified,
+        ...(unverified.length ? { unverified_allergens: unverified, warning } : {}),
         remaining_this_hour: budget.remaining,
         ...(profile.note ? { note: profile.note } : {}),
       },

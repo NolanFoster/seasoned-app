@@ -566,6 +566,10 @@ describe('generation edge cases', () => {
     // Pairings screen by text, so a custom allergy still excludes sides that mention it.
     const pairing = await callTool(client, 'recipe_pairings', { recipe: { name: 'Steak', ingredients: ['1 steak'] } });
     expect(pairing.isError).toBe(false);
+    // Only text-screened: never listed as excluded, always flagged for the user.
+    expect(pairing.data.excluded_allergens).toEqual(['tree_nuts']);
+    expect(pairing.data.unverified_allergens).toEqual(['mustard_seed']);
+    expect(pairing.summary).toContain('NOT verified safe');
     expect(gen.calls[0].body.hardAllergens).toEqual(['tree_nuts', 'mustard_seed']);
     expect(gen.calls[0].body.culinaryProfile.hard_allergens).toEqual(['tree_nuts', 'mustard_seed']);
     gen.calls.length = 0;
@@ -853,5 +857,20 @@ describe('review regressions', () => {
     expect(res.isError).toBe(false);
     expect(res.data.grocery_error).toContain('only 100 of 120');
     expect(res.data.grocery_error).toContain('would count the added items twice');
+    // 120 ops: batch 1 is spices 0-59 of meal 1 and 0-39 of meal 2; the rest are named.
+    expect(res.data.grocery_items_not_added).toEqual(many.slice(40).map((_, i) => `spice${i + 40}`));
+  });
+
+  it('reports a grocery failure in meal_plan_add without hiding that the meals were planned', async () => {
+    const user = userService({ groceryFails: true });
+    const save = fakeService({
+      'GET /api/recipes/r1': () => ({ data: { title: 'Rice', ingredients: ['1 cup rice'], instructions: ['Cook.'] } }),
+    });
+    const client = await connect(makeEnv({ USER_MGMT: user.binding, RECIPE_SAVE: save.binding }));
+    const res = await callTool(client, 'meal_plan_add', { entries: [{ date: today, meal_type: 'dinner', recipe_id: 'r1' }], add_to_grocery_list: true });
+    expect(res.isError).toBe(false);
+    expect(res.data.added).toHaveLength(1);
+    expect(res.data.grocery_error).toContain('Do not plan the meals again');
+    expect(res.summary).toContain('Planned 1 meal(s).');
   });
 });

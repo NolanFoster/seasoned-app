@@ -71,10 +71,30 @@ const MAX_OPS_PER_PATCH = 100;
 
 /** A batch of grocery ops failed after `applied` of `total` were already committed. */
 export class GroceryBatchError extends Error {
-  constructor(readonly cause: unknown, readonly applied: number, readonly total: number) {
+  constructor(readonly cause: unknown, readonly applied: number, readonly total: number, readonly notAdded: string[]) {
     super(cause instanceof Error ? cause.message : 'grocery list update failed');
     this.name = 'GroceryBatchError';
   }
+}
+
+/**
+ * What to tell the agent when meals were planned but their groceries were not
+ * (all) added. The plan write is committed, so this is reported in a
+ * successful result: an error would invite a retry that plans the meals twice.
+ */
+export function groceryFailure(error: unknown): { grocery_error: string; grocery_items_not_added?: string[] } {
+  const message = error instanceof Error ? error.message : 'unknown error';
+  if (error instanceof GroceryBatchError) {
+    return {
+      grocery_error: `The meals were planned, but only ${error.applied} of ${error.total} grocery items were added before the grocery list failed (${message}). `
+        + 'Add the items in grocery_items_not_added with grocery_add_items; grocery_build_from_plan would count the added items twice. Do not plan the meals again.',
+      grocery_items_not_added: error.notAdded,
+    };
+  }
+  return {
+    grocery_error: `The meals were planned, but adding their ingredients to the grocery list failed (${message}). `
+      + 'Call grocery_build_from_plan to add them (needs grocery:write). Do not plan the meals again.',
+  };
 }
 
 /** Add grocery ops in batches; null when there was nothing to add. */
@@ -90,7 +110,8 @@ export async function addGroceryOps(user: UserApi, ops: unknown[]): Promise<{ re
       // Earlier batches are committed: a caller that rebuilds the list from
       // scratch would merge (double) their quantities, so say how far it got.
       if (i === 0) throw error;
-      throw new GroceryBatchError(error, i, ops.length);
+      const notAdded = ops.slice(i).map((op) => String((op as { item?: { name?: unknown } }).item?.name ?? '')).filter(Boolean);
+      throw new GroceryBatchError(error, i, ops.length, [...new Set(notAdded)]);
     }
     revision = patched.document.revision;
     merged += patched.results.filter((result) => result.merged).length;
@@ -165,14 +186,20 @@ export const registerMealPlanTools: RegisterTools = (server, { user, recipes, no
     let grocerySummary = '';
     let groceryPayload: Record<string, unknown> = {};
     if (add_to_grocery_list) {
-      const patched = await addGroceryOps(user, groceryOpsForRecipes(entries.map((entry) => snapshots.get(entry.recipe_id)!)));
-      if (patched) {
-        grocerySummary = ` Added ${patched.added} and merged ${patched.merged} grocery item(s).`;
-        groceryPayload = {
-          grocery_revision: patched.revision,
-          grocery_items_added: patched.added,
-          grocery_items_merged: patched.merged,
-        };
+      try {
+        const patched = await addGroceryOps(user, groceryOpsForRecipes(entries.map((entry) => snapshots.get(entry.recipe_id)!)));
+        if (patched) {
+          grocerySummary = ` Added ${patched.added} and merged ${patched.merged} grocery item(s).`;
+          groceryPayload = {
+            grocery_revision: patched.revision,
+            grocery_items_added: patched.added,
+            grocery_items_merged: patched.merged,
+          };
+        }
+      } catch (error) {
+        // The meals are already planned; never let this look like the plan failed.
+        groceryPayload = groceryFailure(error);
+        grocerySummary = ` ${groceryPayload.grocery_error}`;
       }
     }
 
