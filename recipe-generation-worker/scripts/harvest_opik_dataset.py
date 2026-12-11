@@ -243,7 +243,7 @@ def fetch_recent_traces(days: int, max_traces: int, project: str, workspace: str
     import opik
 
     client = opik.Opik(workspace=workspace)
-    since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)).isoformat()
+    since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
     filter_string = f'start_time >= "{since}"'
     raw_traces = client.search_traces(
         project_name=project,
