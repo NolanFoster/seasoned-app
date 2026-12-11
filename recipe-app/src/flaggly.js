@@ -18,7 +18,7 @@ const FLAG_DEFAULTS = {
   pantry: true,
   'pantry-planner': true,
   pantry_ledger_v1: false,
-  'pantry-scan': false,
+  'pantry-scan': true,
   'uncertainty_guards_v1': false,
   'recipe-process-graph-v1': false,
   'meal-plan-autofill': false,

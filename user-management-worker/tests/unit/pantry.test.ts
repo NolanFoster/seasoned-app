@@ -1,8 +1,24 @@
 import { SignJWT } from 'jose';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import app from '../../src/index';
 import { PantryService, normalizePantryItemInput, validatePantryItemInput } from '../../src/services/pantry';
-import { detectPantryItems, parsePantryScanResponse, validatePantryPhoto } from '../../src/services/pantry-scan';
+import {
+  PANTRY_SCAN_MODEL,
+  PANTRY_SCAN_PROMPT,
+  RECEIPT_SCAN_PROMPT,
+  arrayBufferToBase64,
+  detectPantryItems,
+  normalizeScanMode,
+  parsePantryScanResponse,
+  validatePantryPhoto,
+} from '../../src/services/pantry-scan';
+import {
+  BarcodeLookupUpstreamError,
+  inferLocationFromCategories,
+  lookupBarcodeProduct,
+  normalizeBarcode,
+  parseQuantityText,
+} from '../../src/services/pantry-barcode';
 import type { Bindings } from '../../src/types/env';
 
 const SECRET = 'test-secret-that-is-long-enough-for-hs256';
@@ -148,12 +164,45 @@ describe('pantry photo scanning', () => {
     ]);
   });
 
-  it('sends image bytes to Workers AI and returns only reviewable candidates', async () => {
-    const run = vi.fn().mockResolvedValue({ description: '{"items":[{"name":"Tomatoes","quantity":3,"unit":"cans"}]}' });
+  it('sends a base64 multimodal data URI to Llama 4 Scout and returns reviewable candidates', async () => {
+    const run = vi.fn().mockResolvedValue({ response: '{"items":[{"name":"Tomatoes","quantity":3,"unit":"cans","location":"pantry","confidence":0.92}]}' });
     const file = { size: 3, type: 'image/png', arrayBuffer: async () => Uint8Array.from([1, 2, 3]).buffer };
     const items = await detectPantryItems(file, { run });
-    expect(run).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ image: [1, 2, 3] }));
-    expect(items[0]).toMatchObject({ name: 'Tomatoes', quantity: 3, needsReview: true });
+    const expectedUri = `data:image/png;base64,${arrayBufferToBase64(Uint8Array.from([1, 2, 3]).buffer)}`;
+    expect(run).toHaveBeenCalledWith(PANTRY_SCAN_MODEL, expect.objectContaining({
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: PANTRY_SCAN_PROMPT },
+            { type: 'image_url', image_url: { url: expectedUri } },
+          ],
+        },
+      ],
+    }));
+    expect(items[0]).toMatchObject({ name: 'Tomatoes', quantity: 3, unit: 'cans', location: 'pantry', needsReview: true });
+  });
+
+  it('uses the receipt prompt when mode is receipt and parses OpenAI-style choices responses', async () => {
+    expect(normalizeScanMode('receipt')).toBe('receipt');
+    expect(normalizeScanMode('RECEIPT')).toBe('receipt');
+    expect(normalizeScanMode('unknown')).toBe('photo');
+
+    const run = vi.fn().mockResolvedValue({
+      choices: [{ message: { content: '{"items":[{"name":"Organic Baby Spinach","quantity":5,"unit":"oz","location":"fridge","confidence":0.95}]}' } }],
+    });
+    const file = { size: 3, type: 'image/jpeg', arrayBuffer: async () => Uint8Array.from([4, 5, 6]).buffer };
+    const items = await detectPantryItems(file, { run }, { mode: 'receipt' });
+    expect(run).toHaveBeenCalledWith(PANTRY_SCAN_MODEL, expect.objectContaining({
+      messages: [
+        expect.objectContaining({
+          content: expect.arrayContaining([
+            { type: 'text', text: RECEIPT_SCAN_PROMPT },
+          ]),
+        }),
+      ],
+    }));
+    expect(items[0]).toMatchObject({ name: 'Organic Baby Spinach', quantity: 5, unit: 'oz', location: 'fridge' });
   });
 
   it('requires authentication before parsing a scan upload', async () => {
@@ -201,5 +250,152 @@ describe('pantry photo scanning', () => {
       headers: { authorization: `Bearer ${token}`, 'Content-Type': 'multipart/form-data' },
     }), env());
     expect(response.status).toBe(503);
+  });
+});
+
+describe('pantry barcode lookup', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('normalizes valid UPC/EAN barcodes and rejects invalid input', () => {
+    expect(normalizeBarcode(' 0049-0000-06346 ')).toBe('0049000006346');
+    expect(normalizeBarcode('12345678')).toBe('12345678');
+    expect(normalizeBarcode('1234567')).toBeNull();
+    expect(normalizeBarcode('abc12345678')).toBeNull();
+    expect(normalizeBarcode(null)).toBeNull();
+  });
+
+  it('parses single and multi-pack product quantities', () => {
+    expect(parseQuantityText('16 oz')).toEqual({ quantity: 16, unit: 'oz' });
+    expect(parseQuantityText('12 fl. oz')).toEqual({ quantity: 12, unit: 'fl oz' });
+    expect(parseQuantityText('1,5 L')).toEqual({ quantity: 1.5, unit: 'L' });
+    expect(parseQuantityText('6 x 12 fl oz')).toEqual({ quantity: 72, unit: 'fl oz' });
+    expect(parseQuantityText('no numbers here')).toEqual({ quantity: null, unit: null });
+    expect(parseQuantityText('')).toEqual({ quantity: null, unit: null });
+  });
+
+  it('infers fridge, freezer, and pantry storage locations from categories', () => {
+    expect(inferLocationFromCategories(['en:frozen-foods', 'en:vegetables'])).toBe('freezer');
+    expect(inferLocationFromCategories(['en:dairies', 'en:yogurts'])).toBe('fridge');
+    expect(inferLocationFromCategories(['en:pastas', 'en:dry-pastas'])).toBe('pantry');
+    expect(inferLocationFromCategories([])).toBe('pantry');
+  });
+
+  it('maps Open Food Facts responses, missing products, and upstream errors', async () => {
+    const fetchOk = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      status: 1,
+      product: {
+        product_name_en: 'Penne Rigate',
+        brands: 'Barilla, Barilla USA',
+        product_quantity: '454',
+        product_quantity_unit: 'g',
+        categories_tags: ['en:pastas'],
+        image_front_small_url: 'https://images.openfoodfacts.org/penne.jpg',
+      },
+    }), { status: 200 }));
+
+    const found = await lookupBarcodeProduct('0076808280098', fetchOk as unknown as typeof fetch);
+    expect(fetchOk).toHaveBeenCalledWith(
+      expect.stringContaining('/api/v2/product/0076808280098.json'),
+      expect.objectContaining({
+        headers: expect.objectContaining({ 'User-Agent': expect.stringContaining('SeasonedApp') }),
+      }),
+    );
+    expect(found).toEqual({
+      found: true,
+      product: {
+        barcode: '0076808280098',
+        name: 'Penne Rigate',
+        brand: 'Barilla',
+        quantity: 454,
+        unit: 'g',
+        location: 'pantry',
+        imageUrl: 'https://images.openfoodfacts.org/penne.jpg',
+        source: 'open_food_facts',
+      },
+    });
+
+    const fetch404 = vi.fn().mockResolvedValue(new Response('{}', { status: 404 }));
+    expect(await lookupBarcodeProduct('00000000', fetch404 as unknown as typeof fetch)).toEqual({
+      found: false,
+      barcode: '00000000',
+    });
+
+    const fetchStatusZero = vi.fn().mockResolvedValue(new Response(JSON.stringify({ status: 0 }), { status: 200 }));
+    expect(await lookupBarcodeProduct('00000000', fetchStatusZero as unknown as typeof fetch)).toEqual({
+      found: false,
+      barcode: '00000000',
+    });
+
+    const fetch500 = vi.fn().mockResolvedValue(new Response('oops', { status: 503 }));
+    await expect(lookupBarcodeProduct('00000000', fetch500 as unknown as typeof fetch)).rejects.toBeInstanceOf(BarcodeLookupUpstreamError);
+
+    const fetchNetworkErr = vi.fn().mockRejectedValue(new Error('network down'));
+    await expect(lookupBarcodeProduct('00000000', fetchNetworkErr as unknown as typeof fetch)).rejects.toBeInstanceOf(BarcodeLookupUpstreamError);
+  });
+
+  it('serves GET /me/pantry-barcode/:code with auth, validation, 404, 502, and scope checks', async () => {
+    const unauth = await app.fetch(new Request('https://example.test/me/pantry-barcode/0076808280098'), env());
+    expect(unauth.status).toBe(401);
+
+    const token = await tokenFor('user-a');
+    const invalid = await app.fetch(new Request('https://example.test/me/pantry-barcode/123', {
+      headers: { authorization: `Bearer ${token}` },
+    }), env());
+    expect(invalid.status).toBe(400);
+
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        status: 1,
+        product: {
+          product_name: 'Whole Milk',
+          brands: 'Horizon Organic',
+          quantity: '64 fl oz',
+          categories_tags: ['en:milks'],
+        },
+      }), { status: 200 }))
+      .mockResolvedValueOnce(new Response('{}', { status: 404 }))
+      .mockResolvedValueOnce(new Response('err', { status: 500 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const ok = await app.fetch(new Request('https://example.test/me/pantry-barcode/0742365001502', {
+      headers: { authorization: `Bearer ${token}` },
+    }), env());
+    expect(ok.status).toBe(200);
+    const rawOk = await ok.json();
+    const okBody = (typeof rawOk === 'string' ? JSON.parse(rawOk) : rawOk) as { success: boolean; data: Record<string, unknown> };
+    expect(okBody.data).toMatchObject({
+      barcode: '0742365001502',
+      name: 'Whole Milk',
+      brand: 'Horizon Organic',
+      quantity: 64,
+      unit: 'fl oz',
+      location: 'fridge',
+    });
+
+    const missing = await app.fetch(new Request('https://example.test/me/pantry-barcode/00000000', {
+      headers: { authorization: `Bearer ${token}` },
+    }), env());
+    expect(missing.status).toBe(404);
+
+    const upstream = await app.fetch(new Request('https://example.test/me/pantry-barcode/0742365001502', {
+      headers: { authorization: `Bearer ${token}` },
+    }), env());
+    expect(upstream.status).toBe(502);
+
+    // Agent token without pantry:read is rejected with 403
+    const agentNoScope = await new SignJWT({ email: 'user-a@example.com', act: { sub: 'mcp-agent' }, scope: 'recipes:read' })
+      .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
+      .setSubject('user-a')
+      .setIssuer('auth-worker.nolanfoster.workers.dev')
+      .setAudience('seasoned-app')
+      .setIssuedAt()
+      .setExpirationTime('5m')
+      .sign(new TextEncoder().encode(SECRET));
+    const forbidden = await app.fetch(new Request('https://example.test/me/pantry-barcode/0742365001502', {
+      headers: { authorization: `Bearer ${agentNoScope}` },
+    }), env());
+    expect(forbidden.status).toBe(403);
   });
 });

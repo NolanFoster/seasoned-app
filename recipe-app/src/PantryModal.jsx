@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { PANTRY_LOCATIONS } from './usePantry.js'
 import PantryPhotoScan from './PantryPhotoScan.jsx'
+import PantryBarcodeScan from './PantryBarcodeScan.jsx'
 
 const LOCATION_LABELS = {
   fridge: 'Fridge',
@@ -105,20 +106,21 @@ export default function PantryModal({
   onWaste,
   scannerEnabled = false,
   onScan,
+  onLookupBarcode,
   onClose,
 }) {
   const [form, setForm] = useState(EMPTY_FORM)
   const [editingId, setEditingId] = useState(null)
   const [message, setMessage] = useState('')
   const [working, setWorking] = useState(false)
-  const [scanOpen, setScanOpen] = useState(false)
+  const [activeScanner, setActiveScanner] = useState(null)
 
   useEffect(() => {
     if (!open) {
       setEditingId(null)
       setForm(EMPTY_FORM)
       setMessage('')
-      setScanOpen(false)
+      setActiveScanner(null)
     }
   }, [open])
 
@@ -237,18 +239,48 @@ export default function PantryModal({
           </button>
         )}
 
-        {scannerEnabled && onScan && (
-          <button type="button" className="pantry-scan-trigger" onClick={() => setScanOpen((current) => !current)} disabled={working}>
-            {scanOpen ? 'Hide photo scan' : 'Scan a fridge or pantry photo'}
-          </button>
+        {((scannerEnabled && onScan) || onLookupBarcode) && (
+          <div className="pantry-intake-actions">
+            {scannerEnabled && onScan && (
+              <button
+                type="button"
+                className={`pantry-scan-trigger${activeScanner === 'photo' ? ' pantry-scan-trigger--active' : ''}`}
+                aria-expanded={activeScanner === 'photo'}
+                onClick={() => setActiveScanner((current) => (current === 'photo' ? null : 'photo'))}
+                disabled={working}
+              >
+                {activeScanner === 'photo' ? 'Hide photo / receipt scan' : 'Scan photo or receipt'}
+              </button>
+            )}
+            {onLookupBarcode && (
+              <button
+                type="button"
+                className={`pantry-scan-trigger${activeScanner === 'barcode' ? ' pantry-scan-trigger--active' : ''}`}
+                aria-expanded={activeScanner === 'barcode'}
+                onClick={() => setActiveScanner((current) => (current === 'barcode' ? null : 'barcode'))}
+                disabled={working}
+              >
+                {activeScanner === 'barcode' ? 'Hide barcode scanner' : 'Scan barcode'}
+              </button>
+            )}
+          </div>
         )}
 
-        {scannerEnabled && onScan && scanOpen && (
+        {scannerEnabled && onScan && activeScanner === 'photo' && (
           <PantryPhotoScan
-            open={scanOpen}
+            open={activeScanner === 'photo'}
             onScan={onScan}
             onAdd={onAdd}
-            onClose={() => setScanOpen(false)}
+            onClose={() => setActiveScanner(null)}
+          />
+        )}
+
+        {onLookupBarcode && activeScanner === 'barcode' && (
+          <PantryBarcodeScan
+            open={activeScanner === 'barcode'}
+            onLookup={onLookupBarcode}
+            onAdd={onAdd}
+            onClose={() => setActiveScanner(null)}
           />
         )}
 

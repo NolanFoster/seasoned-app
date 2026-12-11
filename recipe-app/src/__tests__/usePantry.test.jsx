@@ -12,6 +12,8 @@ function PantryHarness() {
       <button type="button" onClick={() => void pantry.updateItem(7, { name: 'Brown rice', location: 'pantry' }).catch(() => {})}>Rename rice</button>
       <button type="button" onClick={() => void pantry.removeItem(7).catch(() => {})}>Remove rice</button>
       <button type="button" onClick={() => pantry.scanPhoto(new File(['image'], 'pantry.jpg', { type: 'image/jpeg' }))}>Scan pantry</button>
+      <button type="button" onClick={() => pantry.scanPhoto(new File(['receipt'], 'receipt.jpg', { type: 'image/jpeg' }), 'receipt')}>Scan receipt</button>
+      <button type="button" onClick={() => void pantry.lookupBarcode('0076808280098').catch(() => {})}>Lookup barcode</button>
       <button type="button" onClick={() => pantry.proposeDebit({ recipeId: 'recipe-1', cookSessionId: 'cook-1', operations: [{ pantryItemId: 7, ingredient: 'rice', action: 'update', amount: 1, unit: 'bag', expectedQuantity: 1, remainingQuantity: 0 }] })}>Propose debit</button>
       <button type="button" onClick={() => pantry.confirmDebit({ recipeId: 'recipe-1', cookSessionId: 'cook-1', operations: [{ pantryItemId: 7, ingredient: 'rice', action: 'update', amount: 1, unit: 'bag', expectedQuantity: 1, remainingQuantity: 0 }] })}>Confirm debit</button>
       <button type="button" onClick={() => pantry.recordWaste({ lines: [{ pantryItemId: 7, ingredient: 'rice', action: 'remove', expectedQuantity: 1 }] })}>Record waste</button>
@@ -71,7 +73,7 @@ describe('usePantry', () => {
     expect(global.fetch).not.toHaveBeenCalled()
   })
 
-  test('uploads photo scans as multipart data without a JSON content type', async () => {
+  test('uploads photo and receipt scans as multipart data without a JSON content type', async () => {
     render(<PantryHarness />)
     fireEvent.click(screen.getByRole('button', { name: 'Scan pantry' }))
     await waitFor(() => expect(global.fetch).toHaveBeenCalledWith('https://test-user.example.com/me/pantry-scan', expect.objectContaining({
@@ -81,6 +83,20 @@ describe('usePantry', () => {
     })))
     const scanCall = global.fetch.mock.calls.find(([url]) => url.endsWith('/me/pantry-scan'))
     expect(scanCall[1].headers['Content-Type']).toBeUndefined()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Scan receipt' }))
+    await waitFor(() => expect(global.fetch.mock.calls.filter(([url]) => url.endsWith('/me/pantry-scan')).length).toBe(2))
+    const receiptCall = global.fetch.mock.calls.filter(([url]) => url.endsWith('/me/pantry-scan'))[1]
+    expect(receiptCall[1].body.get('mode')).toBe('receipt')
+  })
+
+  test('looks up product details by barcode through the authenticated endpoint', async () => {
+    render(<PantryHarness />)
+    fireEvent.click(screen.getByRole('button', { name: 'Lookup barcode' }))
+    await waitFor(() => expect(global.fetch).toHaveBeenCalledWith('https://test-user.example.com/me/pantry-barcode/0076808280098', expect.objectContaining({
+      method: 'GET',
+      headers: expect.objectContaining({ Authorization: 'Bearer token-a' }),
+    })))
   })
 
   test('proposes and confirms a cook debit through the append-only ledger endpoints', async () => {

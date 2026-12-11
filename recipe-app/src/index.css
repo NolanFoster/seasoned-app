@@ -5498,13 +5498,19 @@ button.generation-composer-check[aria-pressed="true"] {
   }
 }
 
-/* ── Pantry photo scan ─────────────────────────────────────────────────── */
+/* ── Pantry photo & barcode scan ───────────────────────────────────────── */
+.pantry-intake-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  gap: 0.6rem;
+  margin-bottom: 1.1rem;
+}
+
 .pantry-scan-trigger {
   width: 100%;
   min-height: 2.75rem;
-  margin-bottom: 1.1rem;
   padding: 0.6rem 0.85rem;
-  border: 1px dashed rgba(200, 169, 110, 0.7);
+  border: 1px dashed rgb(var(--color-primary-rgb) / 0.7);
   border-radius: 0.7rem;
   background: transparent;
   color: var(--color-primary);
@@ -5514,8 +5520,131 @@ button.generation-composer-check[aria-pressed="true"] {
 }
 
 .pantry-scan-trigger:hover,
-.pantry-scan-trigger:focus-visible {
-  background: rgba(200, 169, 110, 0.12);
+.pantry-scan-trigger:focus-visible,
+.pantry-scan-trigger--active {
+  background: rgb(var(--color-primary-rgb) / 0.14);
+  border-style: solid;
+}
+
+.pantry-scan-modes {
+  display: inline-flex;
+  gap: 0.4rem;
+  padding: 0.25rem;
+  border: 1px solid rgb(var(--color-white-rgb) / 0.12);
+  border-radius: var(--radius-md);
+  background: rgb(var(--color-shadow-rgb) / 0.16);
+  align-self: flex-start;
+}
+
+.pantry-scan-mode {
+  min-height: 2.1rem;
+  padding: 0.35rem 0.75rem;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-on-surface-variant);
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pantry-scan-mode--active {
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+}
+
+.pantry-barcode-viewfinder {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  max-height: 14rem;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background: rgb(var(--color-shadow-rgb) / 0.6);
+  border: 1px solid rgb(var(--color-primary-rgb) / 0.4);
+}
+
+.pantry-barcode-video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.pantry-barcode-reticle {
+  position: absolute;
+  inset: 22% 14%;
+  border: 2px solid var(--color-primary);
+  border-radius: var(--radius-sm);
+  pointer-events: none;
+}
+
+.pantry-barcode-manual {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.6rem;
+}
+
+.pantry-barcode-input {
+  flex: 1 1 auto;
+}
+
+.pantry-barcode-manual .pantry-leftovers {
+  width: auto;
+  margin: 0;
+  min-height: 2.5rem;
+  padding: 0.5rem 0.9rem;
+  white-space: nowrap;
+}
+
+.pantry-barcode-count {
+  display: inline-flex;
+  align-items: center;
+  color: var(--color-success);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.pantry-barcode-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  padding: 0.8rem;
+  border: 1px solid rgb(var(--color-white-rgb) / 0.14);
+  border-radius: var(--radius-md);
+  background: rgb(var(--color-shadow-rgb) / 0.18);
+}
+
+.pantry-barcode-product {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.pantry-barcode-thumb {
+  width: 3rem;
+  height: 3rem;
+  object-fit: contain;
+  border-radius: var(--radius-sm);
+  background: rgb(var(--color-white-rgb) / 0.08);
+  flex-shrink: 0;
+}
+
+.pantry-barcode-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.pantry-barcode-meta strong {
+  color: var(--color-on-surface);
+  font-size: 0.85rem;
+}
+
+.pantry-barcode-meta span {
+  color: var(--color-on-surface-variant);
+  font-size: 0.75rem;
 }
 
 .pantry-scan {

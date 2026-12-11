@@ -1571,6 +1571,7 @@ export default function App() {
           onWaste={pantryLedgerAvailable ? pantry.recordWaste : undefined}
           scannerEnabled={pantryScanEnabled}
           onScan={pantry.scanPhoto}
+          onLookupBarcode={pantry.lookupBarcode}
           onClose={() => setPantryOpen(false)}
         />
         <McpSetupModal

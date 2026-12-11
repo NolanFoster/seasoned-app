@@ -51,4 +51,20 @@ describe('PantryPhotoScan', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Scan photo' }))
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Scan unavailable'))
   })
+
+  test('supports grocery receipt scanning mode', async () => {
+    const onScan = jest.fn().mockResolvedValue([
+      { name: 'organic baby spinach', quantity: 5, unit: 'oz', location: 'fridge', confidence: 0.95 },
+    ])
+    render(<PantryPhotoScan open onScan={onScan} onAdd={jest.fn()} onClose={jest.fn()} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Grocery Receipt' }))
+    expect(screen.getByText('Scan a grocery receipt')).toBeInTheDocument()
+    const file = new File(['receipt'], 'receipt.jpg', { type: 'image/jpeg' })
+    fireEvent.change(screen.getByLabelText('Choose a grocery receipt photo'), { target: { files: [file] } })
+    fireEvent.click(screen.getByRole('button', { name: 'Scan receipt' }))
+
+    await waitFor(() => expect(onScan).toHaveBeenCalledWith(file, 'receipt'))
+    expect(await screen.findByDisplayValue('organic baby spinach')).toBeInTheDocument()
+  })
 })

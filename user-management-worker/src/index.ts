@@ -7,8 +7,9 @@ import { UserDatabaseService } from './services/user-database';
 import { DEFAULT_PROFILE, validateCulinaryProfileInput } from './services/culinary-profile';
 import { PantryService, normalizePantryItemInput, validatePantryItemInput } from './services/pantry';
 import { PantryLedgerConflictError, PantryLedgerService, validatePantryLedgerEventInput } from './services/pantry-ledger';
-import { detectPantryItems, MAX_PANTRY_PHOTO_BYTES, validatePantryPhoto } from './services/pantry-scan';
+import { detectPantryItems, MAX_PANTRY_PHOTO_BYTES, normalizeScanMode, validatePantryPhoto } from './services/pantry-scan';
 import type { PantryScanFile } from './services/pantry-scan';
+import { BarcodeLookupUpstreamError, lookupBarcodeProduct, normalizeBarcode } from './services/pantry-barcode';
 import { RecipeNotesService, validateRecipeNoteInput } from './services/recipe-notes';
 import { CulinaryEventsService, validateCulinaryEventInput } from './services/culinary-events';
 import {
@@ -99,6 +100,7 @@ function pantryLedgerEnabled(env: Bindings): boolean {
 
 function isPantryPath(path: string): boolean {
   return path === '/me/pantry-items' || path.startsWith('/me/pantry-items/') || path === '/me/pantry-scan'
+    || path.startsWith('/me/pantry-barcode/')
     || path === '/me/pantry-ledger' || path.startsWith('/me/pantry-ledger/');
 }
 
@@ -551,18 +553,51 @@ app.post('/me/pantry-scan', async (c) => {
     const errors = validatePantryPhoto(file);
     if (errors.length > 0) return c.json({ success: false, message: errors[0] }, 400);
 
-    const items = await detectPantryItems(file as PantryScanFile, ai);
+    const mode = normalizeScanMode(body.mode);
+    const items = await detectPantryItems(file as PantryScanFile, ai, { mode });
     return c.json({
       success: true,
       data: {
         items,
+        mode,
         processedEphemerally: true,
-        message: items.length ? 'Review these estimates before adding them to your pantry.' : 'No food items were detected.',
+        message: items.length
+          ? 'Review these estimates before adding them to your pantry.'
+          : mode === 'receipt'
+            ? 'No food items were detected on that receipt.'
+            : 'No food items were detected.',
       },
     });
   } catch (error) {
     console.error('Error scanning pantry photo:', error);
     return c.json({ success: false, message: 'Could not scan that pantry photo. Try another image.' }, 502);
+  }
+});
+
+// Look up packaged food metadata by UPC/EAN barcode via Open Food Facts.
+// Returns editable product details; never creates pantry rows automatically.
+app.get('/me/pantry-barcode/:code', async (c) => {
+  const code = normalizeBarcode(c.req.param('code'));
+  if (!code) {
+    return c.json({ success: false, code: 'invalid_barcode', message: 'Barcode must be 8 to 14 digits' }, 400);
+  }
+  try {
+    const result = await lookupBarcodeProduct(code);
+    if (!result.found) {
+      return c.json({
+        success: false,
+        code: 'barcode_not_found',
+        message: 'No product found for that barcode. You can still add it manually.',
+      }, 404);
+    }
+    return c.json({ success: true, data: result.product });
+  } catch (error) {
+    if (error instanceof BarcodeLookupUpstreamError) {
+      console.error('Error looking up barcode:', error.message);
+      return c.json({ success: false, code: 'barcode_lookup_unavailable', message: 'Barcode lookup is temporarily unavailable. Try again or add manually.' }, 502);
+    }
+    console.error('Unexpected error looking up barcode:', error);
+    return c.json({ success: false, message: 'Internal server error' }, 500);
   }
 });
 

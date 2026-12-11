@@ -32,6 +32,7 @@ function normalizedCandidate(item, index) {
 }
 
 export default function PantryPhotoScan({ open, onScan, onAdd, onClose }) {
+  const [mode, setMode] = useState('photo')
   const [file, setFile] = useState(null)
   const [previewUrl, setPreviewUrl] = useState('')
   const [candidates, setCandidates] = useState([])
@@ -40,6 +41,7 @@ export default function PantryPhotoScan({ open, onScan, onAdd, onClose }) {
 
   useEffect(() => {
     if (!open) {
+      setMode('photo')
       setFile(null)
       setCandidates([])
       setStatus('')
@@ -75,14 +77,18 @@ export default function PantryPhotoScan({ open, onScan, onAdd, onClose }) {
       return
     }
     setWorking(true)
-    setStatus('Scanning this photo…')
+    setStatus(mode === 'receipt' ? 'Reading items from this receipt…' : 'Scanning this photo…')
     try {
-      const result = await onScan(file)
+      const result = await onScan(file, mode)
       const nextCandidates = (Array.isArray(result) ? result : [])
         .map(normalizedCandidate)
         .filter((item) => item.name)
       setCandidates(nextCandidates)
-      setStatus(nextCandidates.length ? 'Review each estimate before adding it to your pantry.' : 'No food items were detected. Try a clearer photo.')
+      setStatus(nextCandidates.length
+        ? 'Review each estimate before adding it to your pantry.'
+        : mode === 'receipt'
+          ? 'No food items were detected on that receipt. Try a flatter, well-lit photo.'
+          : 'No food items were detected. Try a clearer photo.')
     } catch (scanError) {
       setStatus(scanError instanceof Error ? scanError.message : 'Could not scan that photo. Try another image.')
     } finally {
@@ -128,22 +134,49 @@ export default function PantryPhotoScan({ open, onScan, onAdd, onClose }) {
     <section className="pantry-scan" aria-labelledby="pantry-scan-title">
       <div className="pantry-scan-heading">
         <div>
-          <h3 id="pantry-scan-title">Scan a pantry photo</h3>
-          <p>We’ll suggest visible ingredients and quantities. Photos are processed ephemerally and are not saved.</p>
+          <h3 id="pantry-scan-title">{mode === 'receipt' ? 'Scan a grocery receipt' : 'Scan a pantry photo'}</h3>
+          <p>
+            {mode === 'receipt'
+              ? 'Snap a photo of your grocery receipt to add your haul in one go. Photos are processed ephemerally and are not saved.'
+              : 'We’ll suggest visible ingredients and quantities. Photos are processed ephemerally and are not saved.'}
+          </p>
         </div>
         <button type="button" className="pantry-form-cancel" onClick={onClose} disabled={working}>Close scan</button>
       </div>
 
+      <div className="pantry-scan-modes" role="group" aria-label="Photo scan mode">
+        <button
+          type="button"
+          className={`pantry-scan-mode${mode === 'photo' ? ' pantry-scan-mode--active' : ''}`}
+          aria-pressed={mode === 'photo'}
+          disabled={working}
+          onClick={() => { setMode('photo'); setStatus('') }}
+        >
+          Fridge / Pantry
+        </button>
+        <button
+          type="button"
+          className={`pantry-scan-mode${mode === 'receipt' ? ' pantry-scan-mode--active' : ''}`}
+          aria-pressed={mode === 'receipt'}
+          disabled={working}
+          onClick={() => { setMode('receipt'); setStatus('') }}
+        >
+          Grocery Receipt
+        </button>
+      </div>
+
       <label className="pantry-scan-upload">
-        <span>Choose a fridge, freezer, or pantry photo</span>
+        <span>{mode === 'receipt' ? 'Choose a grocery receipt photo' : 'Choose a fridge, freezer, or pantry photo'}</span>
         <input type="file" accept="image/jpeg,image/png,image/webp" capture="environment" onChange={selectFile} disabled={working} />
       </label>
-      {previewUrl && <img className="pantry-scan-preview" src={previewUrl} alt="Selected pantry photo preview" />}
+      {previewUrl && <img className="pantry-scan-preview" src={previewUrl} alt={mode === 'receipt' ? 'Selected grocery receipt preview' : 'Selected pantry photo preview'} />}
       {file && <p className="pantry-scan-file">{file.name} · {Math.ceil(file.size / 1024)} KB</p>}
       {status && <p className="pantry-status" role="status">{status}</p>}
 
       <div className="pantry-scan-actions">
-        <button type="button" className="pantry-leftovers" onClick={scan} disabled={!file || working}>{working ? 'Working…' : 'Scan photo'}</button>
+        <button type="button" className="pantry-leftovers" onClick={scan} disabled={!file || working}>
+          {working ? 'Working…' : mode === 'receipt' ? 'Scan receipt' : 'Scan photo'}
+        </button>
         {candidates.length > 0 && <button type="button" className="pantry-primary" onClick={addSelected} disabled={working}>Add selected items</button>}
       </div>
 

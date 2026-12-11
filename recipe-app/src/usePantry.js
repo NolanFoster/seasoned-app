@@ -274,14 +274,29 @@ export function usePantry(token, userId, enabled = true, apiUrl = USER_MANAGEMEN
     }
   }, [apiUrl, persist, request, token])
 
-  const scanPhoto = useCallback(async (file) => {
+  const scanPhoto = useCallback(async (file, mode = 'photo') => {
     if (!apiUrl || !token) throw new Error('Pantry photo scan is unavailable')
     if (typeof FormData === 'undefined') throw new Error('Pantry photo scan is unavailable in this browser')
     const formData = new FormData()
     formData.append('image', file)
+    if (mode === 'receipt') formData.append('mode', 'receipt')
     const body = await request('/me/pantry-scan', { method: 'POST', body: formData })
     return Array.isArray(body.data?.items) ? body.data.items : []
   }, [apiUrl, request, token])
+
+  const lookupBarcode = useCallback(async (rawCode) => {
+    const code = String(rawCode || '').trim().replace(/[\s-]+/g, '')
+    if (!/^\d{8,14}$/.test(code)) throw new Error('Enter an 8 to 14 digit barcode.')
+    if (!apiUrl || !token) throw new Error('Sign in to look up barcodes.')
+    const response = await fetch(`${apiUrl}/me/pantry-barcode/${encodeURIComponent(code)}`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+    })
+    const body = await response.json().catch(() => ({}))
+    if (response.status === 404) return null
+    if (!response.ok || !body.success) throw new Error(body.message || `Barcode lookup failed: ${response.status}`)
+    return body.data || null
+  }, [apiUrl, token])
 
   const removeItem = useCallback(async (id) => {
     const previousItem = itemsRef.current.find((item) => item.id === id)
@@ -309,6 +324,7 @@ export function usePantry(token, userId, enabled = true, apiUrl = USER_MANAGEMEN
     confirmDebit,
     recordWaste,
     scanPhoto,
+    lookupBarcode,
     ledgerAvailable: Boolean(enabled && (apiUrl || !token)),
     available: Boolean(enabled && (apiUrl || !token)),
   }

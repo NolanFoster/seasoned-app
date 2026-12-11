@@ -161,4 +161,19 @@ describe('PantryModal', () => {
     expect(onClose).toHaveBeenCalled()
   })
 
+  test('switches between photo/receipt scan and barcode scanner panels', () => {
+    render(<PantryModal
+      {...baseProps}
+      scannerEnabled
+      onScan={jest.fn()}
+      onLookupBarcode={jest.fn()}
+    />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Scan photo or receipt' }))
+    expect(screen.getByText('Scan a pantry photo')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Scan barcode' }))
+    expect(screen.queryByText('Scan a pantry photo')).not.toBeInTheDocument()
+    expect(screen.getByText('Scan a barcode')).toBeInTheDocument()
+  })
 })
