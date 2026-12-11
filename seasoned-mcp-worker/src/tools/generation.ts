@@ -28,6 +28,8 @@ export const GENERATION_UNITS_PER_HOUR = 30;
  * at a time, so this keeps a call to one round, inside client timeouts.
  */
 export const MAX_PLAN_MEALS = 4;
+/** Ingredients sent when elevating; the worker's prompt is sized for this many. */
+const MAX_ELEVATE_INGREDIENTS = 30;
 /** user-management-worker refuses a meal plan entry over 32,000 characters. */
 const MAX_ENTRY_CHARS = 31_000;
 /** How long a meal plan proposal can be applied after it was previewed. */
@@ -321,13 +323,16 @@ const SAFETY_CODES: Record<string, string> = {
 };
 
 /** A 422 from the worker's safety gates, as an error the agent can explain and act on. */
-function safetyBlocked(error: BackendError): CallToolResult | null {
+function safetyBlocked(
+  error: BackendError,
+  advice = 'Try different ingredients or constraints; retrying unchanged may be blocked again.',
+): CallToolResult | null {
   const code = typeof error.body?.code === 'string' ? error.body.code : '';
   if (error.status !== 422 || !SAFETY_CODES[code]) return null;
   const body = error.body ?? {};
   return fail(
     `The generated recipe was withheld because it failed ${SAFETY_CODES[code]} checks (${code}). Nothing unsafe was returned. `
-      + 'Try different ingredients or constraints; retrying unchanged may be blocked again.',
+      + advice,
     {
       safety_code: code,
       ...(body.allergenSummary !== undefined ? { allergen_summary: body.allergenSummary } : {}),
@@ -755,19 +760,35 @@ export const registerGenerationTools: RegisterTools = (server, ctx) => {
       // The app's Elevate: regenerate the dish from its name and ingredients,
       // then the worker's chef pass. Constraints and safety gates apply as in
       // any generation.
-      const response = await recipes.generate({
-        recipeName: base.name,
-        ingredients: base.ingredients.slice(0, 30),
-        elevate: true,
-        ...constraintBody(args, profile),
-      });
+      const dropped = Math.max(0, base.ingredients.length - MAX_ELEVATE_INGREDIENTS);
+      let response: Record<string, unknown>;
+      try {
+        response = await recipes.generate({
+          recipeName: base.name,
+          ingredients: base.ingredients.slice(0, MAX_ELEVATE_INGREDIENTS),
+          elevate: true,
+          ...constraintBody(args, profile),
+        });
+      } catch (error) {
+        // Elevate keeps the recipe's ingredients, so an ingredient the user
+        // can't eat usually gets it blocked; the fix is to adapt first.
+        const blocked = error instanceof BackendError
+          ? safetyBlocked(error, 'If the recipe uses something the user must avoid, call recipe_adapt for that constraint first, then elevate the adapted recipe.')
+          : null;
+        if (blocked) return blocked;
+        throw error;
+      }
       const rawRecipe = isRecord(response.recipe) ? response.recipe : {};
       const recipe = normalizeRecipe(`elevated-${crypto.randomUUID()}`, rawRecipe);
       const elevated = rawRecipe.elevationFailed !== true;
       const traceId = [response.traceId, rawRecipe.traceId].find((value) => typeof value === 'string' && TRACE_ID.test(value)) as string | undefined;
-      const warning = elevated ? undefined : 'Elevation failed, so this is a freshly generated version of the dish without the chef improvements.';
+      const warning = [
+        elevated ? '' : 'Elevation failed, so this is a freshly generated version of the dish without the chef improvements.',
+        dropped ? `Only the first ${MAX_ELEVATE_INGREDIENTS} ingredients were used; ${dropped} were left out.` : '',
+      ].filter(Boolean).join(' ') || undefined;
       return ok(
-        (elevated ? `Elevated "${base.name}" into "${recipe.name}".` : `Could not elevate "${base.name}"; ${warning}`)
+        (elevated ? `Elevated "${base.name}" into "${recipe.name}".` : `Could not elevate "${base.name}".`)
+          + (warning ? ` ${warning}` : '')
           + ' Call recipe_save if the user wants to keep it.'
           + (profile.note ? ` Note: ${profile.note}` : ''),
         {

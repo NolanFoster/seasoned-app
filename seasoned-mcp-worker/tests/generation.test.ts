@@ -953,4 +953,28 @@ describe('simple generate, adapt and elevate flow', () => {
     expect(res.data.elevated).toBe(false);
     expect(res.summary).toContain('Could not elevate');
   });
+
+  it('tells the agent to adapt first when an elevate is blocked, and that extra ingredients were left out', async () => {
+    const user = userService();
+    let blocked = true;
+    const gen = generationService({
+      'POST /generate': ({ body }) => (blocked
+        ? jsonResponse({ error: 'blocked', code: 'ALLERGEN_SAFETY_BLOCK' }, 422)
+        : { success: true, recipe: { name: `Elevated ${body.recipeName}`, ingredients: ['x'], instructions: ['y'] } }),
+    });
+    const client = await connect(makeEnv({ USER_MGMT: user.binding, RECIPE_GEN: gen.binding }));
+    const recipe = { name: 'Big Stew', ingredients: Array.from({ length: 34 }, (_, i) => `item ${i + 1}`) };
+
+    const res = await callTool(client, 'recipe_adapt', { recipe, elevate: true });
+    expect(res.isError).toBe(true);
+    expect(res.data.error.code).toBe('safety_blocked');
+    expect(res.summary).toContain('call recipe_adapt for that constraint first');
+
+    blocked = false;
+    const ok = await callTool(client, 'recipe_adapt', { recipe, elevate: true });
+    expect(ok.isError).toBe(false);
+    expect(gen.calls[1].body.ingredients).toHaveLength(30);
+    expect(ok.data.warning).toContain('4 were left out');
+    expect(ok.summary).toContain('4 were left out');
+  });
 });
