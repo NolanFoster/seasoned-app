@@ -1,5 +1,12 @@
 // Test setup for vitest
+import { webcrypto } from 'node:crypto';
 import { vi } from 'vitest';
+
+// Node 18 (the 18.x CI leg) has Web Crypto on `node:crypto` but not as a
+// global. Workers provide global `crypto`; JWT tests sign and verify in-process.
+if (!globalThis.crypto?.subtle) {
+  globalThis.crypto = webcrypto;
+}
 
 // Mock fetch globally
 global.fetch = vi.fn();
