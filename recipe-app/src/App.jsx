@@ -686,7 +686,10 @@ export default function App() {
     try {
       const res = await fetch(`${CLIPPER_API_URL}/clip`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(auth.token ? { Authorization: `Bearer ${auth.token}` } : {}),
+        },
         body: JSON.stringify({ url }),
       })
       if (!res.ok) throw new Error(`Clip failed: ${res.status}`)
@@ -1043,7 +1046,10 @@ export default function App() {
     try {
       const res = await fetch(`${API_URL}/recipe/save`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(auth.token ? { Authorization: `Bearer ${auth.token}` } : {}),
+        },
         body: JSON.stringify({
           recipe: {
             url: recipeUrl,
@@ -1110,7 +1116,10 @@ export default function App() {
     if (!activeRecipe?.id) throw new Error('Save this recipe before editing it')
     const res = await fetch(`${API_URL}/recipe/update`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(auth.token ? { Authorization: `Bearer ${auth.token}` } : {}),
+      },
       body: JSON.stringify({
         recipeId: activeRecipe.id,
         updates: {

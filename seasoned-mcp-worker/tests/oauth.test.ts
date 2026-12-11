@@ -257,7 +257,7 @@ describe('OAuth 2.1 flow and scoped MCP access', () => {
     }), env);
     expect(legacyRes.status).toBe(200);
     const legacyBody = await legacyRes.json() as { result: { tools: Array<{ name: string }> } };
-    expect(legacyBody.result.tools).toHaveLength(23);
+    expect(legacyBody.result.tools).toHaveLength(27);
   });
 
   it('handles consent denial cleanly and redirects with error=access_denied', async () => {

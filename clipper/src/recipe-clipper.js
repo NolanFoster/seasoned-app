@@ -47,11 +47,14 @@ export default {
             const recipeId = await generateRecipeId(pageUrl);
             
             // Use recipe-save-worker service binding to delete the recipe
+            const deleteHeaders = {
+              'Content-Type': 'application/json',
+              ...(env.RECIPE_SAVE_INTERNAL_TOKEN ? { 'X-Internal-Auth': env.RECIPE_SAVE_INTERNAL_TOKEN } : {}),
+              ...(request.headers.get('Authorization') ? { Authorization: request.headers.get('Authorization') } : {}),
+            };
             const deleteResponse = await env.RECIPE_SAVE_WORKER.fetch('/recipe/delete', {
               method: 'DELETE',
-              headers: {
-                'Content-Type': 'application/json',
-              },
+              headers: deleteHeaders,
               body: JSON.stringify({
                 recipeId: recipeId
               })
@@ -146,11 +149,14 @@ export default {
           }
           
           // Save the extracted recipe using recipe-save-worker service binding
+          const saveHeaders = {
+            'Content-Type': 'application/json',
+            ...(env.RECIPE_SAVE_INTERNAL_TOKEN ? { 'X-Internal-Auth': env.RECIPE_SAVE_INTERNAL_TOKEN } : {}),
+            ...(request.headers.get('Authorization') ? { Authorization: request.headers.get('Authorization') } : {}),
+          };
           const recipeSaveResponse = await env.RECIPE_SAVE_WORKER.fetch('/recipe/save', {
             method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-            },
+            headers: saveHeaders,
             body: JSON.stringify({
               recipe: {
                 ...annotatedRecipe,

@@ -660,4 +660,201 @@ describe('recipe tools', () => {
     expect(deleted.isError).toBe(false);
     expect(deleted.data).toEqual({ deleted_id: 2 });
   });
+
+  it('plans pantry depletion for a recipe with unit conversion, scaling, and fallback removal', async () => {
+    const user = fakeService({
+      'GET /me/pantry-items': () => ({
+        success: true,
+        data: [
+          { id: 1, name: 'All-Purpose Flour', quantity: 1, unit: 'kg', location: 'pantry', expires_on: '2099-06-01', tags: [] },
+          { id: 2, name: 'Whole Milk', quantity: 2, unit: 'cup', location: 'fridge', expires_on: '2099-03-04', tags: [] },
+          { id: 3, name: 'Fresh Spinach', quantity: null, unit: null, location: 'fridge', expires_on: '2099-03-03', tags: [] },
+          { id: 4, name: 'Old Cream', quantity: 1, unit: 'cup', location: 'fridge', expires_on: '2020-02-01', tags: [] },
+        ],
+      }),
+    });
+    const recipes = fakeService({
+      'GET /api/recipes/r-crepe': () => ({
+        data: {
+          title: 'Savory Crepes',
+          servings: '4 servings',
+          ingredients: [
+            '250 g all-purpose flour',
+            '1 cup whole milk',
+            '1 handful fresh spinach',
+            '1 tsp salt',
+            '2 tbsp olive oil',
+          ],
+          instructions: ['Whisk and cook.'],
+        },
+      }),
+    });
+
+    const client = await connect(makeEnv({ USER_MGMT: user.binding, RECIPE_SAVE: recipes.binding }));
+    // Cook 8 servings -> 2x scale (500 g flour from 1 kg -> 0.5 kg remaining; 2 cup milk from 2 cup -> remove)
+    const plan = await callTool(client, 'pantry_plan_for_recipe', { recipe_id: 'r-crepe', servings: 8 });
+    expect(plan.isError).toBe(false);
+    expect(plan.data.scale).toBe(2);
+    expect(plan.data.unmatched_ingredients).toEqual(['2 tbsp olive oil']);
+    expect(plan.data.ready_for_pantry_record_usage).toEqual({
+      kind: 'cooked',
+      recipe_id: 'r-crepe',
+      lines: [
+        { pantry_item_id: 1, remaining_quantity: 0.5 },
+        { pantry_item_id: 2, remove: true },
+        { pantry_item_id: 3, remove: true },
+      ],
+    });
+  });
+
+  it('finds cookable recipes ranked by expiring pantry items and fewest missing ingredients', async () => {
+    const soon = new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0, 10);
+    const later = new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10);
+    const user = fakeService({
+      'GET /me/pantry-items': () => ({
+        success: true,
+        data: [
+          { id: 1, name: 'Spinach', quantity: 1, unit: 'bag', location: 'fridge', expires_on: soon, tags: [] },
+          { id: 2, name: 'Eggs', quantity: 6, unit: 'piece', location: 'fridge', expires_on: later, tags: [] },
+          { id: 3, name: 'Rice', quantity: 2, unit: 'kg', location: 'pantry', expires_on: null, tags: [] },
+        ],
+      }),
+    });
+    const search = fakeService({
+      'GET /api/nodes': () => ({
+        nodes: [
+          { id: 'r-egg-rice', properties: { title: 'Egg Fried Rice', ingredients: ['2 eggs', '1 cup rice', '1 tsp salt'] } },
+          { id: 'r-omelette', properties: { title: 'Spinach Omelette', description: 'Quick', ingredients: ['3 eggs', '1 cup spinach', '1 tbsp butter'] } },
+          { id: 'r-feast', properties: { title: 'Huge Feast', ingredients: ['1 duck', '1 truffle', '1 saffron', '1 foie gras', '1 wine'] } },
+          { id: 'r-empty', properties: { title: 'No Ingredients' } },
+        ],
+      }),
+      'GET /api/search': () => ({
+        results: [
+          { id: 'r-omelette', properties: { title: 'Spinach Omelette', ingredients: ['3 eggs', '1 cup spinach', '1 tbsp butter'] } },
+        ],
+      }),
+    });
+
+    const client = await connect(makeEnv({ USER_MGMT: user.binding, SEARCH_DB: search.binding }));
+    // With prefer_expiring: true (default), Spinach Omelette ranks first despite 1 missing ingredient
+    const cookable = await callTool(client, 'recipes_cookable', { max_missing: 2 });
+    expect(cookable.isError).toBe(false);
+    expect(cookable.data.recipes.map((r: any) => r.id)).toEqual(['r-omelette', 'r-egg-rice']);
+    expect(cookable.data.recipes[0]).toMatchObject({
+      missing_count: 1,
+      missing_ingredients: ['butter'],
+      expiring_used: ['Spinach'],
+    });
+    expect(cookable.data.expiring_pantry_items).toEqual([{ id: 1, name: 'Spinach', expires_on: soon }]);
+
+    // With prefer_expiring: false, 0-missing Egg Fried Rice ranks first
+    const byMissing = await callTool(client, 'recipes_cookable', { prefer_expiring: false, max_missing: 2 });
+    expect(byMissing.data.recipes.map((r: any) => r.id)).toEqual(['r-egg-rice', 'r-omelette']);
+
+    // With query -> hits /api/search
+    const filtered = await callTool(client, 'recipes_cookable', { query: 'omelette' });
+    expect(filtered.data.recipes).toHaveLength(1);
+    expect(search.calls[2].path).toBe('/api/search?q=omelette&type=recipe&limit=30');
+  });
+
+  it('saves new recipes idempotently with overwrite:false and Authorization header', async () => {
+    let calls = 0;
+    const recipeSave = fakeService({
+      'POST /recipe/save': ({ body }) => {
+        calls += 1;
+        if (calls === 2) return jsonResponse({ error: 'Already exists', id: 'saved-id-1' }, 409);
+        return jsonResponse({ success: true, id: 'saved-id-1', data: { id: 'saved-id-1', ...body.recipe } }, 200);
+      },
+    });
+    const client = await connect(makeEnv({ RECIPE_SAVE: recipeSave.binding }));
+    const args = {
+      name: 'Weeknight Miso Udon',
+      ingredients: ['2 packs udon', '2 tbsp white miso'],
+      instructions: ['Boil udon.', 'Stir in miso broth.'],
+      recipe_yield: 2,
+      tags: ['quick', 'japanese'],
+    };
+
+    const first = await callTool(client, 'recipe_save', args);
+    expect(first.isError).toBe(false);
+    expect(first.data).toMatchObject({ recipe_id: 'saved-id-1', already_saved: false, name: 'Weeknight Miso Udon' });
+    expect(recipeSave.calls[0].authorization).toMatch(/^Bearer /);
+    expect((recipeSave.calls[0].body as any).options).toEqual({ overwrite: false });
+
+    const second = await callTool(client, 'recipe_save', args);
+    expect(second.isError).toBe(false);
+    expect(second.data).toMatchObject({ recipe_id: 'saved-id-1', already_saved: true });
+  });
+
+  it('generates recipes with pantry context, verbatim safety metadata, 403 pantry fallback, and hourly rate limiting', async () => {
+    const kvStore = new Map<string, string>();
+    const kv = {
+      async get(key: string) { return kvStore.get(key) ?? null; },
+      async put(key: string, value: string) { kvStore.set(key, value); },
+    } as unknown as KVNamespace;
+
+    const soon = new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0, 10);
+    const user = fakeService({
+      'GET /me/pantry-items': () => ({
+        success: true,
+        data: [{ id: 1, name: 'Mushrooms', quantity: 250, unit: 'g', location: 'fridge', expires_on: soon, tags: [] }],
+      }),
+    });
+    const gen = fakeService({
+      'POST /generate': ({ body }) => ({
+        success: true,
+        recipe: {
+          id: 'gen-1',
+          name: `AI ${body.recipeName || 'Pantry Bowl'}`,
+          ingredients: ['250 g mushrooms', '1 cup rice'],
+          instructions: ['Saute mushrooms.'],
+          allergenSummary: { status: 'safe', hardAllergens: body.hardAllergens ?? [] },
+        },
+        processSafetySummary: { passed: true },
+        appliedConstraints: { dietary: body.dietary ?? [] },
+      }),
+    });
+
+    const client = await connect(makeEnv({ USER_MGMT: user.binding, RECIPE_GEN: gen.binding, OAUTH_KV: kv, MCP_RESOURCE_URL: 'https://mcp.test/mcp' }));
+
+    // Validation: requires recipe_name, ingredients, or use_pantry:true
+    expect((await callTool(client, 'recipe_generate', { use_pantry: false })).isError).toBe(true);
+
+    // Normal generation with pantry + safety metadata preserved verbatim
+    const res = await callTool(client, 'recipe_generate', {
+      recipe_name: 'Mushroom Risotto',
+      dietary: ['vegetarian'],
+      allergens: ['peanuts'],
+      servings: 4,
+    });
+    expect(res.isError).toBe(false);
+    expect(res.data.recipe.name).toBe('AI Mushroom Risotto');
+    expect(res.data.remaining_this_hour).toBe(9);
+    expect(res.data.allergen_summary).toEqual({ status: 'safe', hardAllergens: ['peanuts'] });
+    expect(res.data.process_safety_summary).toEqual({ passed: true });
+    expect((gen.calls[0].body as any).pantryIngredients).toEqual([{ name: 'Mushrooms', quantity: 250, unit: 'g', expiresOn: soon }]);
+
+    // Rate limit kicks in after 10 calls in the same hour
+    for (let i = 0; i < 9; i += 1) {
+      expect((await callTool(client, 'recipe_generate', { recipe_name: `Dish ${i}`, use_pantry: false })).isError).toBe(false);
+    }
+    const limited = await callTool(client, 'recipe_generate', { recipe_name: 'One Too Many', use_pantry: false });
+    expect(limited.isError).toBe(true);
+    expect(limited.data.error.code).toBe('rate_limited');
+
+    // Graceful fallback when pantry:read returns 403 and clear 503 when RECIPE_GEN is missing
+    const forbiddenUser = fakeService({
+      'GET /me/pantry-items': () => jsonResponse({ success: false, code: 'forbidden_scope' }, 403),
+    });
+    const clientNoPantry = await connect(makeEnv({ USER_MGMT: forbiddenUser.binding, RECIPE_GEN: gen.binding }));
+    const fallback = await callTool(clientNoPantry, 'recipe_generate', { recipe_name: 'Simple Pasta', use_pantry: true });
+    expect(fallback.isError).toBe(false);
+    expect(fallback.data.note).toContain('pantry:read');
+
+    const clientNoGen = await connect(makeEnv({ USER_MGMT: user.binding }));
+    const unavailable = await callTool(clientNoGen, 'recipe_generate', { recipe_name: 'Soup', use_pantry: false });
+    expect(unavailable.isError).toBe(true);
+    expect(unavailable.data.error.code).toBe('unavailable');
+  });
 });

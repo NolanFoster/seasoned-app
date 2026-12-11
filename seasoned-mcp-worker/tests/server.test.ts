@@ -67,10 +67,10 @@ describe('tool catalog', () => {
       'grocery_add_items', 'grocery_build_from_plan', 'grocery_list_get', 'grocery_mark_purchased',
       'grocery_remove_items', 'grocery_set_checked', 'grocery_update_item',
       'meal_plan_add', 'meal_plan_get', 'meal_plan_move', 'meal_plan_remove',
-      'pantry_add_items', 'pantry_delete_item', 'pantry_history', 'pantry_list', 'pantry_record_usage', 'pantry_update_item',
-      'recipe_get', 'recipe_note_add', 'recipe_note_delete', 'recipe_note_update', 'recipe_notes_list', 'recipes_search',
+      'pantry_add_items', 'pantry_delete_item', 'pantry_history', 'pantry_list', 'pantry_plan_for_recipe', 'pantry_record_usage', 'pantry_update_item',
+      'recipe_generate', 'recipe_get', 'recipe_note_add', 'recipe_note_delete', 'recipe_note_update', 'recipe_notes_list', 'recipe_save', 'recipes_cookable', 'recipes_search',
     ]);
-    for (const name of ['pantry_list', 'grocery_list_get', 'meal_plan_get', 'recipes_search', 'recipe_get', 'pantry_history']) {
+    for (const name of ['pantry_list', 'pantry_plan_for_recipe', 'grocery_list_get', 'meal_plan_get', 'recipes_search', 'recipes_cookable', 'recipe_get', 'pantry_history']) {
       expect(byName[name].annotations?.readOnlyHint).toBe(true);
     }
     for (const name of ['pantry_record_usage', 'pantry_delete_item', 'grocery_remove_items', 'meal_plan_remove', 'recipe_note_delete']) {

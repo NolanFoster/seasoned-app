@@ -20,8 +20,8 @@ export const SCOPE_DESCRIPTIONS: Record<McpScope, { label: string; detail: strin
   'plan:write': { label: 'Edit meal plan', detail: 'Add, move, and remove planned meals' },
   'grocery:read': { label: 'Read grocery list', detail: 'View grocery items and live pantry coverage' },
   'grocery:write': { label: 'Edit grocery list', detail: 'Add, build from plan, edit, check off, remove, and mark purchased' },
-  'recipes:read': { label: 'Read recipes & notes', detail: 'Search or browse recipes, read full recipes, and list private notes' },
-  'recipes:write': { label: 'Edit recipe notes', detail: 'Create, update, and delete your private recipe notes' },
+  'recipes:read': { label: 'Read recipes & notes', detail: 'Search or browse recipes, find cookable recipes, read full recipes, and list private notes' },
+  'recipes:write': { label: 'Save/generate recipes & notes', detail: 'Generate new recipes, save recipes to the catalog, and edit your private recipe notes' },
 };
 
 /** Every MCP tool's required OAuth scope(s). */
@@ -30,6 +30,7 @@ export const TOOL_SCOPES: Record<string, McpScope[]> = {
   pantry_add_items: ['pantry:write'],
   pantry_update_item: ['pantry:write'],
   pantry_delete_item: ['pantry:write'],
+  pantry_plan_for_recipe: ['pantry:read', 'recipes:read'],
   pantry_record_usage: ['pantry:read', 'pantry:write'],
   pantry_history: ['pantry:read'],
 
@@ -47,7 +48,10 @@ export const TOOL_SCOPES: Record<string, McpScope[]> = {
   meal_plan_remove: ['plan:write'],
 
   recipes_search: ['recipes:read'],
+  recipes_cookable: ['pantry:read', 'recipes:read'],
   recipe_get: ['recipes:read'],
+  recipe_save: ['recipes:write'],
+  recipe_generate: ['recipes:write'],
   recipe_notes_list: ['recipes:read'],
   recipe_note_add: ['recipes:write'],
   recipe_note_update: ['recipes:write'],

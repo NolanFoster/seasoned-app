@@ -91,6 +91,7 @@ describe('recipe editing flow', () => {
 
     await waitFor(() => expect(updateCalls()).toHaveLength(1))
     const [, options] = updateCalls()[0]
+    expect(options.headers).toMatchObject({ Authorization: 'Bearer token-a' })
     expect(JSON.parse(options.body)).toEqual({
       recipeId: 'plan-recipe-001',
       updates: {

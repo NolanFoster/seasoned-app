@@ -38,7 +38,8 @@ async function runMcpRequest(
 ): Promise<Response> {
   // Stateless: no MCP session to keep between requests, so each request gets
   // its own server and transport. All state lives in the backends.
-  const server = createServer(env, downstreamToken, () => new Date(), grantedScopes);
+  const userId = String((authInfo.extra as { userId?: unknown } | undefined)?.userId ?? 'anonymous');
+  const server = createServer(env, downstreamToken, () => new Date(), grantedScopes, userId);
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
     enableJsonResponse: true,

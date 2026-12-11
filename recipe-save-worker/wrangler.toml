@@ -5,6 +5,10 @@ compatibility_date = "2024-01-01"
 # Worker configuration
 workers_dev = true
 
+services = [
+  { binding = "AUTH_WORKER", service = "auth-worker-production" }
+]
+
 # Environment variables
 [ai]
 binding = "AI"
@@ -18,6 +22,9 @@ FDC_API_KEY = "BTC4bopPVhYCMm30a7XtTojgvd3DFQBV86dO9n0K"
 # Preview environment
 [env.preview]
 name = "preview-recipe-save-worker"
+services = [
+  { binding = "AUTH_WORKER", service = "auth-worker-preview" }
+]
 [env.preview.ai]
 binding = "AI"
 
@@ -30,6 +37,9 @@ FDC_API_KEY = "BTC4bopPVhYCMm30a7XtTojgvd3DFQBV86dO9n0K"
 # Staging environment
 [env.staging]
 name = "staging-recipe-save-worker"
+services = [
+  { binding = "AUTH_WORKER", service = "auth-worker-staging" }
+]
 [env.staging.ai]
 binding = "AI"
 
@@ -62,6 +72,9 @@ class_name = "RecipeSaver"
 # Production environment
 [env.production]
 name = "recipe-save-worker"
+services = [
+  { binding = "AUTH_WORKER", service = "auth-worker-production" }
+]
 [env.production.ai]
 binding = "AI"
 

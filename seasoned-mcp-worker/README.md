@@ -41,6 +41,7 @@ The user's downstream token is sent only to `user-management-worker`. Recipe and
 | | `pantry_add_items` | Merges into a matching item (same name, unit, location) unless `merge: false` |
 | | `pantry_update_item` | Edit fields or clear nullable fields with `clear_fields` |
 | | `pantry_delete_item` | Remove an item added by mistake without writing a ledger event |
+| | `pantry_plan_for_recipe` | Match recipe ingredients to pantry (with unit conversion & scaling) into ready-to-confirm usage lines |
 | | `pantry_record_usage` | Cooked or wasted. **Two-step:** preview, then confirm with `proposal_id` |
 | | `pantry_history` | Ledger events, newest first (normalized `snake_case`) |
 | Grocery | `grocery_list_get` | Includes `revision` and live `pantry_status` (`buy` / `owned` / `optional_staple`) |
@@ -51,7 +52,8 @@ The user's downstream token is sent only to `user-management-worker`. Recipe and
 | Meal plan | `meal_plan_get` | Default: next 7 days, at most 31 days (`include_empty_days` optional) |
 | | `meal_plan_add` | Snapshots recipe ingredients on the plan; call `grocery_build_from_plan` to add them to the grocery list |
 | | `meal_plan_move`, `meal_plan_remove` | |
-| Recipes | `recipes_search`, `recipe_get` | Search or browse (`query` optional, `offset` supported), read-only |
+| Recipes | `recipes_search`, `recipes_cookable`, `recipe_get` | Search/browse catalog, rank cookable recipes against pantry/expiring items, read full recipes |
+| | `recipe_generate`, `recipe_save` | Generate custom recipes (10/hr per-user rate limit, verbatim safety summaries) and save idempotently (`overwrite: false`) |
 | | `recipe_notes_list`, `recipe_note_add`, `recipe_note_update`, `recipe_note_delete` | The user's private notes |
 
 Each result returns a concise one-line summary in `content[0].text` and the

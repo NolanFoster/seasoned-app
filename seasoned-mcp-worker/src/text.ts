@@ -190,6 +190,20 @@ export function truncateWords(text: string, maxLength: number): string {
   return `${cut.replace(/[.,;:\s]+$/, '')}…`;
 }
 
+const MASS_TO_G: Record<string, number> = { g: 1, kg: 1000, oz: 28.3495, lb: 453.592 };
+const VOL_TO_ML: Record<string, number> = { ml: 1, l: 1000, tsp: 4.92892, tbsp: 14.7868, cup: 236.588 };
+
+/** Convert a numeric amount between compatible mass or volume units, or null if incompatible. */
+export function convertQuantity(amount: number, fromUnit: string | null | undefined, toUnit: string | null | undefined): number | null {
+  const from = normalizeUnit(fromUnit);
+  const to = normalizeUnit(toUnit);
+  if (!from || !to) return amount;
+  if (from === to) return amount;
+  if (from in MASS_TO_G && to in MASS_TO_G) return (amount * MASS_TO_G[from]) / MASS_TO_G[to];
+  if (from in VOL_TO_ML && to in VOL_TO_ML) return (amount * VOL_TO_ML[from]) / VOL_TO_ML[to];
+  return null;
+}
+
 /** Hex SHA-256 of a string (Web Crypto, available in Workers and Node). */
 export async function sha256(text: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));

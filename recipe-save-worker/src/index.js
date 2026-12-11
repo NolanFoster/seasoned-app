@@ -13,6 +13,16 @@ import {
   normalizeCompositionGapFillCacheKey
 } from '../../shared/composition-gap-fill.js';
 import { log as baseLog, generateRequestId } from '../../shared/utility-functions.js';
+import { authorizeWriteRequest } from './auth.js';
+
+function redactHeaders(headers) {
+  const out = {};
+  for (const [key, value] of headers.entries()) {
+    const lower = key.toLowerCase();
+    out[key] = (lower === 'authorization' || lower === 'x-internal-auth') ? '[REDACTED]' : value;
+  }
+  return out;
+}
 
 // Wrapper to automatically add worker context
 function log(level, message, data = {}, context = {}) {
@@ -230,7 +240,7 @@ export class RecipeSaver {
       method,
       path,
       url: request.url,
-      headers: Object.fromEntries(request.headers.entries())
+      headers: redactHeaders(request.headers)
     });
 
     try {
@@ -1483,11 +1493,13 @@ export class RecipeSaver {
           hasTags: !!nodeData.properties.tags.length
         });
 
+        const searchHeaders = {
+          'Content-Type': 'application/json',
+          ...(this.env.SEARCH_DB_INTERNAL_TOKEN ? { 'X-Internal-Auth': this.env.SEARCH_DB_INTERNAL_TOKEN } : {})
+        };
         const response = await fetch(`${searchDbUrl}/api/nodes`, {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json'
-          },
+          headers: searchHeaders,
           body: JSON.stringify(nodeData)
         });
 
@@ -1507,9 +1519,13 @@ export class RecipeSaver {
         // Delete node from search database
         log('debug', 'Deleting from search database', { requestId, recipeId: recipe.id });
         
-        const response = await fetch(`${searchDbUrl}/api/nodes/${recipe.id}`, {
-          method: 'DELETE'
-        });
+        const deleteInit = {
+          method: 'DELETE',
+          ...(this.env.SEARCH_DB_INTERNAL_TOKEN
+            ? { headers: { 'X-Internal-Auth': this.env.SEARCH_DB_INTERNAL_TOKEN } }
+            : {})
+        };
+        const response = await fetch(`${searchDbUrl}/api/nodes/${recipe.id}`, deleteInit);
 
         if (!response.ok && response.status !== 404) {
           const error = await response.text();
@@ -1556,7 +1572,7 @@ export default {
       method,
       path,
       url: request.url,
-      headers: Object.fromEntries(request.headers.entries())
+      headers: redactHeaders(request.headers)
     });
 
     // CORS headers
@@ -1606,6 +1622,19 @@ export default {
 
       // Route to Durable Object for all recipe operations
       if (path.startsWith('/recipe')) {
+        if (method !== 'GET') {
+          const auth = await authorizeWriteRequest(request, env);
+          if (!auth.ok) {
+            return new Response(JSON.stringify(auth.body), {
+              status: auth.status,
+              headers: {
+                ...corsHeaders,
+                'Content-Type': 'application/json',
+                ...(auth.status === 401 ? { 'WWW-Authenticate': 'Bearer realm="seasoned-recipes"' } : {}),
+              },
+            });
+          }
+        }
         log('info', 'Routing to Durable Object', { requestId, path });
         
         // Get or create Durable Object instance
@@ -1649,6 +1678,17 @@ export default {
 
       // Batch operations endpoint
       if (path === '/batch' && method === 'POST') {
+        const auth = await authorizeWriteRequest(request, env);
+        if (!auth.ok) {
+          return new Response(JSON.stringify(auth.body), {
+            status: auth.status,
+            headers: {
+              ...corsHeaders,
+              'Content-Type': 'application/json',
+              ...(auth.status === 401 ? { 'WWW-Authenticate': 'Bearer realm="seasoned-recipes"' } : {}),
+            },
+          });
+        }
         log('info', 'Handling batch operations', { requestId });
         const response = await handleBatchOperations(request, env, corsHeaders, requestId);
         

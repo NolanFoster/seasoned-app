@@ -1,8 +1,19 @@
 import { z } from 'zod';
 import type { LedgerEvent, LedgerLine, PantryItem, PantryItemInput, UserApi } from '../backend';
 import { guard, isRecord, ok, ToolInputError } from '../result';
-import { isoDate, normalizeName, normalizeUnit, sha256 } from '../text';
+import {
+  convertQuantity,
+  isoDate,
+  normalizeName,
+  normalizeUnit,
+  PANTRY_STAPLES,
+  pantryNamesMatch,
+  parseIngredientLine,
+  parseQuantityAndUnit,
+  sha256,
+} from '../text';
 import { DESTRUCTIVE, READ_ONLY, WRITE, type RegisterTools } from './context';
+import { normalizeRecipe } from './recipes';
 
 const LOCATIONS = ['fridge', 'freezer', 'pantry', 'other'] as const;
 const CLEARABLE_FIELDS = ['quantity', 'unit', 'expires_on'] as const;
@@ -179,7 +190,7 @@ async function findAppliedProposal(user: UserApi, proposalId: string): Promise<R
   return found ? normalizeLedgerEvent(found) : undefined;
 }
 
-export const registerPantryTools: RegisterTools = (server, { user, now }) => {
+export const registerPantryTools: RegisterTools = (server, { user, recipes, now }) => {
   server.registerTool('pantry_list', {
     title: 'List pantry',
     description: 'List what the user has in their pantry, fridge and freezer, soonest-expiring first. '
@@ -260,6 +271,163 @@ export const registerPantryTools: RegisterTools = (server, { user, now }) => {
   }, ({ id }) => guard(async () => {
     await user.deletePantryItem(id);
     return ok(`Deleted pantry item ${id}.`, { deleted_id: id });
+  }));
+
+  server.registerTool('pantry_plan_for_recipe', {
+    title: 'Plan pantry depletion for a recipe',
+    description: 'Match a recipe\'s ingredients against the user\'s current pantry and build ready-to-confirm lines for pantry_record_usage. '
+      + 'Read-only: nothing is deducted until you pass the returned lines to pantry_record_usage.',
+    inputSchema: {
+      recipe_id: z.string().trim().min(1).max(200).describe('Recipe id from recipes_search, recipes_cookable, or meal_plan_get'),
+      servings: z.number().positive().max(100).optional()
+        .describe('Optional servings cooked; scales ingredient quantities relative to the recipe yield when numeric'),
+    },
+    annotations: READ_ONLY,
+  }, ({ recipe_id, servings }) => guard(async () => {
+    const [rawRecipe, pantry] = await Promise.all([recipes.get(recipe_id), user.listPantry()]);
+    const recipe = normalizeRecipe(recipe_id, rawRecipe);
+    const today = isoDate(0, now());
+
+    const yieldMatch = String(recipe.recipe_yield ?? '').match(/\d+(?:\.\d+)?/);
+    const recipeServings = yieldMatch ? Number(yieldMatch[0]) : 0;
+    const scale = servings && recipeServings > 0 ? Math.round((servings / recipeServings) * 1000) / 1000 : 1;
+
+    const usable = pantry
+      .filter((item) => (!item.expires_on || item.expires_on >= today) && (item.quantity === null || item.quantity > 0))
+      .sort((a, b) => {
+        if (!a.expires_on && !b.expires_on) return 0;
+        if (!a.expires_on) return 1;
+        if (!b.expires_on) return -1;
+        return a.expires_on.localeCompare(b.expires_on);
+      });
+
+    const states = new Map<number, { remaining: number | null; unit: string | null; removed: boolean }>();
+    const getState = (item: PantryItem) => {
+      let state = states.get(item.id);
+      if (!state) {
+        state = { remaining: item.quantity, unit: item.unit, removed: false };
+        states.set(item.id, state);
+      }
+      return state;
+    };
+
+    const byItem = new Map<number, {
+      pantry_item_id: number;
+      pantry_item_name: string;
+      ingredients: string[];
+      action: 'update' | 'remove';
+      used_quantity: number | null;
+      unit: string | null;
+      remaining_quantity: number | null;
+    }>();
+    const unmatched: string[] = [];
+
+    for (const rawLine of recipe.ingredients) {
+      const parsed = parseIngredientLine(rawLine);
+      const normName = normalizeName(parsed.name);
+      if (!normName || PANTRY_STAPLES.has(normName)) continue;
+
+      const qtyInfo = parseQuantityAndUnit(parsed.quantity, parsed.unit || null);
+      const needed = qtyInfo.quantity !== null ? qtyInfo.quantity * scale : null;
+      const matches = usable.filter((item) => pantryNamesMatch(parsed.name, item.name));
+      if (matches.length === 0) {
+        unmatched.push(rawLine);
+        continue;
+      }
+
+      let remainingNeed = needed;
+      let appliedMeasured = false;
+      if (remainingNeed !== null && remainingNeed > 0) {
+        for (const item of matches) {
+          if (remainingNeed <= 0.0001) break;
+          const state = getState(item);
+          if (state.removed || state.remaining === null) continue;
+          const neededInPantryUnit = convertQuantity(remainingNeed, qtyInfo.unit, state.unit);
+          if (neededInPantryUnit === null) continue;
+          const decrement = Math.min(state.remaining, neededInPantryUnit);
+          if (decrement <= 0) continue;
+          const consumedInRecipeUnit = convertQuantity(decrement, state.unit, qtyInfo.unit) ?? decrement;
+          state.remaining = Math.max(0, state.remaining - decrement);
+          if (state.remaining <= 0.0001) {
+            state.remaining = 0;
+            state.removed = true;
+          }
+          remainingNeed -= consumedInRecipeUnit;
+          appliedMeasured = true;
+
+          const prev = byItem.get(item.id);
+          const roundedDec = Math.round(decrement * 1000) / 1000;
+          const roundedRem = state.removed ? null : Math.round(state.remaining * 1000) / 1000;
+          if (!prev) {
+            byItem.set(item.id, {
+              pantry_item_id: item.id,
+              pantry_item_name: item.name,
+              ingredients: [parsed.name],
+              action: state.removed ? 'remove' : 'update',
+              used_quantity: state.removed ? null : roundedDec,
+              unit: state.unit,
+              remaining_quantity: roundedRem,
+            });
+          } else {
+            if (!prev.ingredients.includes(parsed.name)) prev.ingredients.push(parsed.name);
+            if (state.removed || prev.action === 'remove') {
+              prev.action = 'remove';
+              prev.used_quantity = null;
+              prev.remaining_quantity = null;
+            } else {
+              prev.used_quantity = Math.round(((prev.used_quantity ?? 0) + roundedDec) * 1000) / 1000;
+              prev.remaining_quantity = roundedRem;
+            }
+          }
+        }
+      }
+
+      if (!appliedMeasured) {
+        const fallback = matches.find((item) => !getState(item).removed);
+        if (fallback) {
+          const state = getState(fallback);
+          state.removed = true;
+          const prev = byItem.get(fallback.id);
+          if (!prev) {
+            byItem.set(fallback.id, {
+              pantry_item_id: fallback.id,
+              pantry_item_name: fallback.name,
+              ingredients: [parsed.name],
+              action: 'remove',
+              used_quantity: null,
+              unit: state.unit,
+              remaining_quantity: null,
+            });
+          } else {
+            if (!prev.ingredients.includes(parsed.name)) prev.ingredients.push(parsed.name);
+            prev.action = 'remove';
+            prev.used_quantity = null;
+            prev.remaining_quantity = null;
+          }
+        }
+      }
+    }
+
+    const planned = [...byItem.values()];
+    const lines = planned.map((entry) =>
+      entry.action === 'remove'
+        ? { pantry_item_id: entry.pantry_item_id, remove: true as const }
+        : { pantry_item_id: entry.pantry_item_id, remaining_quantity: entry.remaining_quantity! },
+    );
+
+    return ok(
+      planned.length
+        ? `Matched ${planned.length} pantry item(s) for ${recipe.name} (${unmatched.length} recipe ingredient(s) not in pantry).`
+        : `No pantry items matched ${recipe.name}.`,
+      {
+        recipe_id,
+        recipe_name: recipe.name,
+        scale,
+        planned_depletions: planned,
+        unmatched_ingredients: unmatched,
+        ready_for_pantry_record_usage: { kind: 'cooked' as const, recipe_id, lines },
+      },
+    );
   }));
 
   server.registerTool('pantry_record_usage', {

@@ -4,6 +4,7 @@ export interface Env {
   USER_MGMT: Fetcher;
   RECIPE_SAVE: Fetcher;
   SEARCH_DB: Fetcher;
+  RECIPE_GEN?: Fetcher;
   AUTH_WORKER?: Fetcher;
   OAUTH_KV?: KVNamespace;
   /** Injected onto env by @cloudflare/workers-oauth-provider at runtime. */

@@ -20,6 +20,7 @@ services = [
   { binding = "AUTH_WORKER", service = "auth-worker-production" },
   { binding = "USER_MGMT", service = "user-management-worker" },
   { binding = "RECIPE_SAVE", service = "recipe-save-worker" },
+  { binding = "RECIPE_GEN", service = "recipe-generation-worker" },
   { binding = "SEARCH_DB", service = "recipe-search-db" },
 ]
 
@@ -41,6 +42,7 @@ services = [
   { binding = "AUTH_WORKER", service = "auth-worker-preview" },
   { binding = "USER_MGMT", service = "user-management-worker-preview" },
   { binding = "RECIPE_SAVE", service = "preview-recipe-save-worker" },
+  { binding = "RECIPE_GEN", service = "recipe-generation-worker-preview" },
   { binding = "SEARCH_DB", service = "preview-recipe-search-db" },
 ]
 
@@ -51,6 +53,7 @@ services = [
   { binding = "AUTH_WORKER", service = "auth-worker-staging" },
   { binding = "USER_MGMT", service = "user-management-worker-staging" },
   { binding = "RECIPE_SAVE", service = "staging-recipe-save-worker" },
+  { binding = "RECIPE_GEN", service = "recipe-generation-worker-staging" },
   { binding = "SEARCH_DB", service = "staging-recipe-search-db" },
 ]
 
@@ -61,6 +64,7 @@ services = [
   { binding = "AUTH_WORKER", service = "auth-worker-production" },
   { binding = "USER_MGMT", service = "user-management-worker-production" },
   { binding = "RECIPE_SAVE", service = "recipe-save-worker" },
+  { binding = "RECIPE_GEN", service = "recipe-generation-worker" },
   { binding = "SEARCH_DB", service = "recipe-search-db" },
 ]
 [[env.production.kv_namespaces]]

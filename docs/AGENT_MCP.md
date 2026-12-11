@@ -41,9 +41,19 @@ This document has two parts:
   - `user-management-worker` enforces `scope` per route whenever `act` is
     present, while leaving app tokens unchanged. Legacy Seasoned session JWTs
     remain supported on `/mcp` via `resolveExternalToken`.
-- **`seasoned-mcp-worker`:** 23 tools (pantry, grocery, meal plan, recipes),
-  stateless Streamable HTTP, scope-filtered tool discovery, and two-step pantry
-  debits with idempotent confirms.
+- **Recipe write security (R1/R3):**
+  - `recipe-save-worker` enforces valid Seasoned JWTs (with `recipes:write`
+    scope check when `act` is present) or `X-Internal-Auth` (`INTERNAL_API_TOKEN`)
+    on `POST /recipe/save`, `PUT /recipe/update`, `DELETE /recipe/delete`, and
+    `POST /batch`, while keeping recipe reads public.
+  - `recipe-search-db` enforces `X-Internal-Auth` (`SEARCH_DB_INTERNAL_TOKEN`)
+    on all write and admin/debug routes (`/api/nodes` writes, `/api/edges`
+    writes, `/api/migrate-kv`, `/api/cleanup`, `/api/debug*`).
+  - `recipe-app` and `clipper` forward auth headers on save/update/clip writes.
+- **`seasoned-mcp-worker`:** 27 tools (pantry, grocery, meal plan, recipes —
+  including `recipes_cookable`, `pantry_plan_for_recipe`, `recipe_save`, and
+  rate-limited `recipe_generate`), stateless Streamable HTTP, scope-filtered
+  tool discovery, and two-step pantry debits with idempotent confirms.
   - Unit tests run against fake bindings.
   - Contract tests run against the real user-management-worker (including
     end-to-end scope enforcement).
@@ -71,10 +81,10 @@ This document has two parts:
 
 **Still open, in priority order**
 
-1. **R1/R3:** authenticate recipe-save-worker and recipe-search-db writes.
+1. **MCP resources, prompts, and audit log line (§5, §7).**
 2. **Phase 2:** batch pantry adds with an actor column, server-side grocery
    build, and an atomic purchase route.
-3. **MCP resources, prompts, and audit log line (§5, §7).**
+3. **Per-user recipe library (R2).**
 
 ---
 

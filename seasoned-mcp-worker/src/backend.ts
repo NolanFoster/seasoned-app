@@ -123,9 +123,9 @@ function revision(expectedRevision?: number): { expectedRevision?: number } {
   return expectedRevision === undefined ? {} : { expectedRevision };
 }
 
-/** The shared recipe catalog and its search index. Both are read-only here. */
+/** The shared recipe catalog, search index, and generation service. */
 export class RecipeApi {
-  constructor(private readonly env: Env) {}
+  constructor(private readonly env: Env, private readonly token: string) {}
 
   async get(id: string): Promise<Json> {
     const body = await call(this.env.RECIPE_SAVE, 'recipe-save', `/api/recipes/${encodeURIComponent(id)}`);
@@ -142,6 +142,45 @@ export class RecipeApi {
     const params = new URLSearchParams({ type: 'recipe', limit: String(limit), offset: String(offset) });
     const body = await call(this.env.SEARCH_DB, 'recipe-search', `/api/nodes?${params}`);
     return (body.nodes as Json[]) ?? [];
+  }
+
+  /** Save a new recipe with overwrite:false (idempotent on 409 already exists). */
+  async save(recipe: Json): Promise<{ id: string; alreadySaved: boolean; data?: Json }> {
+    try {
+      const body = await call(this.env.RECIPE_SAVE, 'recipe-save', '/recipe/save', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${this.token}`,
+        },
+        body: JSON.stringify({ recipe, options: { overwrite: false } }),
+      });
+      return {
+        id: String(body.id ?? (body.data as Json | undefined)?.id ?? ''),
+        alreadySaved: false,
+        data: (body.data as Json | undefined) ?? undefined,
+      };
+    } catch (error) {
+      if (error instanceof BackendError && error.status === 409) {
+        return {
+          id: String(error.body?.id ?? (error.body?.data as Json | undefined)?.id ?? ''),
+          alreadySaved: true,
+          data: (error.body?.data as Json | undefined) ?? undefined,
+        };
+      }
+      throw error;
+    }
+  }
+
+  async generate(payload: Json): Promise<Json> {
+    if (!this.env.RECIPE_GEN) {
+      throw new BackendError('recipe-generation', 503, null, 'Recipe generation is not configured on this deployment.');
+    }
+    return call(this.env.RECIPE_GEN, 'recipe-generation', '/generate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
   }
 }
 

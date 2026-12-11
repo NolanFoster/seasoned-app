@@ -1,5 +1,6 @@
 // Recipe Search Database Worker
 // Provides graph-based search capabilities for recipes
+import { authorizeSearchAdminRequest, isProtectedSearchRoute } from './auth.js';
 
 export default {
   async fetch(request, env, ctx) {
@@ -11,7 +12,7 @@ export default {
     const corsHeaders = {
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Internal-Auth',
     };
 
     try {
@@ -19,6 +20,17 @@ export default {
       // Handle preflight requests
       if (method === 'OPTIONS') {
         return new Response(null, { headers: corsHeaders });
+      }
+
+      // Require internal auth on all write and admin/debug routes (R3)
+      if (isProtectedSearchRoute(path, method)) {
+        const auth = authorizeSearchAdminRequest(request, env);
+        if (!auth.ok) {
+          return new Response(JSON.stringify(auth.body), {
+            status: auth.status,
+            headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+          });
+        }
       }
 
       // Route handling
