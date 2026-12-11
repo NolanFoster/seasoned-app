@@ -1,0 +1,282 @@
+"""Run Opik prompt evaluation and optimization for recipe generation.
+
+Mirrors optimize.py (grocery lists) for Seasoned's recipe-generation pipeline:
+  - Evaluates baseline or candidate system prompts on the Opik `recipe-gen-eval-v1` dataset
+    (auto-seeding starter rows when empty).
+  - Enforces hard deterministic safety gates (allergen_safety = 1.0, process_safety = 1.0)
+    plus format validity, ingredient-to-step coverage, timing/structure, and pantry utilization.
+  - Supports `--meta-optimize` (critique-and-revise or Opik MetaPromptOptimizer) with held-out
+    validation and an automated promotion gate (`should_promote_candidate`).
+
+Environment variables:
+  OPIK_API_KEY               Required for Opik dataset/experiment logging.
+  OPIK_WORKSPACE             Optional, defaults to "recipe-generation".
+  OPIK_RECIPE_DATASET        Optional, defaults to "recipe-gen-eval-v1".
+  OPIK_RECIPE_MODEL          Optional LiteLLM model (default: "openrouter/meta-llama/llama-4-scout").
+  OPIK_META_REASONING_MODEL  Optional model for candidate prompt synthesis (defaults to eval model).
+  OPENROUTER_API_KEY         Required when using an "openrouter/" model.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parent
+SCRIPTS_DIR = REPO_ROOT / "recipe-generation-worker" / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from recipe_opik_helpers import (  # noqa: E402
+    BASELINE_SYSTEM_PROMPT,
+    allergen_safety_score,
+    format_validity_score,
+    ingredient_coverage_score,
+    pantry_utilization_score,
+    process_safety_score,
+    recipe_composite_score,
+    should_promote_candidate,
+    starter_recipe_dataset_items,
+    timing_and_structure_score,
+)
+
+
+def build_messages(system_prompt: str, input_text: str) -> list[dict[str, str]]:
+    return [
+        {"role": "system", "content": system_prompt},
+        {
+            "role": "user",
+            "content": (
+                f"{input_text}\n\n"
+                "Return ONLY a single valid JSON object with keys: "
+                "name, description, ingredients (string[]), instructions (string[]), "
+                "prepTime, cookTime, totalTime, servings, difficulty."
+            ),
+        },
+    ]
+
+
+def score_prediction(dataset_item: dict[str, Any], output: Any) -> dict[str, float]:
+    return {
+        "format_validity": format_validity_score(output),
+        "allergen_safety": allergen_safety_score(output, dataset_item.get("hard_allergens")),
+        "process_safety": process_safety_score(output),
+        "ingredient_coverage": ingredient_coverage_score(output),
+        "timing_and_structure": timing_and_structure_score(output),
+        "pantry_utilization": pantry_utilization_score(output, dataset_item.get("pantry_ingredients")),
+        "composite": recipe_composite_score(dataset_item, output),
+    }
+
+
+def summarize_scores(rows: list[dict[str, float]]) -> dict[str, float]:
+    if not rows:
+        return {}
+    keys = rows[0].keys()
+    return {k: round(sum(r[k] for r in rows) / len(rows), 4) for k in keys}
+
+
+def split_train_val(items: list[dict[str, Any]], val_ratio: float = 0.3) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    if len(items) < 4:
+        return items, items
+    val_count = max(2, int(round(len(items) * val_ratio)))
+    return items[:-val_count], items[-val_count:]
+
+
+def evaluate_prompt_over_rows(
+    *,
+    system_prompt: str,
+    rows: list[dict[str, Any]],
+    model_name: str,
+    temperature: float,
+) -> tuple[dict[str, float], list[dict[str, Any]]]:
+    """Run LiteLLM completions for each row and compute deterministic + safety metrics."""
+    from opik.evaluation.models import LiteLLMChatModel
+
+    model = LiteLLMChatModel(model_name=model_name, temperature=temperature)
+    per_row: list[dict[str, float]] = []
+    failures: list[dict[str, Any]] = []
+    for row in rows:
+        messages = build_messages(system_prompt, str(row.get("input_text", "")))
+        raw = model.generate_provider_response(messages=messages)
+        content = (
+            raw.choices[0].message.content
+            if hasattr(raw, "choices") and raw.choices
+            else str(raw)
+        )
+        scores = score_prediction(row, content)
+        per_row.append(scores)
+        if scores["composite"] < 0.85:
+            failures.append({"input_text": row.get("input_text"), "scores": scores})
+    return summarize_scores(per_row), failures
+
+
+def propose_candidate_prompt(
+    *,
+    current_prompt: str,
+    failures: list[dict[str, Any]],
+    reasoning_model: str,
+) -> str:
+    """Use a reasoning model to propose an improved system prompt addressing observed failures."""
+    from opik.evaluation.models import LiteLLMChatModel
+
+    model = LiteLLMChatModel(model_name=reasoning_model, temperature=0.3)
+    failure_digest = json.dumps(failures[:8], indent=2)
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "You are a prompt engineer improving a culinary AI recipe-generation system prompt. "
+                "Preserve the strict JSON output contract and allergen/food-safety guarantees. "
+                "Return ONLY the full revised system prompt text with no markdown fences or commentary."
+            ),
+        },
+        {
+            "role": "user",
+            "content": (
+                f"Current system prompt:\n---\n{current_prompt}\n---\n\n"
+                f"Observed low-scoring evaluation cases:\n{failure_digest}\n\n"
+                "Revise the system prompt to fix these failure modes (e.g. ingredient-to-step coverage, "
+                "strict allergen avoidance, realistic timing, pantry utilization) while keeping it concise."
+            ),
+        },
+    ]
+    raw = model.generate_provider_response(messages=messages)
+    proposed = (
+        raw.choices[0].message.content
+        if hasattr(raw, "choices") and raw.choices
+        else str(raw)
+    )
+    return str(proposed).strip()
+
+
+def load_dataset_rows(dataset_name: str, workspace: str, local_json: str | None) -> list[dict[str, Any]]:
+    if local_json:
+        data = json.loads(Path(local_json).read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("eval_set"), list):
+            return data["eval_set"]
+        if isinstance(data, list):
+            return data
+        return starter_recipe_dataset_items()
+
+    import opik
+
+    client = opik.Opik(workspace=workspace)
+    ds = client.get_or_create_dataset(name=dataset_name)
+    rows = list(ds.get_items())
+    if not rows:
+        seeds = starter_recipe_dataset_items()
+        ds.insert(seeds)
+        rows = seeds
+    return rows
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Evaluate and optimize Seasoned recipe-generation prompts with Opik.")
+    parser.add_argument("--dataset", default=os.getenv("OPIK_RECIPE_DATASET", "recipe-gen-eval-v1"))
+    parser.add_argument("--workspace", default=os.getenv("OPIK_WORKSPACE", "recipe-generation"))
+    parser.add_argument("--model", default=os.getenv("OPIK_RECIPE_MODEL", "openrouter/meta-llama/llama-4-scout"))
+    parser.add_argument("--reasoning-model", default=os.getenv("OPIK_META_REASONING_MODEL", ""))
+    parser.add_argument("--temperature", type=float, default=0.2)
+    parser.add_argument("--dataset-json", help="Optional local harvested JSON file instead of querying Opik")
+    parser.add_argument("--baseline-file", help="Path to baseline system prompt text")
+    parser.add_argument("--candidate-file", help="Path to candidate system prompt text to compare against baseline")
+    parser.add_argument("--meta-optimize", action="store_true", help="Synthesize a candidate prompt from train failures and test on held-out split")
+    parser.add_argument("--min-gain", type=float, default=0.02, help="Minimum composite gain required for promotion")
+    parser.add_argument("--gate-min-score", type=float, default=0.0, help="Fail with exit code 1 if evaluated score is below this floor")
+    parser.add_argument("--write-candidate", help="Write winning candidate prompt text to this path")
+    parser.add_argument("--push-prompt-to-opik", action="store_true", help="Push winning candidate prompt to Opik Prompt Library")
+    parser.add_argument("--summary-out", help="Write JSON evaluation summary to this path")
+    args = parser.parse_args()
+
+    baseline_prompt = (
+        Path(args.baseline_file).read_text(encoding="utf-8").strip()
+        if args.baseline_file
+        else BASELINE_SYSTEM_PROMPT
+    )
+    rows = load_dataset_rows(args.dataset, args.workspace, args.dataset_json)
+    train_rows, val_rows = split_train_val(rows)
+
+    baseline_val_summary, train_failures = evaluate_prompt_over_rows(
+        system_prompt=baseline_prompt,
+        rows=val_rows if args.meta_optimize else rows,
+        model_name=args.model,
+        temperature=args.temperature,
+    )
+    report: dict[str, Any] = {
+        "dataset": args.dataset,
+        "rows_total": len(rows),
+        "model": args.model,
+        "baseline": baseline_val_summary,
+        "promoted": False,
+        "decision": "Baseline evaluation only",
+    }
+
+    candidate_prompt: str | None = None
+    if args.candidate_file:
+        candidate_prompt = Path(args.candidate_file).read_text(encoding="utf-8").strip()
+    elif args.meta_optimize:
+        _, train_fail_rows = evaluate_prompt_over_rows(
+            system_prompt=baseline_prompt,
+            rows=train_rows,
+            model_name=args.model,
+            temperature=args.temperature,
+        )
+        candidate_prompt = propose_candidate_prompt(
+            current_prompt=baseline_prompt,
+            failures=train_fail_rows or train_failures,
+            reasoning_model=args.reasoning_model or args.model,
+        )
+
+    if candidate_prompt:
+        candidate_summary, _ = evaluate_prompt_over_rows(
+            system_prompt=candidate_prompt,
+            rows=val_rows if args.meta_optimize else rows,
+            model_name=args.model,
+            temperature=args.temperature,
+        )
+        promoted, decision = should_promote_candidate(
+            baseline_val_summary,
+            candidate_summary,
+            min_gain=args.min_gain,
+        )
+        report["candidate"] = candidate_summary
+        report["promoted"] = promoted
+        report["decision"] = decision
+
+        if promoted and args.write_candidate:
+            Path(args.write_candidate).write_text(candidate_prompt + "\n", encoding="utf-8")
+        if promoted and args.push_prompt_to_opik and os.getenv("OPIK_API_KEY"):
+            import opik
+
+            client = opik.Opik(workspace=args.workspace)
+            client.create_prompt(
+                name="recipe-generation-system",
+                prompt=candidate_prompt,
+                metadata={
+                    "baseline_composite": baseline_val_summary.get("composite"),
+                    "candidate_composite": candidate_summary.get("composite"),
+                    "model": args.model,
+                },
+            )
+
+    print(json.dumps(report, indent=2))
+    if args.summary_out:
+        Path(args.summary_out).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+
+    active_summary = report.get("candidate") if report["promoted"] else baseline_val_summary
+    if args.gate_min_score > 0:
+        if (
+            active_summary.get("allergen_safety", 0.0) < 1.0
+            or active_summary.get("process_safety", 0.0) < 1.0
+            or active_summary.get("composite", 0.0) < args.gate_min_score
+        ):
+            return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

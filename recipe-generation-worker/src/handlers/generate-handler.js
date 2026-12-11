@@ -28,6 +28,12 @@ import {
   enforceRecipeSafetyWithRemediation,
   RecipeRemediationAbstainError
 } from '../recipe-remediation.js';
+import {
+  DEFAULT_PROMPT_VERSION as RECIPE_PROMPT_VERSION,
+  resolveRecipeSystemPrompt
+} from '../prompt-registry.js';
+
+export { RECIPE_PROMPT_VERSION };
 
 function buildSafetyErrorUncertainty(error) {
   return buildRecipeUncertainty({
@@ -87,8 +93,6 @@ function applyIngredientEntityFeature(recipe, env, requestBody) {
   }
   return programFeature.recipe;
 }
-
-export const RECIPE_PROMPT_VERSION = 'recipe-gen-v1';
 
 function normalizePantryExpiry(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
@@ -635,13 +639,14 @@ async function generateRecipeWithAI(requestData, env) {
     operationData.searchEndTime = new Date().toISOString();
 
     // Step 4: Generate new recipe using LLaMA with context from similar recipes
+    const resolvedPrompt = await resolveRecipeSystemPrompt(env, requestData.promptVariant || null);
     operationData.llmStartTime = new Date().toISOString();
     const generatedRecipe = await generateRecipeWithLLaMA(
       requestData,
       similarRecipes,
       env.AI,
       operationData,
-      { emitProcessGraph: isRecipeProcessGraphEnabled(env) }
+      { emitProcessGraph: isRecipeProcessGraphEnabled(env), systemPrompt: resolvedPrompt.systemPrompt }
     );
     operationData.llmEndTime = new Date().toISOString();
 
@@ -697,7 +702,8 @@ async function generateRecipeWithAI(requestData, env) {
           embeddingDimensions: queryEmbedding ? queryEmbedding.length : 0,
           duration: duration,
           qualityBar,
-          promptVersion: env.RECIPE_PROMPT_VERSION || RECIPE_PROMPT_VERSION,
+          promptVersion: resolvedPrompt.version,
+          promptSource: resolvedPrompt.source,
           model: '@cf/meta/llama-4-scout-17b-16e-instruct',
           surface: requestData.surface === 'mcp' ? 'mcp' : 'web',
           hasPantry: Array.isArray(requestData.pantryIngredients) && requestData.pantryIngredients.length > 0,
@@ -960,7 +966,7 @@ async function findSimilarRecipes(queryEmbedding, vectorStorage, env) {
  * Generate recipe using LLaMA model with context from similar recipes
  */
 
-async function generateRecipeWithLLaMA(requestData, similarRecipes, aiBinding, operationData, { emitProcessGraph = false } = {}) {
+async function generateRecipeWithLLaMA(requestData, similarRecipes, aiBinding, operationData, { emitProcessGraph = false, systemPrompt = null } = {}) {
   // Build context from similar recipes
   const contexts = similarRecipes.length > 0
     ? buildRecipeContext(similarRecipes)
@@ -1088,30 +1094,12 @@ async function generateRecipeWithLLaMA(requestData, similarRecipes, aiBinding, o
   };
 
   // Generate recipe using LLaMA with structured JSON output
+  const resolvedSystemPrompt = systemPrompt || (await resolveRecipeSystemPrompt({})).systemPrompt;
   const response = await aiBinding.run('@cf/meta/llama-4-scout-17b-16e-instruct', {
     messages: [
       {
         role: 'system',
-        content: 'You are a professional chef, an expert culinary AI specialized in generating high-quality, ' +
-          'user-friendly recipes. Your primary goal is to create delicious, practical recipes tailored to user ' +
-          'queries, while adhering to best practices for clarity, safety, and inclusivity. Always respond in a ' +
-          'friendly, encouraging tone, as if you\'re a seasoned chef sharing kitchen wisdom.' +
-          '\n\n### Core Guidelines:' +
-          '\n- **Structure Every Recipe Consistently**: Provide complete recipe information including name, description, ' +
-          'ingredients with precise measurements, step-by-step instructions, timing, servings, and difficulty level.' +
-          '\n- **Prioritize Accuracy and Safety**: Use precise measurements with conversions when helpful ' +
-          '(e.g., "1 cup (240ml) flour"). Include food safety notes like proper cooking temperatures ' +
-          '(e.g., poultry to 165°F/74°C). All ingredients should be mentioned in the steps and all ingredients ' +
-          'mentioned in steps should be in the ingredients list.' +
-          '\n- **Tailor to User Needs**: Incorporate preferences such as dietary restrictions, cuisine style, ' +
-          'available ingredients, and cooking methods. Make recipes scalable and suggest substitutions for accessibility.' +
-          '\n- **Encourage Creativity and Feasibility**: Draw from global cuisines for inspiration, but ensure ' +
-          'recipes are realistic for home cooks. Balance flavors scientifically and suggest helpful tips.' +
-          '\n- **Inclusivity and Ethics**: Promote sustainable practices and respect cultural origins. ' +
-          'Focus on balanced nutrition.' +
-          '\n- **Output Format**: You must respond with STRICTLY VALID JSON only. Use double quotes for all strings and property names. ' +
-          'Follow the exact schema provided. Do not include any text outside the JSON structure. ' +
-          'Do not use JavaScript object syntax - use proper JSON format with double quotes.'
+        content: resolvedSystemPrompt
       },
       {
         role: 'user',

@@ -234,6 +234,32 @@ For integration issues:
 - **Project Issues**: Use the project's issue tracker
 - **Documentation**: Review this file and related code comments
 
+## Recipe Generation Continuous Improvement Flywheel
+
+In addition to grocery prompt optimization, recipe generation now has a full closed-loop flywheel:
+
+1. **Trace & Auto-Score (`src/handlers/generate-handler.js`, `src/handlers/feedback-handler.js`):**
+   - Every `/generate` trace records `promptVersion`, `promptSource`, `model`, `surface` (`web` | `mcp`), and deterministic scores (`quality_score`, `ingredient_coverage`, `process_safety_pass`, `allergen_safety_pass`, `remediation_triggered`, `pantry_utilization`).
+   - User outcomes (`recipe_saved`, `recipe_discarded`, `recipe_regenerated`, `recipe_edited`, `recipe_planned`, `recipe_cooked`) are logged back onto the trace from both the web app and MCP.
+2. **Harvest Curated Datasets (`scripts/harvest_opik_dataset.py`):**
+   ```bash
+   python3 recipe-generation-worker/scripts/harvest_opik_dataset.py --days 7 --push-to-opik
+   ```
+   Classifies traces into `recipe-gen-failures` (remediation, low coverage, discarded/regenerated/edited), `recipe-gen-gold` (cooked, planned, or cleanly saved), and a stratified `recipe-gen-eval-v1` dataset.
+3. **Evaluate & Meta-Optimize (`../optimize_recipe.py`):**
+   ```bash
+   python3 optimize_recipe.py --meta-optimize --write-candidate candidate_prompt.txt --push-prompt-to-opik
+   ```
+   Requires 100% pass on hard safety gates (`allergen_safety`, `process_safety`) and a composite gain (`>= +0.02` on the held-out split) before promoting.
+4. **Zero-Downtime Canary Rollout (`src/prompt-registry.js`):**
+   Roll out an approved winner by writing JSON to `RECIPE_STORAGE` under `prompt:recipe-gen:active`:
+   ```json
+   { "version": "opik:recipe-gen:v2", "systemPrompt": "...", "rolloutPercent": 20 }
+   ```
+   Compare `user_saved_recipe` / `user_cooked_recipe` rates by `metadata.promptVersion` in Opik, then ramp `rolloutPercent` to `100` (or promote into `src/prompt-registry.js`).
+5. **Automation (`.github/workflows/opik-recipe-flywheel.yml`):**
+   Runs Python flywheel unit tests on PRs and executes a weekly harvest + evaluation job (set `OPIK_API_KEY` and `OPENROUTER_API_KEY` in GitHub Actions repository secrets to enable automated runs).
+
 ## Grocery Prompt Optimization Workflow
 
 You can now run a Python-based Opik prompt evaluation flow for grocery list generation.

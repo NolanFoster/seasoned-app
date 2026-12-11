@@ -1,0 +1,110 @@
+name: Opik Recipe Generation Flywheel
+
+on:
+  schedule:
+    # Weekly Monday 09:00 UTC harvest & evaluation
+    - cron: '0 9 * * 1'
+  pull_request:
+    paths:
+      - 'optimize_recipe.py'
+      - 'recipe-generation-worker/scripts/**'
+      - 'recipe-generation-worker/src/prompt-registry.js'
+      - '.github/workflows/opik-recipe-flywheel.yml'
+  workflow_dispatch:
+    inputs:
+      days:
+        description: 'Trace lookback window in days'
+        required: false
+        default: '7'
+      mode:
+        description: 'Run mode: harvest | eval | optimize'
+        required: false
+        default: 'eval'
+      dry_run:
+        description: 'Dry run (do not push datasets/prompts to Opik)'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  flywheel-unit-tests:
+    name: Flywheel Python Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run Opik flywheel unit tests
+        run: |
+          python3 -m unittest discover -s recipe-generation-worker/scripts -p 'test_*.py' -v
+
+  harvest-and-evaluate:
+    name: Harvest Opik Traces & Evaluate Prompt
+    needs: flywheel-unit-tests
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check secrets availability
+        id: secrets
+        env:
+          HAS_OPIK: ${{ secrets.OPIK_API_KEY != '' }}
+          HAS_OPENROUTER: ${{ secrets.OPENROUTER_API_KEY != '' }}
+        run: |
+          echo "opik=${HAS_OPIK}" >> "$GITHUB_OUTPUT"
+          echo "openrouter=${HAS_OPENROUTER}" >> "$GITHUB_OUTPUT"
+      - name: Install Opik & LiteLLM
+        if: steps.secrets.outputs.opik == 'true'
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install opik litellm
+      - name: Harvest last N days of Opik traces
+        if: steps.secrets.outputs.opik == 'true'
+        env:
+          OPIK_API_KEY: ${{ secrets.OPIK_API_KEY }}
+          OPIK_WORKSPACE: recipe-generation
+        run: |
+          DAYS="${{ github.event.inputs.days || '7' }}"
+          FLAGS="--days ${DAYS} --output-json harvested_dataset.json"
+          if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
+            FLAGS="${FLAGS} --dry-run"
+          else
+            FLAGS="${FLAGS} --push-to-opik"
+          fi
+          python3 recipe-generation-worker/scripts/harvest_opik_dataset.py ${FLAGS}
+      - name: Evaluate / Meta-Optimize Recipe Prompt
+        if: steps.secrets.outputs.opik == 'true' && steps.secrets.outputs.openrouter == 'true' && (github.event.inputs.mode || 'eval') != 'harvest'
+        env:
+          OPIK_API_KEY: ${{ secrets.OPIK_API_KEY }}
+          OPIK_WORKSPACE: recipe-generation
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          MODE="${{ github.event.inputs.mode || 'eval' }}"
+          EXTRA=""
+          if [ "${MODE}" = "optimize" ]; then
+            EXTRA="--meta-optimize --write-candidate candidate_prompt.txt"
+            if [ "${{ github.event.inputs.dry_run }}" != "true" ]; then
+              EXTRA="${EXTRA} --push-prompt-to-opik"
+            fi
+          fi
+          python3 optimize_recipe.py \
+            --dataset-json harvested_dataset.json \
+            --summary-out eval_summary.json \
+            ${EXTRA}
+      - name: Upload flywheel artifacts
+        if: steps.secrets.outputs.opik == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: opik-recipe-flywheel-report
+          path: |
+            harvested_dataset.json
+            eval_summary.json
+            candidate_prompt.txt
+          if-no-files-found: ignore
