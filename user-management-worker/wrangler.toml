@@ -3,6 +3,12 @@ main = "src/index.ts"
 compatibility_date = "2024-01-01"
 
 # D1 Databases
+#
+# The top-level worker is the one the deployed app calls
+# (VITE_USER_MANAGEMENT_URL in recipe-app/.env.production), and Workers Builds
+# deploys it from main. Its database is the D1 database Cloudflare names
+# "user-db-preview": the preview environment below shares it. "user-db" is only
+# the local alias. Migrate it with `npm run migrate:live` (see README).
 [[d1_databases]]
 binding = "USER_DB"
 database_name = "user-db"

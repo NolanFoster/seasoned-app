@@ -95,13 +95,18 @@ connect to `http://localhost:8787/mcp` with a bearer token.
 
 ## Deploying
 
-1. **Deploy user-management-worker with migration 008 first** (see its README:
-   apply `migrate:revisions:<env>`, then deploy). The PATCH routes and
-   `revision` that these tools need come from that release.
+Each environment pairs with the user-management-worker of the same
+environment (see `wrangler.toml`). The deployed app talks to the **top-level**
+`user-management-worker`, so `deploy:live` is the MCP server for real users.
+`--env production` pairs with `user-management-worker-production`, which the
+app does not call.
+
+1. **Bring the backend's database up to date first**:
+   `npm run migrate:live` in `user-management-worker` (see its README). The
+   PATCH routes and `revision` column that these tools need come from
+   migration 008.
 2. Set the secret. It must be the same `JWT_SECRET` that auth-worker signs with:
    ```bash
-   wrangler secret put JWT_SECRET --env <preview|staging|production>
+   wrangler secret put JWT_SECRET            # live; add --env <name> for the others
    ```
-3. `npm run deploy:<preview|staging|production>`.
-
-Service names for each environment are in `wrangler.toml`.
+3. `npm run deploy:live` (or `deploy:<preview|staging|production>`).
