@@ -18,6 +18,7 @@ vi.mock('../../src/opik-client.js', () => ({
 }));
 
 import { handleFeedback, FEEDBACK_EVENTS } from '../../src/handlers/feedback-handler.js';
+import { buildDeterministicTraceScores } from '../../src/handlers/generate-handler.js';
 import { OpikClient } from '../../src/opik-client.js';
 import { mockEnv, mockEnvWithOpik, createPostRequest } from '../setup.js';
 
@@ -145,8 +146,41 @@ describe('Feedback Handler - Unit Tests', () => {
       const data = await response.json();
 
       expect(response.status).toBe(400);
-      expect(data.supportedEvents).toEqual(['recipe_saved']);
+      expect(data.supportedEvents).toEqual([
+        'recipe_saved',
+        'recipe_discarded',
+        'recipe_regenerated',
+        'recipe_edited',
+        'recipe_planned',
+        'recipe_cooked'
+      ]);
       expect(logTraceFeedback).not.toHaveBeenCalled();
+    });
+
+    it('should record expanded lifecycle events and optional surface label', async () => {
+      for (const [event, expectedName, expectedValue, expectedCategory] of [
+        ['recipe_discarded', 'user_saved_recipe', 0, 'negative'],
+        ['recipe_regenerated', 'user_regenerated', 0, 'negative'],
+        ['recipe_edited', 'user_edited_after_save', 0, 'negative'],
+        ['recipe_planned', 'user_planned_recipe', 1, 'positive'],
+        ['recipe_cooked', 'user_cooked_recipe', 1, 'positive']
+      ]) {
+        logTraceFeedback.mockClear();
+        const request = createPostRequest('/feedback', {
+          traceId: TRACE_ID,
+          event,
+          recipeId: 'r-1',
+          surface: 'mcp'
+        });
+        const response = await handleFeedback(request, mockEnvWithOpik, corsHeaders);
+        expect(response.status).toBe(200);
+        expect(logTraceFeedback).toHaveBeenCalledWith(TRACE_ID, expect.objectContaining({
+          name: expectedName,
+          value: expectedValue,
+          categoryName: expectedCategory,
+          reason: expect.stringContaining('surface: mcp')
+        }));
+      }
     });
   });
 
@@ -186,6 +220,66 @@ describe('Feedback Handler - Unit Tests', () => {
       expect(response.status).toBe(500);
       expect(data.success).toBe(false);
       expect(data.recorded).toBe(false);
+    });
+  });
+
+  describe('Deterministic trace auto-scoring', () => {
+    it('builds quality, coverage, safety, remediation, and pantry utilization scores', () => {
+      const recipe = {
+        ingredients: ['200 g mushrooms', '1 cup rice', '2 cloves garlic'],
+        qualityBar: {
+          status: 'passed',
+          score: 95,
+          ingredientStepCoverage: 100,
+          allergenCheck: 'passed',
+          warnings: []
+        },
+        processSafetySummary: { status: 'passed' },
+        allergenSummary: { blocked: false }
+      };
+      const scores = buildDeterministicTraceScores(
+        recipe,
+        {
+          usePantry: true,
+          pantryIngredients: [{ name: 'Mushrooms' }, { name: 'Spinach' }]
+        },
+        null
+      );
+
+      expect(scores).toEqual(expect.arrayContaining([
+        expect.objectContaining({ name: 'quality_score', value: 0.95, categoryName: 'passed' }),
+        expect.objectContaining({ name: 'ingredient_coverage', value: 1, categoryName: 'high' }),
+        expect.objectContaining({ name: 'process_safety_pass', value: 1, categoryName: 'pass' }),
+        expect.objectContaining({ name: 'allergen_safety_pass', value: 1, categoryName: 'pass' }),
+        expect.objectContaining({ name: 'remediation_triggered', value: 0, categoryName: 'clean' }),
+        expect.objectContaining({ name: 'pantry_utilization', value: 0.5, categoryName: 'used' })
+      ]));
+    });
+
+    it('records remediation_triggered=1 and warning/fail categories when gates flag issues', () => {
+      const scores = buildDeterministicTraceScores(
+        {
+          ingredients: ['1 cup pasta'],
+          qualityBar: {
+            status: 'needs_review',
+            score: 70,
+            ingredientStepCoverage: 60,
+            allergenCheck: 'blocked',
+            warnings: ['ingredient_step_coverage']
+          },
+          processSafetySummary: { blocked: true }
+        },
+        { usePantry: false, pantryIngredients: [] },
+        { attempts: 2 }
+      );
+
+      const byName = Object.fromEntries(scores.map((s) => [s.name, s]));
+      expect(byName.quality_score.value).toBe(0.7);
+      expect(byName.ingredient_coverage).toMatchObject({ value: 0.6, categoryName: 'low' });
+      expect(byName.process_safety_pass.value).toBe(0);
+      expect(byName.allergen_safety_pass.value).toBe(0);
+      expect(byName.remediation_triggered).toMatchObject({ value: 1, categoryName: 'remediated' });
+      expect(byName.pantry_utilization).toBeUndefined();
     });
   });
 });

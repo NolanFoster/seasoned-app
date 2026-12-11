@@ -88,10 +88,89 @@ function applyIngredientEntityFeature(recipe, env, requestBody) {
   return programFeature.recipe;
 }
 
+export const RECIPE_PROMPT_VERSION = 'recipe-gen-v1';
+
 function normalizePantryExpiry(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
   const parsed = new Date(`${value}T00:00:00.000Z`);
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value ? value : null;
+}
+
+/**
+ * Compute deterministic quality, safety, remediation, and pantry-utilization
+ * scores attached to every Opik generation trace for continuous-improvement
+ * dataset harvesting and prompt-version comparison.
+ */
+export function buildDeterministicTraceScores(finalRecipe, requestBody = {}, remediation = null) {
+  const scores = [];
+  const qualityBar = finalRecipe?.qualityBar;
+  if (qualityBar && typeof qualityBar.score === 'number' && Number.isFinite(qualityBar.score)) {
+    const normalized = Math.round((Math.max(0, Math.min(100, qualityBar.score)) / 100) * 1000) / 1000;
+    scores.push({
+      name: 'quality_score',
+      value: normalized,
+      categoryName: qualityBar.status || 'unknown',
+      reason: Array.isArray(qualityBar.warnings) && qualityBar.warnings.length > 0
+        ? `Warnings: ${qualityBar.warnings.join(', ')}`
+        : 'All deterministic quality checks passed'
+    });
+  }
+
+  if (qualityBar && typeof qualityBar.ingredientStepCoverage === 'number' && Number.isFinite(qualityBar.ingredientStepCoverage)) {
+    const ratio = Math.round((Math.max(0, Math.min(100, qualityBar.ingredientStepCoverage)) / 100) * 1000) / 1000;
+    scores.push({
+      name: 'ingredient_coverage',
+      value: ratio,
+      categoryName: ratio >= 0.9 ? 'high' : ratio >= 0.7 ? 'medium' : 'low',
+      reason: `${qualityBar.ingredientStepCoverage}% of recipe ingredients referenced in instructions`
+    });
+  }
+
+  const processBlocked = finalRecipe?.processSafetySummary?.status === 'blocked' || finalRecipe?.processSafetySummary?.blocked === true;
+  scores.push({
+    name: 'process_safety_pass',
+    value: processBlocked ? 0 : 1,
+    categoryName: processBlocked ? 'fail' : 'pass',
+    reason: processBlocked ? 'Blocked by deterministic process-safety gate' : 'Passed deterministic process-safety checks'
+  });
+
+  const allergenBlocked = qualityBar?.allergenCheck === 'blocked' || finalRecipe?.allergenSummary?.blocked === true;
+  scores.push({
+    name: 'allergen_safety_pass',
+    value: allergenBlocked ? 0 : 1,
+    categoryName: allergenBlocked ? 'fail' : 'pass',
+    reason: allergenBlocked ? 'Blocked by deterministic allergen gate' : 'Passed deterministic allergen checks'
+  });
+
+  const wasRemediated = Boolean(remediation);
+  scores.push({
+    name: 'remediation_triggered',
+    value: wasRemediated ? 1 : 0,
+    categoryName: wasRemediated ? 'remediated' : 'clean',
+    reason: wasRemediated
+      ? `Deterministic safety/quality remediation ran (${remediation.attempts || 1} attempt(s))`
+      : 'Passed on first draft without remediation'
+  });
+
+  if (requestBody?.usePantry === true && Array.isArray(requestBody.pantryIngredients) && requestBody.pantryIngredients.length > 0) {
+    const recipeIngText = (Array.isArray(finalRecipe?.ingredients) ? finalRecipe.ingredients : [])
+      .map((entry) => (typeof entry === 'string' ? entry : entry?.name || entry?.text || ''))
+      .join(' ')
+      .toLowerCase();
+    const matched = requestBody.pantryIngredients.filter((item) => {
+      const needle = String(item?.name || '').trim().toLowerCase();
+      return needle.length >= 2 && recipeIngText.includes(needle);
+    }).length;
+    const utilization = Math.round((matched / requestBody.pantryIngredients.length) * 1000) / 1000;
+    scores.push({
+      name: 'pantry_utilization',
+      value: utilization,
+      categoryName: matched > 0 ? 'used' : 'unused',
+      reason: `Used ${matched}/${requestBody.pantryIngredients.length} provided pantry item(s)`
+    });
+  }
+
+  return scores;
 }
 
 /**
@@ -367,10 +446,21 @@ export async function handleGenerate(request, env, corsHeaders) {
       remediation = repaired.remediation;
     }
 
-    // The client sends this back to POST /feedback when the user saves the
-    // recipe, which scores the generation trace as positive feedback.
+    // The client sends this back to POST /feedback when the user saves, edits,
+    // plans, cooks, or discards the recipe. Also log deterministic scores now.
     if (generationTraceId) {
       finalRecipe.traceId = generationTraceId;
+      if (env.OPIK_API_KEY) {
+        try {
+          const scoreClient = new OpikClient(env.OPIK_API_KEY, 'recipe-generation');
+          if (scoreClient.isHealthy() && typeof scoreClient.logTraceFeedbackBatch === 'function') {
+            const deterministicScores = buildDeterministicTraceScores(finalRecipe, requestBody, remediation);
+            await scoreClient.logTraceFeedbackBatch(generationTraceId, deterministicScores);
+          }
+        } catch (scoreError) {
+          console.warn('Failed to attach deterministic Opik trace scores:', scoreError?.message || scoreError);
+        }
+      }
     }
     finalRecipe = applyIngredientEntityFeature(finalRecipe, env, requestBody);
 
@@ -606,7 +696,14 @@ async function generateRecipeWithAI(requestData, env) {
           queryTextLength: queryText.length,
           embeddingDimensions: queryEmbedding ? queryEmbedding.length : 0,
           duration: duration,
-          qualityBar
+          qualityBar,
+          promptVersion: env.RECIPE_PROMPT_VERSION || RECIPE_PROMPT_VERSION,
+          model: '@cf/meta/llama-4-scout-17b-16e-instruct',
+          surface: requestData.surface === 'mcp' ? 'mcp' : 'web',
+          hasPantry: Array.isArray(requestData.pantryIngredients) && requestData.pantryIngredients.length > 0,
+          hasDietary: Array.isArray(requestData.dietary) && requestData.dietary.length > 0,
+          hasAllergens: Array.isArray(requestData.hardAllergens) && requestData.hardAllergens.length > 0,
+          elevate: requestData.elevate === true
         },
         operationData.traceStartTime,
         new Date().toISOString()

@@ -209,7 +209,12 @@ export const registerRecipeTools: RegisterTools = (server, { user, recipes, now 
     let feedbackRecorded: boolean | undefined;
     if (generation_trace_id && !saved.alreadySaved) {
       try {
-        const feedback = await recipes.feedback({ traceId: generation_trace_id, event: 'recipe_saved', recipeId: saved.id });
+        const feedback = await recipes.feedback({
+          traceId: generation_trace_id,
+          event: 'recipe_saved',
+          surface: 'mcp',
+          recipeId: saved.id,
+        });
         feedbackRecorded = feedback.recorded === true;
       } catch {
         feedbackRecorded = false;

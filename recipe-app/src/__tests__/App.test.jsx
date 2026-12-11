@@ -957,6 +957,18 @@ describe('Generation feedback on save', () => {
     expect(screen.getByTitle('Recipe saved')).toBeInTheDocument();
   });
 
+  test('reports recipe_discarded when an unsaved AI recipe is closed', async () => {
+    await generateRecipe({ ...GENERATE_RESPONSE, traceId: 'trace-discard' });
+    mockFetchOk({ success: true, recorded: true });
+    fireEvent.click(screen.getByTitle('Close'));
+
+    await waitFor(() => expect(findCall(FEEDBACK_URL)).toBeDefined());
+    expect(JSON.parse(findCall(FEEDBACK_URL)[1].body)).toEqual({
+      traceId: 'trace-discard',
+      event: 'recipe_discarded',
+    });
+  });
+
   test('does not report feedback when a clipped recipe is saved', async () => {
     mockFetchOk(CLIP_RESPONSE);
     renderApp();

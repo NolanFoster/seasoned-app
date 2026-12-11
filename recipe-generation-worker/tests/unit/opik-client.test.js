@@ -328,6 +328,45 @@ describe('Opik Client - Unit Tests', () => {
         expect.objectContaining({ message: 'Queue rejected the score' })
       );
     });
+
+    it('should batch multiple feedback scores and flush once via logTraceFeedbackBatch', async () => {
+      const keyClient = new OpikClient('test-api-key');
+      const createSpy = vi.fn();
+      const flushSpy = vi.spyOn(keyClient.client, 'flush').mockResolvedValue(undefined);
+      keyClient.client.traceFeedbackScoresBatchQueue = { create: createSpy };
+
+      const recorded = await keyClient.logTraceFeedbackBatch('trace-batch-1', [
+        { name: 'quality_score', value: 0.95, categoryName: 'passed', reason: 'Good' },
+        { name: 'ingredient_coverage', value: 1, categoryName: 'high' },
+        { name: '', value: 1 }, // invalid, filtered out
+        { name: 'bad_val', value: Number.NaN } // invalid, filtered out
+      ]);
+
+      expect(recorded).toBe(true);
+      expect(createSpy).toHaveBeenCalledTimes(2);
+      expect(flushSpy).toHaveBeenCalledTimes(1);
+
+      // Fallback API path when queue is absent
+      const batchApiSpy = vi.fn().mockResolvedValue(undefined);
+      keyClient.client.traceFeedbackScoresBatchQueue = null;
+      keyClient.client.api = { traces: { scoreBatchOfTraces: batchApiSpy } };
+      expect(await keyClient.logTraceFeedbackBatch('trace-batch-2', [{ name: 'process_safety_pass', value: 1 }])).toBe(true);
+      expect(batchApiSpy).toHaveBeenCalledTimes(1);
+
+      // Guard cases: uninitialized, empty, no valid scores, missing API, thrown error
+      expect(await client.logTraceFeedbackBatch('trace-1', [{ name: 'a', value: 1 }])).toBe(false);
+      expect(await keyClient.logTraceFeedbackBatch('', [{ name: 'a', value: 1 }])).toBe(false);
+      expect(await keyClient.logTraceFeedbackBatch('trace-1', [])).toBe(false);
+      expect(await keyClient.logTraceFeedbackBatch('trace-1', [{ name: '', value: 1 }])).toBe(false);
+
+      keyClient.client.api = {};
+      expect(await keyClient.logTraceFeedbackBatch('trace-1', [{ name: 'a', value: 1 }])).toBe(false);
+
+      keyClient.client.traceFeedbackScoresBatchQueue = {
+        create: vi.fn(() => { throw new Error('Batch queue boom'); })
+      };
+      expect(await keyClient.logTraceFeedbackBatch('trace-1', [{ name: 'a', value: 1 }])).toBe(false);
+    });
   });
 
   describe('Flush Operations', () => {

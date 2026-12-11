@@ -61,29 +61,38 @@ Tracing is integrated at key points in the recipe generation flow:
 5. **LLaMA Span**: Around the actual AI generation in `generateRecipeWithLLaMA`
 6. **Feedback Score**: Written onto the generation trace when the user saves the generated recipe
 
-### User Feedback on Traces
+### User Feedback & Deterministic Auto-Scoring on Traces
 
-`POST /generate` returns the id of the trace it created (`traceId`, both at the
-top level of the response and on the recipe). The client keeps that id with the
-generated recipe and posts it back when the user saves the recipe:
+Every `POST /generate` trace is automatically tagged with `promptVersion`, `model`, `surface` (`web` or `mcp`), and constraint flags, and auto-scored right after deterministic validation with:
+
+- `quality_score` (`0..1` from `qualityBar.score`)
+- `ingredient_coverage` (`0..1` from `qualityBar.ingredientStepCoverage`)
+- `process_safety_pass` (`0` or `1`)
+- `allergen_safety_pass` (`0` or `1`)
+- `remediation_triggered` (`1` if safety/quality remediation ran, `0` if clean first draft)
+- `pantry_utilization` (`0..1` when `usePantry: true` with pantry items)
+
+`POST /generate` returns `traceId` (both top-level and on `recipe`). Clients (`recipe-app` and `seasoned-mcp-worker`) post behavioral outcomes back to `POST /feedback`:
 
 ```bash
 curl -X POST https://recipe-generation-worker.nolanfoster.workers.dev/feedback \
   -H "Content-Type: application/json" \
-  -d '{"traceId": "<trace id from /generate>", "event": "recipe_saved", "recipeId": "<saved id>"}'
+  -d '{"traceId": "<trace id from /generate>", "event": "recipe_saved", "recipeId": "<saved id>", "surface": "web"}'
 ```
 
-Saving is the strongest signal available that the user liked what the model
-produced, so the endpoint writes a positive feedback score
-(`user_saved_recipe = 1`, category `positive`) onto that trace, which makes
-saved-vs-generated visible per trace in the Opik dashboard.
+Supported events (enforced server-side in `FEEDBACK_EVENTS` in `src/handlers/feedback-handler.js`):
+- `recipe_saved` (`user_saved_recipe = 1`, positive)
+- `recipe_discarded` (`user_saved_recipe = 0`, negative)
+- `recipe_regenerated` (`user_regenerated = 0`, negative)
+- `recipe_edited` (`user_edited_after_save = 0`, negative)
+- `recipe_planned` (`user_planned_recipe = 1`, positive)
+- `recipe_cooked` (`user_cooked_recipe = 1`, positive)
 
-The event names the endpoint accepts are fixed server-side
-(`FEEDBACK_EVENTS` in `src/handlers/feedback-handler.js`), so a caller can only
-report that something happened - it can never choose the score name or value.
 When no `OPIK_API_KEY` is configured the endpoint still returns `200` with
 `recorded: false`, because there is no trace to attach the signal to and that is
 not a client error.
+
+> **Secret management:** `OPIK_API_KEY` is configured as a Cloudflare Worker secret (`wrangler secret put OPIK_API_KEY`), never in `wrangler.toml`.
 
 ### Error Handling
 

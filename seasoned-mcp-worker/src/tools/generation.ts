@@ -697,6 +697,7 @@ export const registerGenerationTools: RegisterTools = (server, ctx) => {
     if (!budget.allowed) return budget.result;
 
     const generated = await recipes.generate({
+      surface: 'mcp',
       ...(recipe_name ? { recipeName: recipe_name } : {}),
       ...(effectiveIngredients ? { ingredients: effectiveIngredients } : {}),
       usePantry: pantry.items.length > 0,
@@ -764,6 +765,7 @@ export const registerGenerationTools: RegisterTools = (server, ctx) => {
       let response: Record<string, unknown>;
       try {
         response = await recipes.generate({
+          surface: 'mcp',
           recipeName: base.name,
           ingredients: base.ingredients.slice(0, MAX_ELEVATE_INGREDIENTS),
           elevate: true,

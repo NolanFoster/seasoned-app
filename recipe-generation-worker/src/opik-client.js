@@ -305,6 +305,62 @@ export class OpikClient {
   }
 
   /**
+   * Log multiple feedback scores against an existing trace and flush once.
+   * Used for deterministic quality/safety scores recorded right after generation.
+   * @param {string} traceId - Id of the trace to score
+   * @param {Array<{name: string, value: number, reason?: string, categoryName?: string, source?: string}>} scores
+   * @returns {Promise<boolean>} True when at least one valid score was queued and flushed
+   */
+  async logTraceFeedbackBatch(traceId, scores = []) {
+    if (!this.client) {
+      console.warn('Opik client not initialized, skipping feedback score batch');
+      return false;
+    }
+
+    if (typeof traceId !== 'string' || traceId.trim() === '' || !Array.isArray(scores) || scores.length === 0) {
+      return false;
+    }
+
+    const projectName = (this.client.config && this.client.config.projectName) || 'recipe-generation';
+    const payloads = scores
+      .filter((score) => score && typeof score.name === 'string' && score.name.trim() !== '' && typeof score.value === 'number' && Number.isFinite(score.value))
+      .map((score) => ({
+        id: traceId,
+        projectName,
+        name: score.name,
+        value: score.value,
+        source: score.source || 'sdk',
+        ...(score.reason && { reason: score.reason }),
+        ...(score.categoryName && { categoryName: score.categoryName })
+      }));
+
+    if (payloads.length === 0) return false;
+
+    try {
+      const feedbackQueue = this.client.traceFeedbackScoresBatchQueue;
+      if (feedbackQueue && typeof feedbackQueue.create === 'function') {
+        for (const payload of payloads) feedbackQueue.create(payload);
+      } else if (this.client.api?.traces?.scoreBatchOfTraces) {
+        await this.client.api.traces.scoreBatchOfTraces({ scores: payloads });
+      } else {
+        console.warn('Opik SDK exposes no feedback score API, skipping feedback score batch');
+        return false;
+      }
+
+      await this.flush();
+      return true;
+    } catch (error) {
+      console.error('Failed to log Opik feedback score batch:', {
+        message: error.message,
+        stack: error.stack,
+        traceId,
+        count: payloads.length
+      });
+      return false;
+    }
+  }
+
+  /**
    * Flush the Opik client to ensure all data is sent
    */
   async flush() {

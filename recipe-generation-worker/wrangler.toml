@@ -13,8 +13,7 @@ UNCERTAINTY_GUARDS_V1 = "false"
 # Food-process safety gates (issue #367). On everywhere; may only be
 # switched off outside production, or via PROCESS_SAFETY_BREAK_GLASS.
 PROCESS_SAFETY_V1 = "true"
-OPIK_API_KEY = "bnqBJrjlbKfk7brgjTB9G6uel"
-
+# OPIK_API_KEY is stored as a Cloudflare Worker secret (wrangler secret put OPIK_API_KEY)
 [observability]
 enabled = true
 
@@ -46,8 +45,7 @@ UNCERTAINTY_GUARDS_V1 = "false"
 # Food-process safety gates (issue #367). On everywhere; may only be
 # switched off outside production, or via PROCESS_SAFETY_BREAK_GLASS.
 PROCESS_SAFETY_V1 = "true"
-OPIK_API_KEY = "bnqBJrjlbKfk7brgjTB9G6uel"
-
+# OPIK_API_KEY is stored as a Cloudflare Worker secret (wrangler secret put OPIK_API_KEY)
 [env.preview.observability]
 enabled = true
 
@@ -73,8 +71,7 @@ UNCERTAINTY_GUARDS_V1 = "false"
 # Food-process safety gates (issue #367). On everywhere; may only be
 # switched off outside production, or via PROCESS_SAFETY_BREAK_GLASS.
 PROCESS_SAFETY_V1 = "true"
-OPIK_API_KEY = "bnqBJrjlbKfk7brgjTB9G6uel"
-
+# OPIK_API_KEY is stored as a Cloudflare Worker secret (wrangler secret put OPIK_API_KEY)
 [env.staging.observability]
 enabled = true
 
@@ -103,8 +100,7 @@ UNCERTAINTY_GUARDS_V1 = "false"
 # Food-process safety gates (issue #367). On everywhere; may only be
 # switched off outside production, or via PROCESS_SAFETY_BREAK_GLASS.
 PROCESS_SAFETY_V1 = "true"
-OPIK_API_KEY = "bnqBJrjlbKfk7brgjTB9G6uel"
-
+# OPIK_API_KEY is stored as a Cloudflare Worker secret (wrangler secret put OPIK_API_KEY)
 [env.production.observability]
 enabled = true
 
@@ -134,8 +130,7 @@ UNCERTAINTY_GUARDS_V1 = "false"
 # Food-process safety gates (issue #367). On everywhere; may only be
 # switched off outside production, or via PROCESS_SAFETY_BREAK_GLASS.
 PROCESS_SAFETY_V1 = "true"
-OPIK_API_KEY = "bnqBJrjlbKfk7brgjTB9G6uel"
-
+# OPIK_API_KEY is stored as a Cloudflare Worker secret (wrangler secret put OPIK_API_KEY)
 [env.development.observability]
 enabled = true
 

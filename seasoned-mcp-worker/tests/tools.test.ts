@@ -767,23 +767,43 @@ describe('recipe tools', () => {
         return jsonResponse({ success: true, id: 'saved-id-1', data: { id: 'saved-id-1', ...body.recipe } }, 200);
       },
     });
-    const client = await connect(makeEnv({ RECIPE_SAVE: recipeSave.binding }));
+    const gen = fakeService({
+      'POST /feedback': () => ({ success: true, recorded: true }),
+    });
+    const client = await connect(makeEnv({ RECIPE_SAVE: recipeSave.binding, RECIPE_GEN: gen.binding }));
     const args = {
       name: 'Weeknight Miso Udon',
       ingredients: ['2 packs udon', '2 tbsp white miso'],
       instructions: ['Boil udon.', 'Stir in miso broth.'],
       recipe_yield: 2,
       tags: ['quick', 'japanese'],
+      generation_trace_id: 'trace-mcp-123',
     };
 
     const first = await callTool(client, 'recipe_save', args);
     expect(first.isError).toBe(false);
-    expect(first.data).toMatchObject({ recipe_id: 'saved-id-1', already_saved: false, name: 'Weeknight Miso Udon' });
+    expect(first.data).toMatchObject({ recipe_id: 'saved-id-1', already_saved: false, name: 'Weeknight Miso Udon', feedback_recorded: true });
     expect(recipeSave.calls[0].authorization).toMatch(/^Bearer /);
     expect((recipeSave.calls[0].body as any).options).toEqual({ overwrite: false });
+    expect(gen.calls).toHaveLength(1);
+    expect(gen.calls[0]).toMatchObject({
+      path: '/feedback',
+      body: { traceId: 'trace-mcp-123', event: 'recipe_saved', surface: 'mcp', recipeId: 'saved-id-1' },
+    });
 
     const second = await callTool(client, 'recipe_save', args);
     expect(second.isError).toBe(false);
     expect(second.data).toMatchObject({ recipe_id: 'saved-id-1', already_saved: true });
+    expect(gen.calls).toHaveLength(1); // duplicate 409 save does not double-report feedback
+
+    // Feedback network failure never breaks recipe_save
+    const throwingGen = { fetch: async () => { throw new Error('feedback down'); } } as unknown as Fetcher;
+    const singleSave = fakeService({
+      'POST /recipe/save': () => jsonResponse({ success: true, id: 'saved-id-2' }, 200),
+    });
+    const resilientClient = await connect(makeEnv({ RECIPE_SAVE: singleSave.binding, RECIPE_GEN: throwingGen }));
+    const res = await callTool(resilientClient, 'recipe_save', { ...args, generation_trace_id: 'trace-err' });
+    expect(res.isError).toBe(false);
+    expect(res.data).toMatchObject({ recipe_id: 'saved-id-2', feedback_recorded: false });
   });
 });

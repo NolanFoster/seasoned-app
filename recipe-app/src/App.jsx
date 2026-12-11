@@ -375,15 +375,20 @@ export default function App() {
   const pantryPlanningAvailable = Boolean(pantryEnabled && pantryPlannerEnabled && pantry.available)
   const pantryLedgerAvailable = Boolean(pantryPlanningAvailable && pantryLedgerEnabled && pantry.ledgerAvailable)
   const depletePantry = useCallback(async (operations, { recipeId, cookSessionId } = {}) => {
+    let result = null
     if (pantryLedgerAvailable) {
-      return pantry.confirmDebit({ recipeId, cookSessionId, operations, source: 'navigator' })
+      result = await pantry.confirmDebit({ recipeId, cookSessionId, operations, source: 'navigator' })
+    } else {
+      for (const operation of operations) {
+        if (operation.action === 'remove') await pantry.removeItem(operation.pantryItemId)
+        else await pantry.updateItem(operation.pantryItemId, { quantity: operation.remainingQuantity })
+      }
     }
-    for (const operation of operations) {
-      if (operation.action === 'remove') await pantry.removeItem(operation.pantryItemId)
-      else await pantry.updateItem(operation.pantryItemId, { quantity: operation.remainingQuantity })
+    if (activeRecipe?.generationTraceId && (!recipeId || recipeId === activeRecipe.id)) {
+      reportGenerationFeedback(activeRecipe, 'recipe_cooked', { recipeId: recipeId || activeRecipe.id })
     }
-    return null
-  }, [pantry.confirmDebit, pantry.removeItem, pantry.updateItem, pantryLedgerAvailable])
+    return result
+  }, [activeRecipe, pantry.confirmDebit, pantry.removeItem, pantry.updateItem, pantryLedgerAvailable])
   const recipeEditingEnabled = useFlag('recipe-editing')
   const recipeNotesEnabled = useFlag('recipe-notes')
   const [editorOpen, setEditorOpen] = useState(false)
@@ -726,6 +731,9 @@ export default function App() {
 
   // --- Generate ---
   async function doGenerate(query, { elevate = false, baseRecipe = null, overrides = null } = {}) {
+    if (activeRecipe?.generationTraceId && saveState !== 'saved' && !elevate) {
+      reportGenerationFeedback(activeRecipe, 'recipe_regenerated')
+    }
     invalidateSearch()
     setRetryAction({ mode: 'generate', query, options: { elevate, baseRecipe, overrides } })
     latestInputRef.current = ''
@@ -1019,11 +1027,11 @@ export default function App() {
     inputRef.current?.focus()
   }
 
-  // --- Save ---
-  // Saving is the strongest signal that the user liked what the model produced,
-  // so it is logged back onto the generation trace as positive feedback. Fire
-  // and forget: observability must never affect the save the user asked for.
-  function reportGenerationSaveFeedback(recipe, savedId) {
+  // --- Save & Generation Feedback ---
+  // Behavioral outcomes (saved, discarded, regenerated, edited, cooked) are
+  // logged back onto the Opik generation trace as feedback scores. Fire and
+  // forget: observability must never affect the action the user asked for.
+  function reportGenerationFeedback(recipe, event, { recipeId = null } = {}) {
     const traceId = recipe?.generationTraceId
     if (!traceId || !RECIPE_GENERATION_URL) return
     if (recipe.source !== 'ai_generated' && recipe.source !== 'elevated') return
@@ -1032,8 +1040,8 @@ export default function App() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         traceId,
-        event: 'recipe_saved',
-        ...(savedId ? { recipeId: savedId } : {}),
+        event,
+        ...(recipeId ? { recipeId } : {}),
       }),
     }).catch(() => {})
   }
@@ -1097,12 +1105,13 @@ export default function App() {
         setActiveRecipe({
           ...activeRecipe,
           ...data.data,
-          image: data.data.imageUrl || data.data.image || activeRecipe.image
+          image: data.data.imageUrl || data.data.image || activeRecipe.image,
+          generationTraceId: activeRecipe?.generationTraceId || r.generationTraceId || null,
         })
       }
       setSaveState('saved')
       void culinaryEvents.recordEvent('recipe_saved', r)
-      reportGenerationSaveFeedback(r, data.id || null)
+      reportGenerationFeedback(r, 'recipe_saved', { recipeId: data.id || null })
     } catch (e) {
       setSaveState('error')
     }
@@ -1138,11 +1147,15 @@ export default function App() {
       const body = await res.json().catch(() => ({}))
       throw new Error(body.error || `Could not save your changes: ${res.status}`)
     }
+    reportGenerationFeedback(activeRecipe, 'recipe_edited', { recipeId: activeRecipe.id })
     setActiveRecipe(annotateRecipeForProfile({ ...activeRecipe, ...patch }, culinaryProfile.profile))
     setEditorOpen(false)
   }
 
   function handleClose() {
+    if (activeRecipe?.generationTraceId && saveState !== 'saved') {
+      reportGenerationFeedback(activeRecipe, 'recipe_discarded')
+    }
     setEditorOpen(false)
     setNotesOpen(false)
     clearActiveRecipe()

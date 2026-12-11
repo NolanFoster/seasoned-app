@@ -535,7 +535,7 @@ describe('recipe_save feedback', () => {
 
     const first = await callTool(client, 'recipe_save', args);
     expect(first.data.feedback_recorded).toBe(true);
-    expect(gen.calls[0].body).toEqual({ traceId: 'trace_abc-123', event: 'recipe_saved', recipeId: 'saved-1' });
+    expect(gen.calls[0].body).toEqual({ traceId: 'trace_abc-123', event: 'recipe_saved', surface: 'mcp', recipeId: 'saved-1' });
 
     // Already saved: no second positive signal for the same recipe.
     const second = await callTool(client, 'recipe_save', args);
