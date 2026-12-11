@@ -13,6 +13,7 @@ agent ──Streamable HTTP──▶ seasoned-mcp-worker ──AUTH_WORKER─▶
                                                ──USER_MGMT──▶ user-management-worker   (pantry, ledger, plan, grocery, notes)
                                                ──RECIPE_SAVE─▶ recipe-save-worker      (recipe details)
                                                ──SEARCH_DB───▶ recipe-search-db        (catalog search)
+                                               ──RECIPE_GEN──▶ recipe-generation-worker (generate, adapt, pairings, meal plan fill)
 ```
 
 ## Endpoint and auth
@@ -27,7 +28,7 @@ agent ──Streamable HTTP──▶ seasoned-mcp-worker ──AUTH_WORKER─▶
   - `GET /authorize` (Seasoned email OTP sign-in & scope consent UI)
   - `POST /token` (PKCE code exchange & refresh)
 
-**OAuth 2.1 (recommended):** Clients discover the authorization server automatically from the `401 WWW-Authenticate` challenge on `/mcp`, send the user to `/authorize` to verify via Seasoned email OTP and choose scopes (`pantry:read|write`, `plan:read|write`, `grocery:read|write`, `recipes:read|write`), and receive an OAuth token. On each tool call, `seasoned-mcp-worker` exchanges the grant for a short-lived (5-minute) downstream JWT via `AUTH_WORKER /internal/agent-token` carrying `scope` and `act: { sub: "mcp:<client_id>" }`, which `user-management-worker` enforces on every route.
+**OAuth 2.1 (recommended):** Clients discover the authorization server automatically from the `401 WWW-Authenticate` challenge on `/mcp`, send the user to `/authorize` to verify via Seasoned email OTP and choose scopes (`pantry:read|write`, `plan:read|write`, `grocery:read|write`, `recipes:read|write`, `profile:read`), and receive an OAuth token. On each tool call, `seasoned-mcp-worker` exchanges the grant for a short-lived (5-minute) downstream JWT via `AUTH_WORKER /internal/agent-token` carrying `scope` and `act: { sub: "mcp:<client_id>" }`, which `user-management-worker` enforces on every route.
 
 **Legacy Bearer fallback:** Existing Seasoned session JWTs from `auth-worker` remain accepted via `resolveExternalToken` for clients that don't support OAuth 2.1 yet.
 
@@ -53,12 +54,47 @@ The user's downstream token is sent only to `user-management-worker`. Recipe and
 | | `meal_plan_add` | Snapshots recipe ingredients on the plan; call `grocery_build_from_plan` to add them to the grocery list |
 | | `meal_plan_move`, `meal_plan_remove` | |
 | Recipes | `recipes_search`, `recipes_cookable`, `recipe_get` | Search/browse catalog, rank cookable recipes against pantry/expiring items, read full recipes |
-| | `recipe_generate`, `recipe_save` | Generate custom recipes (10/hr per-user rate limit, verbatim safety summaries) and save idempotently (`overwrite: false`) |
+| | `recipe_save` | Save idempotently (`overwrite: false`); `generation_trace_id` reports a saved generated recipe as positive feedback |
+| Recipe AI | `recipe_generate` | Generate a recipe from a dish idea, ingredients, or the pantry (expiring first), with diet, allergen, time, servings, equipment, skill and spice constraints. Uses the pantry by default only when no dish or ingredients are named |
+| | `recipe_adapt` | Rewrite a catalog or inline recipe (a recipe another tool returned can be passed as-is) for a diet, allergy, servings, time limit or equipment, returning each substitution and why; or with `elevate: true`, make a more refined version of it with chef's tips |
+| | `recipe_pairings` | A vegetable side, a starch and a sauce suited to a dish, excluding the user's allergens |
+| | `meal_plan_generate` | Fill empty plan slots with generated recipes (≤4 per call, one round of generation, so it stays inside client timeouts). **Two-step:** preview returns a `proposal_id`; applying it places the same recipes without generating again, skips slots filled since, and is safe to retry |
 | | `recipe_notes_list`, `recipe_note_add`, `recipe_note_update`, `recipe_note_delete` | The user's private notes |
 
 Each result returns a concise one-line summary in `content[0].text` and the
 structured JSON payload once in `structuredContent` (no duplicated JSON). Tools
 carry `readOnlyHint` / `destructiveHint` / `idempotentHint` annotations.
+
+### Recipe AI safety
+
+- **Saved allergies always apply.** Generation tools load the user's saved hard
+  allergens and merge them with any the agent passes. The worker would otherwise
+  let an explicit list replace the profile's. `use_profile: false` only drops
+  diet, equipment, exclusions and defaults, never allergies.
+  - **Grant lacks `profile:read`:** the tool refuses until the agent passes
+    `allergens` (`[]` counts as the user's answer "none").
+  - **Grant has the scope but the read fails** (including a 403, which then
+    means a misconfigured backend): generation stops.
+  - **Saved allergy the safety gate can't verify:** the tool refuses up front.
+    The worker would withhold every recipe for it, so generating would only
+    spend budget.
+  - Saved exclusions are merged with explicit `exclude_ingredients`.
+    `dietary` and `equipment` replace the saved values for that request.
+- **Only checkable allergens are accepted.** `allergens` is canonicalized to the
+  nine the safety gate verifies (milk, eggs, fish, shellfish, tree_nuts, peanuts,
+  wheat, soy, sesame); common names map onto them (`dairy`→milk, `nuts`→tree_nuts
+  and peanuts, `seafood`→fish and shellfish). Anything else is refused and pointed
+  at `exclude_ingredients`, which is best effort.
+- **Safety blocks are explained.** A recipe the worker withholds (allergen,
+  food-process, quality) is a `safety_blocked` error with the gate's summaries.
+- **Shared budget.** All generation tools draw on 30 generated recipes per user
+  per hour (`meal_plan_generate` costs one per requested meal, charged before
+  generating), tracked in `OAUTH_KV`.
+- **Timeouts.** Generation calls are cut off at 50 s, below the 60 s most MCP
+  clients wait, and reported as a retryable 504.
+- **What the generation worker receives.** It never gets the user's token. As
+  with the app, it does get the profile (without the user's id) and pantry
+  items, and it may record requests in its tracing.
 
 ### Safety properties
 
@@ -98,6 +134,11 @@ error. [MCP Inspector](https://github.com/modelcontextprotocol/inspector) can
 connect to `http://localhost:8787/mcp` with a bearer token.
 
 ## Deploying
+
+**Deploy auth-worker before this worker** whenever `MCP_SCOPES` gains a scope
+(e.g. `profile:read`). auth-worker silently drops scopes it doesn't know, so a
+grant that includes the new scope gets a token without it. Generation tools
+would then refuse, because they can't read the saved allergies.
 
 Each environment pairs with the user-management-worker of the same
 environment (see `wrangler.toml`). The deployed app talks to the **top-level**

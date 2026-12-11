@@ -20,6 +20,9 @@ export class BackendError extends Error {
 
 type Json = Record<string, unknown>;
 
+/** Under the 60 s default request timeout of MCP clients. */
+export const GENERATION_TIMEOUT_MS = 50_000;
+
 async function call(binding: Fetcher, service: string, path: string, init: RequestInit = {}): Promise<Json> {
   // Service bindings ignore the host; it only has to be a valid URL.
   const response = await binding.fetch(new Request(`https://${service}.internal${path}`, init));
@@ -117,6 +120,11 @@ export class UserApi {
   async deleteRecipeNote(id: number): Promise<void> {
     await this.request(`/me/recipe-notes/${id}`, 'DELETE');
   }
+
+  /** The user's saved culinary profile (diet tags, hard allergens, equipment, ...). Needs profile:read. */
+  async getCulinaryProfile(): Promise<Json> {
+    return ((await this.request('/me/culinary-profile')).data as Json | undefined) ?? {};
+  }
 }
 
 function revision(expectedRevision?: number): { expectedRevision?: number } {
@@ -172,15 +180,52 @@ export class RecipeApi {
     }
   }
 
-  async generate(payload: Json): Promise<Json> {
+  generate(payload: Json): Promise<Json> {
+    return this.generation('/generate', payload);
+  }
+
+  adapt(payload: Json): Promise<Json> {
+    return this.generation('/adapt', payload);
+  }
+
+  pairings(payload: Json): Promise<Json> {
+    return this.generation('/pairings', payload);
+  }
+
+  fillMealPlan(payload: Json): Promise<Json> {
+    return this.generation('/meal-plan-fill', payload);
+  }
+
+  /** Records that the user saved a generated recipe against its generation trace. */
+  feedback(payload: Json): Promise<Json> {
+    return this.generation('/feedback', payload);
+  }
+
+  /**
+   * The generation worker never receives the user's token. It does receive
+   * what a generation needs (profile without user id, pantry items), as it
+   * does from the app, and may record requests in its tracing.
+   *
+   * Calls are cut off before the 60 s most MCP clients wait for a tool, so the
+   * agent gets an answer it can act on instead of a client-side timeout.
+   */
+  private async generation(path: string, payload: Json): Promise<Json> {
     if (!this.env.RECIPE_GEN) {
       throw new BackendError('recipe-generation', 503, null, 'Recipe generation is not configured on this deployment.');
     }
-    return call(this.env.RECIPE_GEN, 'recipe-generation', '/generate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
+    try {
+      return await call(this.env.RECIPE_GEN, 'recipe-generation', path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(GENERATION_TIMEOUT_MS),
+      });
+    } catch (error) {
+      if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
+        throw new BackendError('recipe-generation', 504, null, `Recipe generation took longer than ${GENERATION_TIMEOUT_MS / 1000} s`);
+      }
+      throw error;
+    }
   }
 }
 

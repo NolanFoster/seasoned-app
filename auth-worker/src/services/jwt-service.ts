@@ -15,6 +15,7 @@ export const AGENT_SCOPES = [
   'grocery:write',
   'recipes:read',
   'recipes:write',
+  'profile:read',
 ] as const;
 
 export type AgentScope = (typeof AGENT_SCOPES)[number];

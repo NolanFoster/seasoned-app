@@ -13,25 +13,8 @@ import {
 } from '../text';
 import { DESTRUCTIVE, IDEMPOTENT_WRITE, READ_ONLY, WRITE, type RegisterTools } from './context';
 
-const MAX_GENERATIONS_PER_HOUR = 10;
-
 function slugify(value: string): string {
   return normalizeName(value).replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'recipe';
-}
-
-/** Fixed-window per-user hourly rate limit in OAUTH_KV (when bound). */
-async function checkGenerateRateLimit(kv: KVNamespace | undefined, userId: string, now: Date): Promise<{ allowed: boolean; remaining: number }> {
-  if (!kv) return { allowed: true, remaining: MAX_GENERATIONS_PER_HOUR };
-  const hourBucket = now.toISOString().slice(0, 13); // YYYY-MM-DDTHH
-  const userHash = (await sha256(userId)).slice(0, 24);
-  const key = `rl:recipe_generate:${userHash}:${hourBucket}`;
-  const raw = await kv.get(key);
-  const count = raw ? Number.parseInt(raw, 10) || 0 : 0;
-  if (count >= MAX_GENERATIONS_PER_HOUR) {
-    return { allowed: false, remaining: 0 };
-  }
-  await kv.put(key, String(count + 1), { expirationTtl: 3600 });
-  return { allowed: true, remaining: MAX_GENERATIONS_PER_HOUR - (count + 1) };
 }
 
 /** Ingredient lines may be strings or schema.org-style objects; reduce them to text. */
@@ -68,7 +51,7 @@ export function normalizeRecipe(id: string, raw: Record<string, unknown>) {
   };
 }
 
-export const registerRecipeTools: RegisterTools = (server, { env, userId, user, recipes, now }) => {
+export const registerRecipeTools: RegisterTools = (server, { user, recipes, now }) => {
   server.registerTool('recipes_search', {
     title: 'Search or browse recipes',
     description: 'Search the Seasoned recipe catalog by words in the title, ingredients or tags, or omit/leave query blank to browse recent recipes with limit and offset. '
@@ -199,9 +182,11 @@ export const registerRecipeTools: RegisterTools = (server, { env, userId, user, 
       tags: z.array(z.string().trim().min(1).max(60)).max(20).optional(),
       cuisine: z.string().trim().max(80).optional(),
       image: z.string().url().max(500).optional(),
+      generation_trace_id: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/).optional()
+        .describe('trace_id from recipe_generate when saving a generated recipe, so Seasoned learns the user liked it'),
     },
     annotations: IDEMPOTENT_WRITE,
-  }, ({ name, description, ingredients, instructions, prep_time, cook_time, recipe_yield, source_url, tags, cuisine, image }) => guard(async () => {
+  }, ({ name, description, ingredients, instructions, prep_time, cook_time, recipe_yield, source_url, tags, cuisine, image, generation_trace_id }) => guard(async () => {
     const hash = (await sha256(JSON.stringify({ name: normalizeName(name), ingredients }))).slice(0, 12);
     const url = source_url ?? `https://seasoned.app/mcp/${slugify(name)}-${hash}`;
     const saved = await recipes.save({
@@ -218,97 +203,26 @@ export const registerRecipeTools: RegisterTools = (server, { env, userId, user, 
       imageUrl: image ?? '',
       source: 'mcp_agent',
     });
-    return ok(
-      saved.alreadySaved ? `${name} is already saved in Seasoned.` : `Saved ${name} to Seasoned.`,
-      { recipe_id: saved.id, already_saved: saved.alreadySaved, url, name },
-    );
-  }));
-
-  server.registerTool('recipe_generate', {
-    title: 'Generate a new recipe',
-    description: 'Generate a custom recipe with Seasoned\'s recipe AI (rate-limited to 10/hour per user). '
-      + 'Optionally uses non-expired pantry items (prioritizing expiring ones) and enforces dietary/allergen safety checks. '
-      + 'Does not save automatically — show the user the recipe and call recipe_save if they want to keep it.',
-    inputSchema: {
-      recipe_name: z.string().trim().min(1).max(200).optional().describe('Dish name or idea, e.g. "spicy miso ramen"'),
-      ingredients: z.array(z.string().trim().min(1).max(100)).min(1).max(30).optional().describe('Specific ingredients to build around'),
-      use_pantry: z.boolean().default(true).describe('Include current non-expired pantry items and prioritize expiring items (default true)'),
-      dietary: z.array(z.string().trim().min(1).max(60)).max(10).optional().describe('Dietary preferences, e.g. ["vegetarian", "gluten-free"]'),
-      allergens: z.array(z.string().trim().min(1).max(60)).max(15).optional().describe('Hard allergens to strictly avoid, e.g. ["peanuts", "shellfish"]'),
-      cuisine: z.string().trim().max(80).optional(),
-      max_time_minutes: z.number().int().min(5).max(480).optional(),
-      servings: z.number().int().min(1).max(24).optional(),
-      notes: z.string().trim().max(500).optional().describe('Extra preferences, flavor profile, or equipment constraints'),
-    },
-    annotations: WRITE,
-  }, ({ recipe_name, ingredients, use_pantry, dietary, allergens, cuisine, max_time_minutes, servings, notes }) => guard(async () => {
-    if (!recipe_name && (!ingredients || ingredients.length === 0) && !use_pantry) {
-      throw new ToolInputError('Give recipe_name, ingredients, or set use_pantry: true.');
-    }
-
-    const rateLimit = await checkGenerateRateLimit(env.OAUTH_KV, userId, now());
-    if (!rateLimit.allowed) {
-      return fail(
-        `Recipe generation rate limit reached (${MAX_GENERATIONS_PER_HOUR} per hour). Try again next hour.`,
-        { limit: MAX_GENERATIONS_PER_HOUR, window: '1h' },
-        'rate_limited',
-      );
-    }
-
-    let pantryIngredients: Array<{ name: string; quantity: number | null; unit: string | null; expiresOn: string | null }> = [];
-    let pantrySkippedReason: string | undefined;
-    if (use_pantry) {
+    // Saving a generated recipe is the app's positive feedback signal for the
+    // generation. Best effort: the save already succeeded, so a feedback
+    // failure is reported, never thrown.
+    let feedbackRecorded: boolean | undefined;
+    if (generation_trace_id && !saved.alreadySaved) {
       try {
-        const today = isoDate(0, now());
-        const pantry = await user.listPantry();
-        pantryIngredients = pantry
-          .filter((item) => (!item.expires_on || item.expires_on >= today) && (item.quantity === null || item.quantity > 0))
-          .slice(0, 50)
-          .map((item) => ({ name: item.name, quantity: item.quantity, unit: item.unit, expiresOn: item.expires_on }));
-      } catch (error) {
-        if (error instanceof BackendError && error.status === 403) {
-          pantrySkippedReason = 'pantry:read scope not granted; generated without pantry context.';
-        } else {
-          throw error;
-        }
+        const feedback = await recipes.feedback({ traceId: generation_trace_id, event: 'recipe_saved', recipeId: saved.id });
+        feedbackRecorded = feedback.recorded === true;
+      } catch {
+        feedbackRecorded = false;
       }
     }
-
-    const effectiveIngredients = ingredients && ingredients.length > 0
-      ? ingredients
-      : (!recipe_name && pantryIngredients.length > 0 ? pantryIngredients.slice(0, 8).map((item) => item.name) : undefined);
-
-    if (!recipe_name && (!effectiveIngredients || effectiveIngredients.length === 0)) {
-      throw new ToolInputError('Pantry is empty; provide recipe_name or ingredients to generate a recipe.');
-    }
-
-    const generated = await recipes.generate({
-      ...(recipe_name ? { recipeName: recipe_name } : {}),
-      ...(effectiveIngredients ? { ingredients: effectiveIngredients } : {}),
-      usePantry: pantryIngredients.length > 0,
-      prioritizeExpiring: pantryIngredients.length > 0,
-      ...(pantryIngredients.length > 0 ? { pantryIngredients } : {}),
-      ...(dietary ? { dietary } : {}),
-      ...(allergens ? { hardAllergens: allergens, allergens } : {}),
-      ...(cuisine ? { cuisine } : {}),
-      ...(max_time_minutes ? { maxTimeMinutes: max_time_minutes } : {}),
-      ...(servings ? { servings } : {}),
-      ...(notes ? { notes, additionalNotes: notes } : {}),
-    });
-
-    const rawRecipe = isRecord(generated.recipe) ? generated.recipe : generated;
-    const recipe = normalizeRecipe(String(rawRecipe.id ?? 'generated'), rawRecipe);
-
     return ok(
-      `Generated "${recipe.name}" (${recipe.ingredients.length} ingredient(s), ${recipe.instructions.length} step(s)). Call recipe_save if the user wants to keep it.`,
+      saved.alreadySaved ? `${name} is already saved in Seasoned.` : `Saved ${name} to Seasoned.`,
       {
-        recipe,
-        remaining_this_hour: rateLimit.remaining,
-        ...(pantrySkippedReason ? { note: pantrySkippedReason } : {}),
-        ...(rawRecipe.allergenSummary !== undefined ? { allergen_summary: rawRecipe.allergenSummary } : {}),
-        ...(generated.processSafetySummary !== undefined ? { process_safety_summary: generated.processSafetySummary } : {}),
-        ...(generated.uncertaintySummary !== undefined ? { uncertainty_summary: generated.uncertaintySummary } : {}),
-        ...(generated.appliedConstraints !== undefined ? { applied_constraints: generated.appliedConstraints } : {}),
+        recipe_id: saved.id,
+        already_saved: saved.alreadySaved,
+        url,
+        name,
+        ...(feedbackRecorded !== undefined ? { feedback_recorded: feedbackRecorded } : {}),
       },
     );
   }));

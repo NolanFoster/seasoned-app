@@ -1,11 +1,11 @@
 import { z } from 'zod';
-import type { MealPlanDocument } from '../backend';
+import type { MealPlanDocument, UserApi } from '../backend';
 import { guard, isRecord, ok, ToolInputError } from '../result';
 import { addDays, daysBetween, isoDate, parseIngredientLine } from '../text';
 import { normalizeRecipe } from './recipes';
 import { DESTRUCTIVE, IDEMPOTENT_WRITE, READ_ONLY, WRITE, type RegisterTools } from './context';
 
-const MEAL_TYPES = ['breakfast', 'lunch', 'dinner', 'snack'] as const;
+export const MEAL_TYPES = ['breakfast', 'lunch', 'dinner', 'snack'] as const;
 const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'use YYYY-MM-DD');
 const MAX_RANGE_DAYS = 31;
 const EXPECTED_REVISION = z.number().int().min(0).optional()
@@ -21,7 +21,7 @@ function entryView(entry: Record<string, unknown>) {
 }
 
 /** Normalize a 409 conflict's raw backend meal plan into snake_case agent format. */
-function formatMealPlanConflict(current: unknown): unknown {
+export function formatMealPlanConflict(current: unknown): unknown {
   if (!isRecord(current)) return current;
   const doc = current as Partial<MealPlanDocument>;
   const mealPlan = isRecord(doc.mealPlan) ? doc.mealPlan : {};
@@ -40,6 +40,87 @@ function formatMealPlanConflict(current: unknown): unknown {
     days,
     up_next: upNext,
   };
+}
+
+/**
+ * Grocery-list add ops for recipes' ingredients (merging duplicates), each
+ * noted with the recipe it came from. Send them with addGroceryOps.
+ */
+export function groceryOpsForRecipes(recipes: Array<{ name?: unknown; ingredients?: unknown }>) {
+  return recipes.flatMap((recipe) => {
+    const name = String(recipe.name ?? 'Untitled');
+    const ingredients = Array.isArray(recipe.ingredients) ? recipe.ingredients.filter((line): line is string => typeof line === 'string') : [];
+    return ingredients.map((line) => {
+      const parsed = parseIngredientLine(line);
+      return {
+        op: 'add',
+        item: {
+          name: parsed.name,
+          ...(parsed.quantity ? { quantity: parsed.quantity } : {}),
+          ...(parsed.unit ? { unit: parsed.unit } : {}),
+          notes: `From: ${name}`.slice(0, 500),
+        },
+        mergeDuplicates: true,
+      };
+    });
+  });
+}
+
+/** user-management-worker takes at most 100 ops per PATCH. */
+const MAX_OPS_PER_PATCH = 100;
+
+/** A batch of grocery ops failed after `applied` of `total` were already committed. */
+export class GroceryBatchError extends Error {
+  constructor(readonly cause: unknown, readonly applied: number, readonly total: number, readonly notAdded: Array<{ name: string; quantity?: string; unit?: string }>) {
+    super(cause instanceof Error ? cause.message : 'grocery list update failed');
+    this.name = 'GroceryBatchError';
+  }
+}
+
+/**
+ * What to tell the agent when meals were planned but their groceries were not
+ * (all) added. The plan write is committed, so this is reported in a
+ * successful result: an error would invite a retry that plans the meals twice.
+ */
+export function groceryFailure(error: unknown): { grocery_error: string; grocery_items_not_added?: GroceryBatchError['notAdded'] } {
+  const message = error instanceof Error ? error.message : 'unknown error';
+  if (error instanceof GroceryBatchError) {
+    return {
+      grocery_error: `The meals were planned, but only ${error.applied} of ${error.total} grocery items were added before the grocery list failed (${message}). `
+        + 'Add the items in grocery_items_not_added with grocery_add_items; grocery_build_from_plan would count the added items twice. Do not plan the meals again.',
+      grocery_items_not_added: error.notAdded,
+    };
+  }
+  return {
+    grocery_error: `The meals were planned, but adding their ingredients to the grocery list failed (${message}). `
+      + 'Call grocery_build_from_plan to add them (needs grocery:write). Do not plan the meals again.',
+  };
+}
+
+/** Add grocery ops in batches; null when there was nothing to add. */
+export async function addGroceryOps(user: UserApi, ops: unknown[]): Promise<{ revision: number; added: number; merged: number } | null> {
+  if (ops.length === 0) return null;
+  let revision = 0;
+  let merged = 0;
+  for (let i = 0; i < ops.length; i += MAX_OPS_PER_PATCH) {
+    let patched;
+    try {
+      patched = await user.patchGroceryList(ops.slice(i, i + MAX_OPS_PER_PATCH));
+    } catch (error) {
+      // Earlier batches are committed: a caller that rebuilds the list from
+      // scratch would merge (double) their quantities, so say how far it got.
+      if (i === 0) throw error;
+      // Items exactly as they would have been sent, so grocery_add_items can add them with their amounts.
+      const notAdded = ops.slice(i)
+        .map((op) => (op as { item?: { name?: string; quantity?: string; unit?: string } }).item)
+        .filter((item): item is { name: string; quantity?: string; unit?: string } => Boolean(item?.name))
+        .map(({ name, quantity, unit }) => ({ name, ...(quantity ? { quantity } : {}), ...(unit ? { unit } : {}) }));
+      throw new GroceryBatchError(error, i, ops.length, notAdded);
+    }
+    revision = patched.document.revision;
+    merged += patched.results.filter((result) => result.merged).length;
+  }
+  return { revision, added: ops.length - merged, merged };
 }
 
 export const registerMealPlanTools: RegisterTools = (server, { user, recipes, now }) => {
@@ -109,31 +190,20 @@ export const registerMealPlanTools: RegisterTools = (server, { user, recipes, no
     let grocerySummary = '';
     let groceryPayload: Record<string, unknown> = {};
     if (add_to_grocery_list) {
-      const groceryOps = entries.flatMap((entry) => {
-        const snapshot = snapshots.get(entry.recipe_id)!;
-        return snapshot.ingredients.map((line) => {
-          const parsed = parseIngredientLine(line);
-          return {
-            op: 'add',
-            item: {
-              name: parsed.name,
-              ...(parsed.quantity ? { quantity: parsed.quantity } : {}),
-              ...(parsed.unit ? { unit: parsed.unit } : {}),
-              notes: `From: ${snapshot.name}`.slice(0, 500),
-            },
-            mergeDuplicates: true,
+      try {
+        const patched = await addGroceryOps(user, groceryOpsForRecipes(entries.map((entry) => snapshots.get(entry.recipe_id)!)));
+        if (patched) {
+          grocerySummary = ` Added ${patched.added} and merged ${patched.merged} grocery item(s).`;
+          groceryPayload = {
+            grocery_revision: patched.revision,
+            grocery_items_added: patched.added,
+            grocery_items_merged: patched.merged,
           };
-        });
-      }).slice(0, 100);
-      if (groceryOps.length > 0) {
-        const groceryPatch = await user.patchGroceryList(groceryOps);
-        const merged = groceryPatch.results.filter((r) => r.merged).length;
-        grocerySummary = ` Added ${groceryOps.length - merged} and merged ${merged} grocery item(s).`;
-        groceryPayload = {
-          grocery_revision: groceryPatch.document.revision,
-          grocery_items_added: groceryOps.length - merged,
-          grocery_items_merged: merged,
-        };
+        }
+      } catch (error) {
+        // The meals are already planned; never let this look like the plan failed.
+        groceryPayload = groceryFailure(error);
+        grocerySummary = ` ${groceryPayload.grocery_error}`;
       }
     }
 

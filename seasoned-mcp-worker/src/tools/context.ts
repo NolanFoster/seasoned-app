@@ -9,6 +9,8 @@ export interface ToolContext {
   user: UserApi;
   recipes: RecipeApi;
   now: () => Date;
+  /** The OAuth grant's scopes, or null for a full-access Seasoned session token. */
+  grantedScopes: readonly string[] | null;
 }
 
 export type RegisterTools = (server: McpServer, ctx: ToolContext) => void;

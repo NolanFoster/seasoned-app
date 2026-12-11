@@ -244,5 +244,11 @@ describe('JWTService', () => {
       const noActor = await jwtService.createAgentToken('u1', 'a@b.com', ['pantry:read'], '');
       expect(noActor.success).toBe(false);
     });
+
+    it('mints profile:read, which seasoned-mcp-worker uses to apply saved allergies when generating recipes', async () => {
+      const result = await jwtService.createAgentToken('u1', 'a@b.com', ['recipes:write', 'profile:read'], 'mcp:c1');
+      expect(result.success).toBe(true);
+      expect(result.payload?.scope).toBe('recipes:write profile:read');
+    });
   });
 });

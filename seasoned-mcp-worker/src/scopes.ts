@@ -7,6 +7,7 @@ export const MCP_SCOPES = [
   'grocery:write',
   'recipes:read',
   'recipes:write',
+  'profile:read',
 ] as const;
 
 export type McpScope = (typeof MCP_SCOPES)[number];
@@ -21,7 +22,8 @@ export const SCOPE_DESCRIPTIONS: Record<McpScope, { label: string; detail: strin
   'grocery:read': { label: 'Read grocery list', detail: 'View grocery items and live pantry coverage' },
   'grocery:write': { label: 'Edit grocery list', detail: 'Add, build from plan, edit, check off, remove, and mark purchased' },
   'recipes:read': { label: 'Read recipes & notes', detail: 'Search or browse recipes, find cookable recipes, read full recipes, and list private notes' },
-  'recipes:write': { label: 'Save/generate recipes & notes', detail: 'Generate new recipes, save recipes to the catalog, and edit your private recipe notes' },
+  'recipes:write': { label: 'Save/generate recipes & notes', detail: 'Generate, adapt, and pair recipes, auto-fill meal plans, save recipes to the catalog, and edit your private recipe notes' },
+  'profile:read': { label: 'Read culinary profile', detail: 'Apply your saved allergies, diet, and kitchen preferences when generating recipes' },
 };
 
 /** Every MCP tool's required OAuth scope(s). */
@@ -46,12 +48,15 @@ export const TOOL_SCOPES: Record<string, McpScope[]> = {
   meal_plan_add: ['plan:write'],
   meal_plan_move: ['plan:write'],
   meal_plan_remove: ['plan:write'],
+  meal_plan_generate: ['plan:read', 'plan:write', 'recipes:write'],
 
   recipes_search: ['recipes:read'],
   recipes_cookable: ['pantry:read', 'recipes:read'],
   recipe_get: ['recipes:read'],
   recipe_save: ['recipes:write'],
   recipe_generate: ['recipes:write'],
+  recipe_adapt: ['recipes:read', 'recipes:write'],
+  recipe_pairings: ['recipes:read', 'recipes:write'],
   recipe_notes_list: ['recipes:read'],
   recipe_note_add: ['recipes:write'],
   recipe_note_update: ['recipes:write'],
