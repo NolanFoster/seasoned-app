@@ -543,7 +543,7 @@ interface ApplyResult {
   grocery_items_added?: number;
   grocery_items_merged?: number;
   grocery_error?: string;
-  grocery_items_not_added?: string[];
+  grocery_items_not_added?: Array<{ name: string; quantity?: string; unit?: string }>;
   /** Whether the proposal's applied slots were stored (not returned to the agent). */
   stored?: boolean;
 }
@@ -758,7 +758,7 @@ export const registerGenerationTools: RegisterTools = (server, ctx) => {
   server.registerTool('recipe_pairings', {
     title: 'Suggest sides for a dish',
     description: 'Suggest a complete meal around a dish: a vegetable side, a starch and a sauce, each a short recipe with ingredients and steps, '
-      + 'chosen to suit the dish. Allergens in excluded_allergens are checked; any in unverified_allergens are not, so check those sides with the user. '
+      + 'chosen to suit the dish. Allergens in excluded_allergens are checked against each side\'s ingredient list (not its steps); any in unverified_allergens are only matched by exact word, so check those sides with the user. '
       + 'Takes a catalog recipe_id or an inline recipe. '
       + `Counts 1 toward ${GENERATION_UNITS_PER_HOUR} generated recipes per hour.`,
     inputSchema: {

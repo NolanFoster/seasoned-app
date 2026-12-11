@@ -71,7 +71,7 @@ const MAX_OPS_PER_PATCH = 100;
 
 /** A batch of grocery ops failed after `applied` of `total` were already committed. */
 export class GroceryBatchError extends Error {
-  constructor(readonly cause: unknown, readonly applied: number, readonly total: number, readonly notAdded: string[]) {
+  constructor(readonly cause: unknown, readonly applied: number, readonly total: number, readonly notAdded: Array<{ name: string; quantity?: string; unit?: string }>) {
     super(cause instanceof Error ? cause.message : 'grocery list update failed');
     this.name = 'GroceryBatchError';
   }
@@ -82,7 +82,7 @@ export class GroceryBatchError extends Error {
  * (all) added. The plan write is committed, so this is reported in a
  * successful result: an error would invite a retry that plans the meals twice.
  */
-export function groceryFailure(error: unknown): { grocery_error: string; grocery_items_not_added?: string[] } {
+export function groceryFailure(error: unknown): { grocery_error: string; grocery_items_not_added?: GroceryBatchError['notAdded'] } {
   const message = error instanceof Error ? error.message : 'unknown error';
   if (error instanceof GroceryBatchError) {
     return {
@@ -110,8 +110,12 @@ export async function addGroceryOps(user: UserApi, ops: unknown[]): Promise<{ re
       // Earlier batches are committed: a caller that rebuilds the list from
       // scratch would merge (double) their quantities, so say how far it got.
       if (i === 0) throw error;
-      const notAdded = ops.slice(i).map((op) => String((op as { item?: { name?: unknown } }).item?.name ?? '')).filter(Boolean);
-      throw new GroceryBatchError(error, i, ops.length, [...new Set(notAdded)]);
+      // Items exactly as they would have been sent, so grocery_add_items can add them with their amounts.
+      const notAdded = ops.slice(i)
+        .map((op) => (op as { item?: { name?: string; quantity?: string; unit?: string } }).item)
+        .filter((item): item is { name: string; quantity?: string; unit?: string } => Boolean(item?.name))
+        .map(({ name, quantity, unit }) => ({ name, ...(quantity ? { quantity } : {}), ...(unit ? { unit } : {}) }));
+      throw new GroceryBatchError(error, i, ops.length, notAdded);
     }
     revision = patched.document.revision;
     merged += patched.results.filter((result) => result.merged).length;

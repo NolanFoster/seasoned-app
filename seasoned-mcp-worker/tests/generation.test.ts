@@ -858,7 +858,8 @@ describe('review regressions', () => {
     expect(res.data.grocery_error).toContain('only 100 of 120');
     expect(res.data.grocery_error).toContain('would count the added items twice');
     // 120 ops: batch 1 is spices 0-59 of meal 1 and 0-39 of meal 2; the rest are named.
-    expect(res.data.grocery_items_not_added).toEqual(many.slice(40).map((_, i) => `spice${i + 40}`));
+    expect(res.data.grocery_items_not_added).toHaveLength(20);
+    expect(res.data.grocery_items_not_added[0]).toEqual({ name: 'spice40', quantity: '41', unit: 'g' });
   });
 
   it('reports a grocery failure in meal_plan_add without hiding that the meals were planned', async () => {
