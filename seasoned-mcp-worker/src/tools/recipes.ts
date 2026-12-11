@@ -40,17 +40,18 @@ export function normalizeRecipe(id: string, raw: Record<string, unknown>) {
 export const registerRecipeTools: RegisterTools = (server, { user, recipes }) => {
   server.registerTool('recipes_search', {
     title: 'Search or browse recipes',
-    description: 'Search the Seasoned recipe catalog by words in the title, ingredients or tags, or omit query to browse recent recipes with limit and offset. '
+    description: 'Search the Seasoned recipe catalog by words in the title, ingredients or tags, or omit/leave query blank to browse recent recipes with limit and offset. '
       + 'Returns recipe ids for recipe_get and meal_plan_add.',
     inputSchema: {
-      query: z.string().trim().min(1).max(200).optional()
-        .describe('Non-empty search terms (1–200 chars); omit to browse recent recipes'),
-      limit: z.number().int().min(1).max(25).default(10).describe('Maximum results to return (1–25, default 10)'),
+      query: z.string().max(200).optional()
+        .describe('Search terms (up to 200 chars); omit or pass blank to browse recent recipes'),
+      limit: z.number().int().min(1).max(100).default(10).describe('Maximum results to return (1–100, default 10)'),
       offset: z.number().int().min(0).max(500).default(0).describe('Pagination offset when browsing without query (0–500, default 0)'),
     },
     annotations: { ...READ_ONLY, openWorldHint: false },
   }, ({ query, limit, offset }) => guard(async () => {
-    const rawNodes = query ? await recipes.search(query, limit) : await recipes.list(limit, offset);
+    const trimmed = query?.trim() ?? '';
+    const rawNodes = trimmed ? await recipes.search(trimmed, limit) : await recipes.list(limit, offset);
     const results = rawNodes.map((node) => {
       const properties = isRecord(node.properties) ? node.properties : {};
       return {

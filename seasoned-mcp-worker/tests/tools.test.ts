@@ -24,6 +24,8 @@ describe('pantry tools', () => {
 
     const fridge = await callTool(client, 'pantry_list', { location: 'fridge' });
     expect(fridge.data.items.map((item: any) => item.id)).toEqual([7, 8]);
+    // Summary text should not duplicate the JSON payload stored in structuredContent.
+    expect(fridge.text).toBe('2 pantry item(s).');
     expect(user.calls[0].authorization).toMatch(/^Bearer ey/);
 
     const expiring = await callTool(client, 'pantry_list', { expiring_within_days: 7 });
@@ -372,15 +374,22 @@ describe('grocery tools', () => {
   it('adds through PATCH ops marked as agent edits', async () => {
     const user = groceryService();
     const client = await connect(makeEnv({ USER_MGMT: user.binding }));
-    const result = await callTool(client, 'grocery_add_items', { items: [{ name: 'Whole milk', quantity: '1' }, { name: 'Lemons' }], merge_duplicates: true });
+    const result = await callTool(client, 'grocery_add_items', {
+      items: [{ name: 'Whole milk', quantity: '1', category: 'Dairy' }, { name: 'Lemons' }],
+      merge_duplicates: true,
+    });
     expect(result.summary).toBe('Added 1 item(s); merged 1 into items already on the list.');
     expect(user.calls[0].body).toEqual({
       source: 'agent',
       ops: [
-        { op: 'add', item: { name: 'Whole milk', quantity: '1' }, mergeDuplicates: true },
+        { op: 'add', item: { name: 'Whole milk', quantity: '1', category: 'Dairy' }, mergeDuplicates: true },
         { op: 'add', item: { name: 'Lemons' }, mergeDuplicates: true },
       ],
     });
+
+    // Reject non-canonical aisle categories at schema validation time.
+    const badCategory = await callTool(client, 'grocery_add_items', { items: [{ name: 'Flour', category: 'Baking' }] });
+    expect(badCategory.isError).toBe(true);
   });
 
   it('edits, checks off and removes, reporting ids it could not find', async () => {
@@ -552,6 +561,32 @@ describe('meal plan tools', () => {
     });
   });
 
+  it('can also add ingredients directly to the grocery list when add_to_grocery_list is true', async () => {
+    const user = fakeService({
+      'PATCH /me/meal-plan': ({ body }) => ({
+        success: true,
+        data: { ...plan, revision: 3 },
+        results: body.ops.map((op: any, index: number) => ({ op: op.op, index, ids: [`entry-${index}`] })),
+      }),
+      'PATCH /me/grocery-list': ({ body }) => ({
+        success: true,
+        data: { revision: 8, items: [] },
+        results: body.ops.map((op: any, index: number) => ({ op: op.op, index, ids: [`g-${index}`], merged: false })),
+      }),
+    });
+    const recipes = fakeService({
+      'GET /api/recipes/r1': () => ({ id: 'r1', name: 'Dal', ingredients: ['1 cup lentils', '1 onion'], instructions: [] }),
+    });
+    const client = await connect(makeEnv({ USER_MGMT: user.binding, RECIPE_SAVE: recipes.binding }));
+    const res = await callTool(client, 'meal_plan_add', {
+      entries: [{ date: '2026-03-03', meal_type: 'dinner', recipe_id: 'r1' }],
+      add_to_grocery_list: true,
+    });
+    expect(res.isError).toBe(false);
+    expect(res.data).toMatchObject({ revision: 3, grocery_revision: 8, grocery_items_added: 2, grocery_items_merged: 0 });
+    expect(user.calls.map((c) => `${c.method} ${c.path}`)).toEqual(['PATCH /me/meal-plan', 'PATCH /me/grocery-list']);
+  });
+
   it('moves and removes entries, explaining unknown ids', async () => {
     const user = planService();
     const client = await connect(makeEnv({ USER_MGMT: user.binding }));
@@ -582,9 +617,9 @@ describe('recipe tools', () => {
     expect(search.calls[0].path).toBe('/api/search?q=dal&type=recipe&limit=5');
     expect(search.calls[0].authorization).toBeNull(); // the user's token never goes to public services
 
-    const browsed = await callTool(client, 'recipes_search', { limit: 3, offset: 6 });
+    const browsed = await callTool(client, 'recipes_search', { query: '   ', limit: 50, offset: 6 });
     expect(browsed.data.recipes).toEqual([{ id: 'r3', name: 'Browse Soup', description: 'Short.' }]);
-    expect(search.calls[1].path).toBe('/api/nodes?type=recipe&limit=3&offset=6');
+    expect(search.calls[1].path).toBe('/api/nodes?type=recipe&limit=50&offset=6');
 
     const recipe = await callTool(client, 'recipe_get', { id: 'r1' });
     expect(recipe.summary).toBe('Red lentil dal: 1 ingredient(s), 0 step(s).');

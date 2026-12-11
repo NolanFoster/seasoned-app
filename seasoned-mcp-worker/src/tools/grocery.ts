@@ -17,6 +17,16 @@ import { DESTRUCTIVE, IDEMPOTENT_WRITE, READ_ONLY, WRITE, type RegisterTools } f
 const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'use YYYY-MM-DD');
 const MAX_PLAN_DAYS = 31;
 const MEAL_TYPES = ['breakfast', 'lunch', 'dinner', 'snack'] as const;
+export const GROCERY_CATEGORIES = [
+  'Produce',
+  'Dairy',
+  'Meat & Seafood',
+  'Bakery',
+  'Pantry Staples',
+  'Frozen',
+  'Beverages',
+  'Other',
+] as const;
 
 const EXPECTED_REVISION = z.number().int().min(0).optional()
   .describe('The list revision you last read. If set and the list has changed since, nothing is applied and the current list is returned.');
@@ -25,8 +35,8 @@ const groceryFields = {
   name: z.string().trim().min(1).max(200),
   quantity: z.string().trim().max(40).optional().describe('Free text, e.g. "2", "500 g", "1 dozen"'),
   unit: z.string().trim().max(40).optional(),
-  category: z.string().trim().max(60).optional()
-    .describe('Aisle/category. Suggested values: Produce, Dairy, Meat & Seafood, Bakery, Pantry Staples, Frozen, Beverages, Other (custom text is accepted)'),
+  category: z.enum(GROCERY_CATEGORIES).optional()
+    .describe('Canonical grocery aisle matching the Seasoned app'),
   notes: z.string().trim().max(500).optional(),
 };
 

@@ -4,14 +4,13 @@ import { BackendError } from './backend';
 export type ErrorCode = 'invalid_input' | 'not_found' | 'conflict' | 'unauthorized' | 'rejected' | 'unavailable' | 'internal_error';
 
 /**
- * Every tool answers with one short sentence for the model to relay, then compact
- * JSON for clients that read text, alongside structuredContent for MCP clients
- * that consume typed JSON directly.
+ * Every tool returns a concise human summary in `content[0].text` and the
+ * machine-readable JSON once in `structuredContent` (no duplicated payload).
  */
 export function ok(summary: string, data: unknown): CallToolResult {
   const structured = isRecord(data) ? data : { result: data };
   return {
-    content: [{ type: 'text', text: `${summary}\n\n${JSON.stringify(structured)}` }],
+    content: [{ type: 'text', text: summary }],
     structuredContent: structured,
   };
 }
@@ -23,7 +22,7 @@ export function fail(message: string, data?: unknown, code: ErrorCode = 'invalid
   };
   return {
     isError: true,
-    content: [{ type: 'text', text: `${message}\n\n${JSON.stringify(structured)}` }],
+    content: [{ type: 'text', text: message }],
     structuredContent: structured,
   };
 }

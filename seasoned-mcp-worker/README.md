@@ -55,9 +55,9 @@ calls go out without it.
 | Recipes | `recipes_search`, `recipe_get` | Search or browse (`query` optional, `offset` supported), read-only |
 | | `recipe_notes_list`, `recipe_note_add`, `recipe_note_update`, `recipe_note_delete` | The user's private notes |
 
-Each result is a one-line summary followed by JSON. The same JSON is also in
-`structuredContent`. Tools carry `readOnlyHint` / `destructiveHint` /
-`idempotentHint` annotations.
+Each result returns a concise one-line summary in `content[0].text` and the
+structured JSON payload once in `structuredContent` (no duplicated JSON). Tools
+carry `readOnlyHint` / `destructiveHint` / `idempotentHint` annotations.
 
 ### Safety properties
 

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { MealPlanDocument } from '../backend';
 import { guard, isRecord, ok, ToolInputError } from '../result';
-import { addDays, daysBetween, isoDate } from '../text';
+import { addDays, daysBetween, isoDate, parseIngredientLine } from '../text';
 import { normalizeRecipe } from './recipes';
 import { DESTRUCTIVE, IDEMPOTENT_WRITE, READ_ONLY, WRITE, type RegisterTools } from './context';
 
@@ -82,18 +82,20 @@ export const registerMealPlanTools: RegisterTools = (server, { user, recipes, no
 
   server.registerTool('meal_plan_add', {
     title: 'Plan meals',
-    description: 'Put recipes on the meal plan (1–28 entries). Each entry snapshots the recipe\'s ingredients on the plan, '
-      + 'but does not modify the grocery list automatically — call grocery_build_from_plan to populate the grocery list from planned meals.',
+    description: 'Put recipes on the meal plan (1–28 entries). Each entry snapshots the recipe\'s ingredients on the plan. '
+      + 'Set add_to_grocery_list: true to also merge those ingredients onto the grocery list immediately, or call grocery_build_from_plan later.',
     inputSchema: {
       entries: z.array(z.object({
         date: DATE,
         meal_type: z.enum(MEAL_TYPES),
         recipe_id: z.string().trim().min(1).max(200),
       })).min(1).max(28),
+      add_to_grocery_list: z.boolean().default(false)
+        .describe('Also add the planned recipes\' ingredients to the grocery list (merging duplicates)'),
       expected_revision: EXPECTED_REVISION,
     },
     annotations: WRITE,
-  }, ({ entries, expected_revision }) => guard(async () => {
+  }, ({ entries, add_to_grocery_list, expected_revision }) => guard(async () => {
     const ids = [...new Set(entries.map((entry) => entry.recipe_id))];
     const snapshots = new Map(await Promise.all(ids.map(async (id) => [id, normalizeRecipe(id, await recipes.get(id))] as const)));
     const ops = entries.map((entry) => ({
@@ -103,7 +105,39 @@ export const registerMealPlanTools: RegisterTools = (server, { user, recipes, no
       recipe: snapshots.get(entry.recipe_id)!,
     }));
     const { document, results } = await user.patchMealPlan(ops, expected_revision);
-    return ok(`Planned ${entries.length} meal(s).`, {
+
+    let grocerySummary = '';
+    let groceryPayload: Record<string, unknown> = {};
+    if (add_to_grocery_list) {
+      const groceryOps = entries.flatMap((entry) => {
+        const snapshot = snapshots.get(entry.recipe_id)!;
+        return snapshot.ingredients.map((line) => {
+          const parsed = parseIngredientLine(line);
+          return {
+            op: 'add',
+            item: {
+              name: parsed.name,
+              ...(parsed.quantity ? { quantity: parsed.quantity } : {}),
+              ...(parsed.unit ? { unit: parsed.unit } : {}),
+              notes: `From: ${snapshot.name}`.slice(0, 500),
+            },
+            mergeDuplicates: true,
+          };
+        });
+      }).slice(0, 100);
+      if (groceryOps.length > 0) {
+        const groceryPatch = await user.patchGroceryList(groceryOps);
+        const merged = groceryPatch.results.filter((r) => r.merged).length;
+        grocerySummary = ` Added ${groceryOps.length - merged} and merged ${merged} grocery item(s).`;
+        groceryPayload = {
+          grocery_revision: groceryPatch.document.revision,
+          grocery_items_added: groceryOps.length - merged,
+          grocery_items_merged: merged,
+        };
+      }
+    }
+
+    return ok(`Planned ${entries.length} meal(s).${grocerySummary}`, {
       revision: document.revision,
       added: entries.map((entry, index) => ({
         entry_id: results[index]?.ids?.[0],
@@ -111,6 +145,7 @@ export const registerMealPlanTools: RegisterTools = (server, { user, recipes, no
         meal_type: entry.meal_type,
         name: snapshots.get(entry.recipe_id)!.name,
       })),
+      ...groceryPayload,
     });
   }, planGuardOptions));
 

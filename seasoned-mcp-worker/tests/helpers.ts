@@ -62,17 +62,10 @@ export async function connect(env: Env, token?: string) {
   return client;
 }
 
-/** Calls a tool and returns its parsed JSON payload (the text after the summary line). */
+/** Calls a tool and returns its concise text summary and structuredContent payload. */
 export async function callTool(client: Client, name: string, args: Record<string, unknown> = {}) {
   const result = await client.callTool({ name, arguments: args });
   const text = (result.content as Array<{ type: string; text: string }>)[0]?.text ?? '';
-  const split = text.indexOf('\n\n');
-  const summary = split >= 0 ? text.slice(0, split) : text;
-  let data: any;
-  try {
-    data = split >= 0 ? JSON.parse(text.slice(split + 2)) : undefined;
-  } catch {
-    data = undefined;
-  }
-  return { isError: Boolean(result.isError), summary, data, text };
+  const data = result.structuredContent as any;
+  return { isError: Boolean(result.isError), summary: text, data, text };
 }
