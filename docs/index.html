@@ -8,7 +8,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <meta name="generated" content="2026-12-04T15:18:38.460Z">
+    <meta name="generated" content="2026-12-11T20:10:53.213Z">
 </head>
 <body>
     <div class="container">
@@ -16,7 +16,7 @@
             <div class="header-content">
                 <h1 class="title">🍳 Seasoned Recipe App</h1>
                 <p class="subtitle">Developer Documentation & API Reference</p>
-                <p class="auto-generated">🔄 Auto-generated from source code - 2026-12-04T15:18:38.460Z</p>
+                <p class="auto-generated">🔄 Auto-generated from source code - 2026-12-11T20:10:53.213Z</p>
             </div>
         </header>
 
@@ -65,7 +65,7 @@
                     <h3>🔄 Auto-Update Information</h3>
                     <p>This documentation is automatically generated from your source code. When you update your workers, run the generation script to update the docs:</p>
                     <pre><code>npm run docs:generate</code></pre>
-                    <p><strong>Last Generated:</strong> 2026-12-04T15:18:38.460Z</p>
+                    <p><strong>Last Generated:</strong> 2026-12-11T20:10:53.213Z</p>
                 </div>
                 
                 <div class="feature-grid">
@@ -310,6 +310,7 @@
                     <h3>Source Code Preview</h3>
                     <pre><code>// Recipe Search Database Worker
 // Provides graph-based search capabilities for recipes
+import { authorizeSearchAdminRequest, isProtectedSearchRoute } from './auth.js';
 
 export default {
   async fetch(request, env, ctx) {
@@ -321,7 +322,7 @@ export default {
     const corsHeaders = {
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Internal-Auth',
     };
 
     try {
@@ -331,13 +332,11 @@ export default {
         return new Response(null, { headers: corsHeaders });
       }
 
-      // Route handling
-      if (path === '/api/nodes' && method === 'POST') {
-        return await createNode(request, env, corsHeaders);
-      } else if (path === '/api/nodes' && method === 'GET') {
-        return await getNodes(request, env, corsHeaders);
-      } else if (path.startsWith('/api/nodes/') && method === 'GET') {
-        const nodeId = path.split(...</code></pre>
+      // Require internal auth on all write and admin/debug routes (R3)
+      if (isProtectedSearchRoute(path, method)) {
+        const auth = authorizeSearchAdminRequest(request, env);
+        if (!auth.ok) {
+          return new Response(JSON.stringify(auth.body), ...</code></pre>
                 </div>
             </section>
             <section id="recipe-clipper" class="section">
