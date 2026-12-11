@@ -1,6 +1,21 @@
 import { describe, expect, it } from 'vitest';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { Env } from '../src/env';
+import { MCP_SCOPES } from '../src/scopes';
+import { createServer } from '../src/server';
 import { callTool, connect, fakeService, jsonResponse, makeEnv as baseEnv, tokenFor } from './helpers';
+
+/** A client on a server built for an OAuth grant with exactly these scopes. */
+async function connectWithScopes(env: Env, scopes: readonly string[]) {
+  const server = createServer(env, 'downstream-token', () => new Date(), scopes, 'user-a');
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  const client = new Client({ name: 'scoped-test', version: '1.0.0' });
+  await client.connect(clientTransport);
+  return client;
+}
+const ALL_BUT_PROFILE = MCP_SCOPES.filter((scope) => scope !== 'profile:read');
 
 /** With OAUTH_KV bound the OAuth provider is active and checks the token audience. */
 const makeEnv = (overrides: Partial<Env> = {}) => baseEnv({ MCP_RESOURCE_URL: 'https://mcp.test/mcp', ...overrides });
@@ -32,7 +47,7 @@ const PROFILE = {
 };
 
 /** user-management-worker with a profile, a pantry, and a meal plan that applies PATCH ops. */
-function userService(options: { profile?: () => unknown; plan?: Record<string, Record<string, unknown[]>>; groceryFails?: boolean } = {}) {
+function userService(options: { profile?: () => unknown; plan?: Record<string, Record<string, unknown[]>>; groceryFails?: boolean; patchPlan?: () => unknown } = {}) {
   const state = { revision: 3, mealPlan: structuredClone(options.plan ?? {}) as Record<string, Record<string, unknown[]>>, nextId: 1 };
   const service = fakeService({
     'GET /me/culinary-profile': options.profile ?? (() => ({ success: true, data: PROFILE })),
@@ -42,6 +57,7 @@ function userService(options: { profile?: () => unknown; plan?: Record<string, R
     }),
     'GET /me/meal-plan': () => ({ success: true, data: { mealPlan: state.mealPlan, upNext: [], revision: state.revision, updatedAt: null } }),
     'PATCH /me/meal-plan': ({ body }) => {
+      if (options.patchPlan) return options.patchPlan();
       if (body.expectedRevision !== undefined && body.expectedRevision !== state.revision) {
         return jsonResponse({ success: false, message: 'Meal plan changed', data: { mealPlan: state.mealPlan, upNext: [], revision: state.revision } }, 409);
       }
@@ -80,6 +96,7 @@ function generationService(overrides: Record<string, (request: { body: any }) =>
     'POST /adapt': ({ body }) => ({
       success: true,
       recipe: {
+        ...body.baseRecipe,
         name: `${body.baseRecipe.name} (dairy-free)`,
         ingredients: ['1 tbsp olive oil', '2 cups rice'],
         instructions: ['Cook.'],
@@ -159,8 +176,11 @@ describe('recipe_generate', () => {
     expect(body.maxTimeMinutes).toBeUndefined();
     // Profile allergens (dairy -> milk) and "nuts" (both nut allergens) in one list.
     expect([...body.hardAllergens].sort()).toEqual(['milk', 'peanuts', 'shellfish', 'tree_nuts']);
-    // The profile goes to the worker without the user's id or timestamps.
-    expect(body.culinaryProfile).toEqual({ diet_tags: ['vegetarian'], hard_allergens: ['shellfish', 'dairy'] });
+    // The profile goes to the worker without the user's id or timestamps, and
+    // carries the canonical merged allergens (the worker unions it with hardAllergens).
+    expect(Object.keys(body.culinaryProfile).sort()).toEqual(['diet_tags', 'exclude_ingredients', 'hard_allergens']);
+    expect([...body.culinaryProfile.hard_allergens].sort()).toEqual(['milk', 'peanuts', 'shellfish', 'tree_nuts']);
+    expect(body.culinaryProfile.exclude_ingredients).toEqual(['cilantro']);
     expect(body.pantryIngredients).toEqual([{ name: 'Mushrooms', quantity: 250, unit: 'g', expiresOn: soon }]);
     // The generation worker never gets the user's token.
     expect(gen.calls[0].authorization).toBeNull();
@@ -186,28 +206,56 @@ describe('recipe_generate', () => {
     expect(gen.calls).toHaveLength(0);
   });
 
-  it('says plainly when saved allergies could not be applied, and stops when the profile read fails', async () => {
+  it('applies saved allergies even with use_profile: false', async () => {
+    const user = userService();
     const gen = generationService();
-    const noScope = userService({ profile: () => jsonResponse({ success: false, code: 'forbidden_scope' }, 403) });
-    const client = await connect(makeEnv({ USER_MGMT: noScope.binding, RECIPE_GEN: gen.binding }));
-    const res = await callTool(client, 'recipe_generate', { recipe_name: 'Pasta', use_pantry: false, allergens: ['peanuts'] });
+    const client = await connect(makeEnv({ USER_MGMT: user.binding, RECIPE_GEN: gen.binding }));
+    const res = await callTool(client, 'recipe_generate', { recipe_name: 'Satay', use_pantry: false, use_profile: false, dietary: [] });
     expect(res.isError).toBe(false);
-    expect(res.summary).toContain('NOT applied');
-    expect(res.data.note).toContain('profile:read');
-    expect(gen.calls[0].body.hardAllergens).toEqual(['peanuts']);
+    expect([...gen.calls[0].body.hardAllergens].sort()).toEqual(['milk', 'shellfish']);
+    // Diet and defaults are not applied, so the worker gets no profile.
     expect(gen.calls[0].body.culinaryProfile).toBeUndefined();
+  });
 
-    // A broken profile service must not silently drop the user's saved allergies.
+  it('asks for allergens when the grant cannot read the profile, instead of generating without them', async () => {
+    const user = userService();
+    const gen = generationService();
+    const client = await connectWithScopes(makeEnv({ USER_MGMT: user.binding, RECIPE_GEN: gen.binding }), ALL_BUT_PROFILE);
+
+    const refused = await callTool(client, 'recipe_generate', { recipe_name: 'Pasta', use_pantry: false });
+    expect(refused.isError).toBe(true);
+    expect(refused.data.error.code).toBe('invalid_input');
+    expect(refused.summary).toContain('Ask the user about food allergies');
+    expect(gen.calls).toHaveLength(0);
+    expect(user.calls.some((call) => call.path === '/me/culinary-profile')).toBe(false);
+
+    // The user answered "none": an empty list is an answer.
+    const none = await callTool(client, 'recipe_generate', { recipe_name: 'Pasta', use_pantry: false, allergens: [] });
+    expect(none.isError).toBe(false);
+    expect(none.data.note).toContain('profile:read not granted');
+    expect(gen.calls[0].body.hardAllergens).toEqual([]);
+
+    const pairings = await callTool(client, 'recipe_pairings', { recipe: { name: 'Steak', ingredients: ['1 steak'] } });
+    expect(pairings.data.error.code).toBe('invalid_input');
+  });
+
+  it('fails closed when the profile cannot be read, whatever use_profile says', async () => {
+    const gen = generationService();
+    // profile:read is granted but refused: auth-worker or user-management is misconfigured.
+    const refusing = userService({ profile: () => jsonResponse({ success: false, code: 'forbidden_scope' }, 403) });
+    const scoped = await connectWithScopes(makeEnv({ USER_MGMT: refusing.binding, RECIPE_GEN: gen.binding }), MCP_SCOPES);
+    const refused = await callTool(scoped, 'recipe_generate', { recipe_name: 'Pasta', use_pantry: false, allergens: ['peanuts'] });
+    expect(refused.data.error.code).toBe('unavailable');
+    expect(refused.summary).toContain('configuration problem');
+
     const broken = userService({ profile: () => jsonResponse({ success: false }, 500) });
-    const brokenClient = await connect(makeEnv({ USER_MGMT: broken.binding, RECIPE_GEN: gen.binding }));
-    const failed = await callTool(brokenClient, 'recipe_generate', { recipe_name: 'Pasta', use_pantry: false });
-    expect(failed.isError).toBe(true);
-    expect(failed.data.error.code).toBe('unavailable');
-    expect(gen.calls).toHaveLength(1);
-
-    // ...unless the agent opts out of the profile.
-    const optOut = await callTool(brokenClient, 'recipe_generate', { recipe_name: 'Pasta', use_pantry: false, use_profile: false });
-    expect(optOut.isError).toBe(false);
+    const client = await connect(makeEnv({ USER_MGMT: broken.binding, RECIPE_GEN: gen.binding }));
+    for (const useProfile of [true, false]) {
+      const failed = await callTool(client, 'recipe_generate', { recipe_name: 'Pasta', use_pantry: false, use_profile: useProfile });
+      expect(failed.data.error.code).toBe('unavailable');
+      expect(failed.summary).not.toContain('use_profile');
+    }
+    expect(gen.calls).toHaveLength(0);
   });
 
   it('reports a safety block with its summaries instead of a bare rejection', async () => {
@@ -254,16 +302,17 @@ describe('generation budget', () => {
     const { kv } = memoryKv();
     const client = await connect(makeEnv({ USER_MGMT: user.binding, RECIPE_GEN: gen.binding, OAUTH_KV: kv }));
 
-    for (let i = 0; i < 22; i += 1) {
+    for (let i = 0; i < 25; i += 1) {
       expect((await callTool(client, 'recipe_generate', { recipe_name: `Dish ${i}`, use_pantry: false })).isError).toBe(false);
     }
     const pairing = await callTool(client, 'recipe_pairings', { recipe: { name: 'Steak', ingredients: ['1 steak'] } });
-    expect(pairing.data.remaining_this_hour).toBe(7);
+    expect(pairing.data.remaining_this_hour).toBe(4);
 
-    // 7 left: a full week of dinners fits, one more recipe does not.
+    // 4 left: a full call of meals fits, one more recipe does not.
     const week = await callTool(client, 'meal_plan_generate', { from: today, days: 7 });
     expect(week.isError).toBe(false);
-    expect(week.data.meals).toHaveLength(7);
+    expect(week.data.meals).toHaveLength(4);
+    expect(week.data.more_empty_slots).toBe(3);
     expect(week.data.remaining_this_hour).toBe(0);
 
     const callsBefore = gen.calls.length;
@@ -288,8 +337,13 @@ describe('recipe_adapt', () => {
     expect(res.isError).toBe(false);
     const body = gen.calls[0].body;
     expect(body.baseRecipe).toMatchObject({ id: 'r1', name: 'Butter Rice', ingredients: ['1 tbsp butter', '2 cups rice'], servings: '4' });
-    expect(body).toMatchObject({ servings: 2, preserve: ['the rice'], hardAllergens: ['milk'] });
+    // Saved allergies (shellfish, dairy) apply even with use_profile: false.
+    expect(body).toMatchObject({ servings: 2, preserve: ['the rice'] });
+    expect([...body.hardAllergens].sort()).toEqual(['milk', 'shellfish']);
     expect(res.data.adapted_from).toBe('r1');
+    // The worker echoes the base recipe's id; the adaptation must not reuse it.
+    expect(res.data.recipe.id).not.toBe('r1');
+    expect(res.data.recipe.id).toMatch(/^adapted-/);
     expect(res.data.recipe.name).toBe('Butter Rice (dairy-free)');
     expect(res.data.substitutions).toEqual([{ from: '1 tbsp butter', to: '1 tbsp olive oil', reason: 'Replaces dairy.' }]);
     expect(res.data.adaptation_notes).toEqual(['Kept the dish identity.']);
@@ -496,12 +550,24 @@ describe('recipe_save feedback', () => {
 });
 
 describe('generation edge cases', () => {
-  it('keeps custom saved allergens, notes a disabled profile feature, and passes an expired session through', async () => {
+  it('refuses saved allergens the gate cannot verify, canonicalizes saved aliases, notes a disabled profile, and passes an expired session through', async () => {
     const gen = generationService();
+    // The worker withholds every recipe for an allergen outside its graph, so
+    // generating would only spend budget.
     const custom = userService({ profile: () => ({ success: true, data: { hard_allergens: ['Tree Nuts', 'mustard seed', 7] } }) });
     const client = await connect(makeEnv({ USER_MGMT: custom.binding, RECIPE_GEN: gen.binding }));
-    expect((await callTool(client, 'recipe_generate', { recipe_name: 'Curry', use_pantry: false })).isError).toBe(false);
-    expect(gen.calls[0].body.hardAllergens).toEqual(['tree_nuts', 'mustard_seed']);
+    const refused = await callTool(client, 'recipe_adapt', { recipe: { name: 'Curry', ingredients: ['rice'] }, servings: 2 });
+    expect(refused.data.error.code).toBe('rejected');
+    expect(refused.data.unverifiable_saved_allergens).toEqual(['mustard_seed']);
+    expect(gen.calls).toHaveLength(0);
+
+    // A saved alias only this server knows ("nuts") reaches /adapt canonical,
+    // inside the profile too, since the worker unions the profile's raw list.
+    const aliased = userService({ profile: () => ({ success: true, data: { hard_allergens: ['nuts'] } }) });
+    const aliasClient = await connect(makeEnv({ USER_MGMT: aliased.binding, RECIPE_GEN: gen.binding }));
+    expect((await callTool(aliasClient, 'recipe_adapt', { recipe: { name: 'Curry', ingredients: ['rice'] }, servings: 2 })).isError).toBe(false);
+    expect([...gen.calls[0].body.culinaryProfile.hard_allergens].sort()).toEqual(['peanuts', 'tree_nuts']);
+    expect([...gen.calls[0].body.hardAllergens].sort()).toEqual(['peanuts', 'tree_nuts']);
 
     const disabled = userService({ profile: () => jsonResponse({ success: false, message: 'Not Found' }, 404) });
     const disabledClient = await connect(makeEnv({ USER_MGMT: disabled.binding, RECIPE_GEN: gen.binding }));
@@ -562,7 +628,7 @@ describe('generation edge cases', () => {
     store.set(key, '27');
     const res = await callTool(client, 'meal_plan_generate', { from: today, days: 7 });
     expect(res.data.error.code).toBe('rate_limited');
-    expect(res.data).toMatchObject({ remaining: 3, requested: 7 });
+    expect(res.data).toMatchObject({ remaining: 3, requested: 4 });
     expect(res.summary).toContain('ask for fewer');
   });
 
@@ -580,7 +646,7 @@ describe('generation edge cases', () => {
     expect(res.isError).toBe(false);
     expect(gen.calls[0].body.heroRecipe).toMatchObject({ id: 'r1', prepTime: 'PT10M', cookTime: 'PT8H', instructions: ['Smoke.'] });
     expect(res.data.method).toBe('curated');
-    expect(res.data.excluded_allergens).toEqual([]);
+    expect([...res.data.excluded_allergens].sort()).toEqual(['milk', 'shellfish']);
     expect(res.data.sides[0]).toMatchObject({ type: 'side', name: 'Slaw', prep_minutes: null, ingredients: ['1 cabbage'], instructions: [] });
 
     const empty = await callTool(client, 'recipe_pairings', { recipe_id: 'empty' });
@@ -624,5 +690,113 @@ describe('generation edge cases', () => {
     const emptyClient = await connect(makeEnv({ USER_MGMT: user.binding, RECIPE_GEN: empty.binding }));
     const none = await callTool(emptyClient, 'meal_plan_generate', { from: today, days: 1 });
     expect(none.isError).toBe(true);
+  });
+});
+
+describe('review regressions', () => {
+  /** KV that, like Cloudflare's, refuses a second write to the same key in quick succession. */
+  function strictKv() {
+    const store = new Map<string, string>();
+    const written = new Set<string>();
+    const kv = {
+      async get(key: string) { return store.get(key) ?? null; },
+      async put(key: string, value: string) {
+        if (written.has(key)) throw new Error('KV PUT failed: 429 Too Many Requests');
+        written.add(key);
+        store.set(key, value);
+      },
+    } as unknown as KVNamespace;
+    return { kv, store, written };
+  }
+
+  it('applies, saves the proposal once, and adds groceries even when KV refuses rapid writes', async () => {
+    const user = userService();
+    const gen = generationService();
+    const { kv, store } = strictKv();
+    const client = await connect(makeEnv({ USER_MGMT: user.binding, RECIPE_GEN: gen.binding, OAUTH_KV: kv }));
+
+    const res = await callTool(client, 'meal_plan_generate', { from: today, days: 2, apply: true, add_to_grocery_list: true });
+    expect(res.isError).toBe(false);
+    expect(res.data.added).toHaveLength(2);
+    expect(res.data.grocery_items_added).toBe(4);
+    const saved = [...store.entries()].find(([key]) => key.startsWith('mpgen:'));
+    expect(JSON.parse(saved![1]).applied_slots).toHaveLength(2);
+    expect(res.data.proposal_id).toBeDefined();
+
+    // The budget key was already written this hour: the second call collides but still runs.
+    const second = await callTool(client, 'recipe_generate', { recipe_name: 'Soup', use_pantry: false });
+    expect(second.isError).toBe(false);
+  });
+
+  it('only offers a retry by proposal_id when retrying can succeed', async () => {
+    const gen = generationService();
+    const { kv } = memoryKv();
+    const user = userService({ patchPlan: () => jsonResponse({ success: false, message: 'Invalid meal plan ops' }, 400) });
+    const client = await connect(makeEnv({ USER_MGMT: user.binding, RECIPE_GEN: gen.binding, OAUTH_KV: kv }));
+    const res = await callTool(client, 'meal_plan_generate', { from: today, days: 1, apply: true });
+    expect(res.data.error.code).toBe('rejected');
+    expect(res.data.proposal_id).toBeUndefined();
+    expect(res.summary).not.toContain('retry with proposal_id');
+  });
+
+  it('adds more than 100 grocery items in batches', async () => {
+    const user = userService();
+    const many = Array.from({ length: 40 }, (_, i) => `${i + 1} g spice${i}`);
+    const gen = generationService({
+      'POST /meal-plan-fill': ({ body }) => ({
+        success: true,
+        meals: body.slots.map((slot: string) => ({ slot, date: slot.split('::')[0], mealType: 'dinner', recipe: { name: 'Big', ingredients: many, instructions: ['Mix.'] } })),
+        warnings: [],
+      }),
+    });
+    const client = await connect(makeEnv({ USER_MGMT: user.binding, RECIPE_GEN: gen.binding }));
+    const res = await callTool(client, 'meal_plan_generate', { from: today, days: 3, apply: true, add_to_grocery_list: true });
+    expect(res.data.grocery_items_added).toBe(120);
+    const groceryPatches = user.calls.filter((call) => call.path === '/me/grocery-list');
+    expect(groceryPatches.map((call) => call.body.ops.length)).toEqual([100, 20]);
+  });
+
+  it('drops a recipe too large for the plan with a warning, and names unnamed recipes', async () => {
+    const user = userService();
+    const gen = generationService({
+      'POST /meal-plan-fill': ({ body }) => ({
+        success: true,
+        meals: [
+          { date: body.slots[0].split('::')[0], mealType: 'dinner', recipe: { name: '', ingredients: ['rice'], instructions: ['Cook.'] } },
+          { date: body.slots[1].split('::')[0], mealType: 'dinner', recipe: { name: 'Epic', ingredients: ['rice'], instructions: ['x'.repeat(40_000)] } },
+        ],
+        warnings: [],
+      }),
+    });
+    const client = await connect(makeEnv({ USER_MGMT: user.binding, RECIPE_GEN: gen.binding }));
+    const res = await callTool(client, 'meal_plan_generate', { from: today, days: 2, apply: true });
+    expect(res.isError).toBe(false);
+    expect(res.data.added).toEqual([expect.objectContaining({ name: 'Generated recipe' })]);
+    expect(res.data.warnings).toEqual([expect.objectContaining({ code: 'RECIPE_TOO_LARGE' })]);
+  });
+
+  it('classifies a fill failure by its slots, not the status code', async () => {
+    const user = userService();
+    const gen = generationService({
+      'POST /meal-plan-fill': () => jsonResponse({
+        success: false,
+        code: 'FILL_FAILED',
+        warnings: [{ slot: 'a', code: 'RECIPE_REMEDIATION_ABSTAIN', message: 'abstained' }, { slot: 'b', code: 'PROCESS_SAFETY_BLOCK', message: 'blocked' }],
+      }, 502),
+    });
+    const client = await connect(makeEnv({ USER_MGMT: user.binding, RECIPE_GEN: gen.binding }));
+    const res = await callTool(client, 'meal_plan_generate', { from: today, days: 2 });
+    expect(res.data.error.code).toBe('safety_blocked');
+  });
+
+  it('turns a generation timeout into an actionable error', async () => {
+    const user = userService();
+    const gen = generationService({
+      'POST /generate': () => { throw new DOMException('The operation timed out.', 'TimeoutError'); },
+    });
+    const client = await connect(makeEnv({ USER_MGMT: user.binding, RECIPE_GEN: gen.binding }));
+    const res = await callTool(client, 'recipe_generate', { recipe_name: 'Stew', use_pantry: false });
+    expect(res.data.error.code).toBe('unavailable');
+    expect(res.summary).toContain('(504)');
   });
 });

@@ -56,10 +56,12 @@ This document has two parts:
   idempotent confirms.
 - **Recipe AI tools:** `recipe_generate`, `recipe_adapt`, `recipe_pairings` and
   `meal_plan_generate` (two-step preview/apply via a KV-stored proposal) over
-  recipe-generation-worker. They share a 30-recipe hourly budget, apply the
-  user's saved allergies through the new `profile:read` scope (also added to
-  auth-worker's agent scopes), accept only allergens the safety gate verifies,
-  and report safety blocks as `safety_blocked`. `recipe_generate` now sends the
+  recipe-generation-worker. They share a 30-recipe hourly budget, always
+  apply the user's saved allergies through the new `profile:read` scope (also
+  added to auth-worker's agent scopes, so deploy auth-worker first), refuse to
+  generate when those can't be read unless the agent passes allergens the user
+  confirmed, accept only allergens the safety gate verifies, and report safety
+  blocks as `safety_blocked`. `recipe_generate` now sends the
   time limit as `maxCookTime`; it used to send `maxTimeMinutes`, which the worker
   ignored.
   - Unit tests run against fake bindings.

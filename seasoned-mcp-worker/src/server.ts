@@ -23,7 +23,7 @@ export const INSTRUCTIONS = `Seasoned manages one person's kitchen: their pantry
 - When the user has bought groceries, use grocery_mark_purchased so the pantry is restocked too.
 - Use recipes_cookable to find catalog recipes matching the user's pantry (prioritizing expiring items) and recipe_save to add a new recipe to Seasoned without overwriting existing ones. Existing catalog recipes cannot be edited here; record personal tweaks with recipe_note_add, recipe_note_update, and recipe_note_delete.
 - Recipe AI: recipe_generate creates a recipe, recipe_adapt rewrites one for a diet, allergy, servings or time limit, recipe_pairings suggests sides, and meal_plan_generate fills empty plan slots (preview, then apply with proposal_id). None of them save to the catalog; pass trace_id to recipe_save as generation_trace_id when saving a generated recipe. They share an hourly budget of generated recipes.
-- Allergies: generation applies the allergies saved in the user's profile. If a result carries a note saying they were not applied, ask the user about allergies before serving the recipe. A safety_blocked error means a recipe was withheld for safety; change the request rather than retrying it unchanged.
+- Allergies: generation always applies the allergies saved in the user's profile. If a generation tool says it cannot read them, ask the user about food allergies and pass them in allergens ([] if none); never guess. A safety_blocked error means a recipe was withheld for safety; change the request rather than retrying it unchanged.
 - Dates are YYYY-MM-DD. Quantities are in the unit stored with the item.`;
 
 /**
@@ -58,7 +58,7 @@ export function createServer(
         },
       });
 
-  const ctx: ToolContext = { env, userId, user: new UserApi(env, token), recipes: new RecipeApi(env, token), now };
+  const ctx: ToolContext = { env, userId, user: new UserApi(env, token), recipes: new RecipeApi(env, token), now, grantedScopes };
   registerPantryTools(target, ctx);
   registerGroceryTools(target, ctx);
   registerMealPlanTools(target, ctx);

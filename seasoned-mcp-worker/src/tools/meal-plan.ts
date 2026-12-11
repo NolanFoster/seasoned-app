@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { MealPlanDocument } from '../backend';
+import type { MealPlanDocument, UserApi } from '../backend';
 import { guard, isRecord, ok, ToolInputError } from '../result';
 import { addDays, daysBetween, isoDate, parseIngredientLine } from '../text';
 import { normalizeRecipe } from './recipes';
@@ -44,7 +44,7 @@ export function formatMealPlanConflict(current: unknown): unknown {
 
 /**
  * Grocery-list add ops for recipes' ingredients (merging duplicates), each
- * noted with the recipe it came from. Capped at 100 ops per PATCH.
+ * noted with the recipe it came from. Send them with addGroceryOps.
  */
 export function groceryOpsForRecipes(recipes: Array<{ name?: unknown; ingredients?: unknown }>) {
   return recipes.flatMap((recipe) => {
@@ -63,7 +63,23 @@ export function groceryOpsForRecipes(recipes: Array<{ name?: unknown; ingredient
         mergeDuplicates: true,
       };
     });
-  }).slice(0, 100);
+  });
+}
+
+/** user-management-worker takes at most 100 ops per PATCH. */
+const MAX_OPS_PER_PATCH = 100;
+
+/** Add grocery ops in batches; null when there was nothing to add. */
+export async function addGroceryOps(user: UserApi, ops: unknown[]): Promise<{ revision: number; added: number; merged: number } | null> {
+  if (ops.length === 0) return null;
+  let revision = 0;
+  let merged = 0;
+  for (let i = 0; i < ops.length; i += MAX_OPS_PER_PATCH) {
+    const patched = await user.patchGroceryList(ops.slice(i, i + MAX_OPS_PER_PATCH));
+    revision = patched.document.revision;
+    merged += patched.results.filter((result) => result.merged).length;
+  }
+  return { revision, added: ops.length - merged, merged };
 }
 
 export const registerMealPlanTools: RegisterTools = (server, { user, recipes, now }) => {
@@ -133,15 +149,13 @@ export const registerMealPlanTools: RegisterTools = (server, { user, recipes, no
     let grocerySummary = '';
     let groceryPayload: Record<string, unknown> = {};
     if (add_to_grocery_list) {
-      const groceryOps = groceryOpsForRecipes(entries.map((entry) => snapshots.get(entry.recipe_id)!));
-      if (groceryOps.length > 0) {
-        const groceryPatch = await user.patchGroceryList(groceryOps);
-        const merged = groceryPatch.results.filter((r) => r.merged).length;
-        grocerySummary = ` Added ${groceryOps.length - merged} and merged ${merged} grocery item(s).`;
+      const patched = await addGroceryOps(user, groceryOpsForRecipes(entries.map((entry) => snapshots.get(entry.recipe_id)!)));
+      if (patched) {
+        grocerySummary = ` Added ${patched.added} and merged ${patched.merged} grocery item(s).`;
         groceryPayload = {
-          grocery_revision: groceryPatch.document.revision,
-          grocery_items_added: groceryOps.length - merged,
-          grocery_items_merged: merged,
+          grocery_revision: patched.revision,
+          grocery_items_added: patched.added,
+          grocery_items_merged: patched.merged,
         };
       }
     }

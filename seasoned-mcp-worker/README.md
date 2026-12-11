@@ -58,7 +58,7 @@ The user's downstream token is sent only to `user-management-worker`. Recipe and
 | Recipe AI | `recipe_generate` | Generate a recipe from a dish idea, ingredients, or the pantry (expiring first), with diet, allergen, time, servings, equipment, skill and spice constraints |
 | | `recipe_adapt` | Rewrite a catalog or inline recipe for a diet, allergy, servings, time limit or equipment; returns each substitution and why |
 | | `recipe_pairings` | A vegetable side, a starch and a sauce suited to a dish, excluding the user's allergens |
-| | `meal_plan_generate` | Fill empty plan slots with generated recipes (≤7 per call). **Two-step:** preview returns a `proposal_id`; applying it places the same recipes without generating again, skips slots filled since, and is safe to retry |
+| | `meal_plan_generate` | Fill empty plan slots with generated recipes (≤4 per call, one round of generation, so it stays inside client timeouts). **Two-step:** preview returns a `proposal_id`; applying it places the same recipes without generating again, skips slots filled since, and is safe to retry |
 | | `recipe_notes_list`, `recipe_note_add`, `recipe_note_update`, `recipe_note_delete` | The user's private notes |
 
 Each result returns a concise one-line summary in `content[0].text` and the
@@ -67,12 +67,19 @@ carry `readOnlyHint` / `destructiveHint` / `idempotentHint` annotations.
 
 ### Recipe AI safety
 
-- **Saved allergies always apply.** With `profile:read`, generation tools load the
-  user's culinary profile and merge its hard allergens with any the agent passes
-  (the worker would otherwise let an explicit list replace the profile's). Without
-  the scope, every result says the saved allergies were *not* applied. If the
-  profile cannot be read for any other reason, generation stops rather than run
-  without them (`use_profile: false` opts out).
+- **Saved allergies always apply.** Generation tools load the user's saved hard
+  allergens and merge them with any the agent passes. The worker would otherwise
+  let an explicit list replace the profile's. `use_profile: false` only drops
+  diet, equipment, exclusions and defaults, never allergies.
+  - **Grant lacks `profile:read`:** the tool refuses until the agent passes
+    `allergens` (`[]` counts as the user's answer "none").
+  - **Grant has the scope but the read fails** (including a 403, which then
+    means a misconfigured backend): generation stops.
+  - **Saved allergy the safety gate can't verify:** the tool refuses up front.
+    The worker would withhold every recipe for it, so generating would only
+    spend budget.
+  - Saved exclusions are merged with explicit `exclude_ingredients`.
+    `dietary` and `equipment` replace the saved values for that request.
 - **Only checkable allergens are accepted.** `allergens` is canonicalized to the
   nine the safety gate verifies (milk, eggs, fish, shellfish, tree_nuts, peanuts,
   wheat, soy, sesame); common names map onto them (`dairy`→milk, `nuts`→tree_nuts
@@ -81,9 +88,13 @@ carry `readOnlyHint` / `destructiveHint` / `idempotentHint` annotations.
 - **Safety blocks are explained.** A recipe the worker withholds (allergen,
   food-process, quality) is a `safety_blocked` error with the gate's summaries.
 - **Shared budget.** All generation tools draw on 30 generated recipes per user
-  per hour (a `meal_plan_generate` call costs one per meal), tracked in `OAUTH_KV`.
-- The generation worker receives the profile without the user's id and never
-  receives the user's token.
+  per hour (`meal_plan_generate` costs one per requested meal, charged before
+  generating), tracked in `OAUTH_KV`.
+- **Timeouts.** Generation calls are cut off at 50 s, below the 60 s most MCP
+  clients wait, and reported as a retryable 504.
+- **What the generation worker receives.** It never gets the user's token. As
+  with the app, it does get the profile (without the user's id) and pantry
+  items, and it may record requests in its tracing.
 
 ### Safety properties
 
@@ -123,6 +134,11 @@ error. [MCP Inspector](https://github.com/modelcontextprotocol/inspector) can
 connect to `http://localhost:8787/mcp` with a bearer token.
 
 ## Deploying
+
+**Deploy auth-worker before this worker** whenever `MCP_SCOPES` gains a scope
+(e.g. `profile:read`). auth-worker silently drops scopes it doesn't know, so a
+grant that includes the new scope gets a token without it. Generation tools
+would then refuse, because they can't read the saved allergies.
 
 Each environment pairs with the user-management-worker of the same
 environment (see `wrangler.toml`). The deployed app talks to the **top-level**

@@ -3,8 +3,8 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { BackendError, type MealPlanDocument, type RecipeApi, type UserApi } from '../backend';
 import { fail, fromError, guard, type GuardOptions, isRecord, ok, ToolInputError } from '../result';
 import { addDays, isoDate, sha256 } from '../text';
-import { READ_ONLY, WRITE, type RegisterTools, type ToolContext } from './context';
-import { formatMealPlanConflict, groceryOpsForRecipes, MEAL_TYPES } from './meal-plan';
+import { WRITE, type RegisterTools, type ToolContext } from './context';
+import { addGroceryOps, formatMealPlanConflict, groceryOpsForRecipes, MEAL_TYPES } from './meal-plan';
 import { normalizeRecipe } from './recipes';
 
 /**
@@ -23,8 +23,13 @@ import { normalizeRecipe } from './recipes';
 
 /** Generated recipes per user per hour, shared by every generation tool. */
 export const GENERATION_UNITS_PER_HOUR = 30;
-/** Most meals meal_plan_generate creates in one call (one week of dinners). */
-export const MAX_PLAN_MEALS = 7;
+/**
+ * Most meals meal_plan_generate creates in one call. The worker generates four
+ * at a time, so this keeps a call to one round, inside client timeouts.
+ */
+export const MAX_PLAN_MEALS = 4;
+/** user-management-worker refuses a meal plan entry over 32,000 characters. */
+const MAX_ENTRY_CHARS = 31_000;
 /** How long a meal plan proposal can be applied after it was previewed. */
 const PROPOSAL_TTL_SECONDS = 24 * 60 * 60;
 
@@ -117,7 +122,7 @@ const CONSTRAINTS = {
   skill_level: z.enum(['beginner', 'intermediate', 'advanced']).optional(),
   spice_level: z.number().int().min(0).max(5).optional().describe('Target heat, 0 (none) to 5 (very hot)'),
   use_profile: z.boolean().default(true)
-    .describe('Apply the user\'s saved culinary profile: allergies, diet, equipment and defaults (needs profile:read; default true)'),
+    .describe('Apply the user\'s saved diet, equipment, exclusions and defaults (default true). Saved allergies always apply, whatever this is set to.'),
 };
 
 type ConstraintArgs = {
@@ -144,58 +149,95 @@ const RECIPE_INPUT = z.object({
 });
 
 interface ProfileContext {
-  /** The profile to send to the worker (no user id or timestamps), or null. */
+  /** The saved profile to send to the worker (no user id or timestamps), or null when not applied. */
   profile: Record<string, unknown> | null;
-  /** Hard allergens saved on the profile. */
+  /** Hard allergens saved on the profile, canonical. Always applied. */
   allergens: string[];
-  /** Why the profile was not applied, when it was asked for and not applied. */
+  /** Foods the profile says to leave out. */
+  excludes: string[];
+  /** Said back to the agent when the saved profile could not be read. */
   note?: string;
 }
 
 /**
- * Load the saved culinary profile. A missing scope or a disabled feature is a
- * known state reported back to the agent; any other failure stops generation,
- * because generating without allergies the user saved would be unsafe.
+ * Load the user's saved allergies (always) and the rest of their profile
+ * (when use_profile). Saved hard allergens are safety state, so they never
+ * depend on use_profile, and generation does not run without them:
+ * - The grant lacks profile:read: the agent must pass `allergens` (an empty
+ *   list counts) so the user has been asked.
+ * - The grant has it but the read fails (including a 403, which then means
+ *   auth-worker or user-management is misconfigured): fail closed.
+ * - Profiles disabled on the deployment (404): nothing can have been saved.
+ * Saved allergens the safety gate cannot verify are refused up front: the
+ * worker withholds every recipe for them, so generating would only spend budget.
  */
-async function loadProfile(user: UserApi, useProfile: boolean): Promise<ProfileContext> {
-  if (!useProfile) return { profile: null, allergens: [] };
-  try {
-    const raw = await user.getCulinaryProfile();
-    const { user_id: _userId, created_at: _created, updated_at: _updated, ...profile } = raw;
-    return { profile, allergens: profileAllergens(profile.hard_allergens ?? profile.hardAllergens) };
-  } catch (error) {
-    if (error instanceof BackendError && error.status === 401) throw error;
-    if (error instanceof BackendError && error.status === 403) {
-      return {
-        profile: null,
-        allergens: [],
-        note: 'The user\'s saved allergies and diet were NOT applied: this connection lacks the profile:read scope. Ask the user about allergies and pass them in allergens.',
-      };
-    }
-    if (error instanceof BackendError && error.status === 404) {
-      return { profile: null, allergens: [], note: 'Culinary profiles are not enabled on this deployment; only the allergens passed in were applied.' };
-    }
-    if (error instanceof BackendError) {
+async function loadProfile(ctx: ToolContext, args: { use_profile: boolean; allergens?: string[] }): Promise<ProfileContext> {
+  const canRead = ctx.grantedScopes === null || ctx.grantedScopes.includes('profile:read');
+  if (!canRead) {
+    if (args.allergens === undefined) {
       throw new ToolInputError(
-        'Could not read the user\'s saved culinary profile, so their saved allergies could not be applied. Retry, or set use_profile: false and pass allergens explicitly.',
-        undefined,
-        'unavailable',
+        'This connection cannot read the user\'s saved allergies (the profile:read scope was not granted). '
+          + 'Ask the user about food allergies, then call again with allergens (pass [] if they have none).',
+        { missing: 'allergens' },
       );
     }
-    throw error;
+    return {
+      profile: null,
+      allergens: [],
+      excludes: [],
+      note: 'The saved profile was not read (profile:read not granted); only the allergens passed in were applied.',
+    };
   }
+
+  let raw: Record<string, unknown>;
+  try {
+    raw = await ctx.user.getCulinaryProfile();
+  } catch (error) {
+    if (!(error instanceof BackendError)) throw error;
+    if (error.status === 401) throw error;
+    if (error.status === 404) {
+      return { profile: null, allergens: [], excludes: [], note: 'Culinary profiles are not enabled on this deployment; only the allergens passed in were applied.' };
+    }
+    throw new ToolInputError(
+      error.status === 403
+        ? 'Seasoned refused to read the user\'s saved allergies even though profile:read was granted, so no recipe can be generated safely. This is a server configuration problem; tell the user.'
+        : 'Could not read the user\'s saved allergies, so no recipe can be generated safely right now. Retrying once is reasonable.',
+      undefined,
+      'unavailable',
+    );
+  }
+
+  const { user_id: _userId, created_at: _created, updated_at: _updated, ...profile } = raw;
+  const allergens = profileAllergens(profile.hard_allergens ?? profile.hardAllergens);
+  const unverifiable = allergens.filter((allergen) => !(HARD_ALLERGENS as readonly string[]).includes(allergen));
+  if (unverifiable.length > 0) {
+    throw new ToolInputError(
+      `The user's saved allergies include ${unverifiable.join(', ')}, which Seasoned's allergen safety check cannot verify, so every generated recipe would be withheld. `
+        + `Ask the user to change those saved allergies in the Seasoned app (verifiable: ${HARD_ALLERGENS.join(', ')}); foods to avoid can be saved as exclusions instead.`,
+      { unverifiable_saved_allergens: unverifiable, supported: HARD_ALLERGENS },
+      'rejected',
+    );
+  }
+  const excludeRaw = profile.exclude_ingredients ?? profile.excludeIngredients;
+  const excludes = Array.isArray(excludeRaw) ? excludeRaw.filter((item): item is string => typeof item === 'string' && item.trim() !== '') : [];
+  return { profile: args.use_profile ? profile : null, allergens, excludes: args.use_profile ? excludes : [] };
 }
 
 /** The worker's camelCase constraint fields, with saved and explicit allergens merged. */
 function constraintBody(args: ConstraintArgs, profile: ProfileContext): Record<string, unknown> {
   const hardAllergens = [...new Set([...profile.allergens, ...canonicalAllergens(args.allergens)])];
   const dietary = dietTags(args.dietary);
+  // The worker lets an explicit exclusion list replace the saved one; keep both.
+  const excludeIngredients = [...new Set([...profile.excludes, ...(args.exclude_ingredients ?? [])])];
   return {
-    ...(profile.profile ? { culinaryProfile: profile.profile } : {}),
+    // The profile carries the canonical merged allergens: /adapt and
+    // /meal-plan-fill union the profile's raw list with the explicit one, and
+    // aliases only this server knows (e.g. "nuts") would fail their gate.
+    ...(profile.profile ? { culinaryProfile: { ...profile.profile, hard_allergens: hardAllergens, exclude_ingredients: excludeIngredients } } : {}),
     // Always sent, even when empty, so the worker's merge rules see one list.
     hardAllergens,
     ...(dietary ? { dietary } : {}),
-    ...(args.exclude_ingredients ? { excludeIngredients: args.exclude_ingredients } : {}),
+    ...(excludeIngredients.length ? { excludeIngredients } : {}),
     ...(args.cuisine ? { cuisine: args.cuisine } : {}),
     ...(args.max_time_minutes ? { maxCookTime: args.max_time_minutes } : {}),
     ...(args.servings ? { servings: args.servings } : {}),
@@ -238,7 +280,13 @@ async function chargeGenerationBudget(ctx: ToolContext, units: number): Promise<
       ),
     };
   }
-  await kv.put(key, String(used + units), { expirationTtl: 3600 });
+  try {
+    await kv.put(key, String(used + units), { expirationTtl: 3600 });
+  } catch (error) {
+    // KV allows about one write per second per key, so parallel calls can
+    // collide. The budget caps cost; losing one increment is not worth failing for.
+    console.warn('generation budget write failed', error instanceof Error ? error.message : error);
+  }
   return { allowed: true, remaining: GENERATION_UNITS_PER_HOUR - used - units };
 }
 
@@ -388,12 +436,13 @@ function textLines(value: unknown): string[] {
  * app stores for auto-filled meals (useFillMealPlan), so it renders and builds
  * grocery lists like any other entry.
  */
-function planSnapshot(raw: Record<string, unknown>): Record<string, unknown> {
+function planSnapshot(raw: Record<string, unknown>): Record<string, unknown> | null {
   const recipe = normalizeRecipe(`ai-${crypto.randomUUID()}`, raw);
   const snapshot: Record<string, unknown> = {
     id: recipe.id,
     source: 'ai_generated',
-    name: recipe.name,
+    // The plan refuses an entry without a name.
+    name: recipe.name.trim() || 'Generated recipe',
     description: recipe.description,
     image: recipe.image,
     prep_time: recipe.prep_time,
@@ -410,11 +459,12 @@ function planSnapshot(raw: Record<string, unknown>): Record<string, unknown> {
   };
   // user-management-worker caps an entry at 32,000 characters; the recipe
   // itself matters more than its metadata if it is close to the cap.
-  if (JSON.stringify(snapshot).length > 30_000) {
+  if (JSON.stringify(snapshot).length > MAX_ENTRY_CHARS) {
     snapshot.appliedConstraints = null;
     snapshot.processSafetySummary = null;
   }
-  return snapshot;
+  // Still too big: one entry would make the plan refuse the whole batch.
+  return JSON.stringify(snapshot).length > MAX_ENTRY_CHARS ? null : snapshot;
 }
 
 /** What agents see of a generated plan recipe (no image or internal metadata). */
@@ -452,6 +502,18 @@ async function proposalKey(userId: string, proposalId: string): Promise<string> 
 
 async function saveProposal(kv: KVNamespace, key: string, proposal: StoredProposal): Promise<void> {
   await kv.put(key, JSON.stringify(proposal), { expirationTtl: PROPOSAL_TTL_SECONDS });
+}
+
+/** Saves a proposal, reporting failure instead of throwing (KV refuses rapid writes to one key). */
+async function trySaveProposal(store: { kv: KVNamespace; key: string } | null, proposal: StoredProposal): Promise<boolean> {
+  if (!store) return false;
+  try {
+    await saveProposal(store.kv, store.key, proposal);
+    return true;
+  } catch (error) {
+    console.warn('meal plan proposal write failed', error instanceof Error ? error.message : error);
+    return false;
+  }
 }
 
 interface PlacedMeal {
@@ -512,22 +574,19 @@ async function applyProposal(
     revision = document.revision;
     toAdd.forEach((meal, index) => added.push({ entry_id: results[index]?.ids?.[0], date: meal.date, meal_type: meal.meal_type, name: meal.recipe.name }));
 
+    // The meals are on the plan now. Nothing after this point may throw, or a
+    // retry would look like the plan write failed. Even if this record of what
+    // was applied is lost, the occupancy check stops a retry adding meals twice.
     proposal.applied_slots = [...new Set([...proposal.applied_slots, ...toAdd.map(slotKey)])];
-    if (store) await saveProposal(store.kv, store.key, proposal);
+    await trySaveProposal(store, proposal);
 
     if (options.add_to_grocery_list) {
-      // The meals are on the plan by now, so a grocery failure is reported
-      // rather than thrown: a retry must not look like the plan write failed.
       try {
-        const groceryOps = groceryOpsForRecipes(toAdd.map((meal) => meal.recipe));
-        if (groceryOps.length > 0) {
-          const patched = await ctx.user.patchGroceryList(groceryOps);
-          const merged = patched.results.filter((result) => result.merged).length;
-          grocery = { grocery_revision: patched.document.revision, grocery_items_added: groceryOps.length - merged, grocery_items_merged: merged };
-        }
+        const patched = await addGroceryOps(ctx.user, groceryOpsForRecipes(toAdd.map((meal) => meal.recipe)));
+        if (patched) grocery = { grocery_revision: patched.revision, grocery_items_added: patched.added, grocery_items_merged: patched.merged };
       } catch (error) {
         const message = error instanceof Error ? error.message : 'unknown error';
-        grocery = { grocery_error: `Meals were planned, but adding their ingredients to the grocery list failed (${message}). Call grocery_build_from_plan to add them.` };
+        grocery = { grocery_error: `Meals were planned, but adding their ingredients to the grocery list failed (${message}). Call grocery_build_from_plan to add them (needs grocery:write).` };
       }
     }
   }
@@ -583,7 +642,7 @@ export const registerGenerationTools: RegisterTools = (server, ctx) => {
     canonicalAllergens(args.allergens); // refuse unknown allergens before spending budget
 
     const [profile, pantry] = await Promise.all([
-      loadProfile(user, args.use_profile),
+      loadProfile(ctx, args),
       use_pantry ? loadPantry(ctx) : Promise.resolve(NO_PANTRY),
     ]);
     const effectiveIngredients = ingredients && ingredients.length > 0
@@ -641,7 +700,7 @@ export const registerGenerationTools: RegisterTools = (server, ctx) => {
     canonicalAllergens(args.allergens);
     const [base, profile] = await Promise.all([
       resolveBaseRecipe(recipes, args.recipe_id, args.recipe),
-      loadProfile(user, args.use_profile),
+      loadProfile(ctx, args),
     ]);
     if (!hasExplicitConstraint(args) && !args.preserve?.length && !profile.profile) {
       throw new ToolInputError('Say what to adapt for: give at least one of dietary, allergens, exclude_ingredients, servings, max_time_minutes, equipment, skill_level, spice_level or cuisine.');
@@ -656,7 +715,10 @@ export const registerGenerationTools: RegisterTools = (server, ctx) => {
       ...(args.preserve ? { preserve: args.preserve } : {}),
     });
     const rawRecipe = isRecord(response.recipe) ? response.recipe : {};
-    const recipe = normalizeRecipe(String(rawRecipe.id ?? `adapted-${base.id ?? 'recipe'}`), rawRecipe);
+    // The worker copies the base recipe's fields, id included. An adaptation is
+    // a new, unsaved recipe: reusing the id would make meal_plan_add or
+    // recipe_note_add act on the original.
+    const recipe = normalizeRecipe(`adapted-${crypto.randomUUID()}`, rawRecipe);
     const substitutions = Array.isArray(rawRecipe.substitutions)
       ? rawRecipe.substitutions.filter(isRecord).map((sub) => ({ from: String(sub.from ?? ''), to: String(sub.to ?? ''), reason: String(sub.reason ?? '') }))
       : [];
@@ -688,12 +750,13 @@ export const registerGenerationTools: RegisterTools = (server, ctx) => {
       allergens: CONSTRAINTS.allergens,
       use_profile: CONSTRAINTS.use_profile,
     },
-    annotations: { ...READ_ONLY, idempotentHint: false },
+    // Changes no user data, but spends the shared generation budget.
+    annotations: { ...WRITE, openWorldHint: false },
   }, (args) => generationGuard(async () => {
     const explicit = canonicalAllergens(args.allergens);
     const [base, profile] = await Promise.all([
       resolveBaseRecipe(recipes, args.recipe_id, args.recipe),
-      loadProfile(user, args.use_profile),
+      loadProfile(ctx, args),
     ]);
 
     const budget = await chargeGenerationBudget(ctx, 1);
@@ -772,7 +835,7 @@ export const registerGenerationTools: RegisterTools = (server, ctx) => {
     const start = args.from ?? isoDate(0, now());
     const [plan, profile, pantry] = await Promise.all([
       user.getMealPlan(),
-      loadProfile(user, args.use_profile),
+      loadProfile(ctx, args),
       args.use_pantry ? loadPantry(ctx) : Promise.resolve(NO_PANTRY),
     ]);
 
@@ -809,7 +872,9 @@ export const registerGenerationTools: RegisterTools = (server, ctx) => {
       if (error instanceof BackendError && error.body?.code === 'FILL_FAILED') {
         const warnings = (Array.isArray(error.body.warnings) ? error.body.warnings : []).filter(isRecord)
           .map((warning) => ({ slot: String(warning.slot ?? ''), code: String(warning.code ?? ''), message: String(warning.message ?? '') }));
-        const blocked = error.status === 422;
+        // Classify by each slot's reason: the worker answers 502 when safety
+        // blocks and remediation abstentions are mixed with other failures.
+        const blocked = warnings.length > 0 && warnings.every((warning) => Boolean(SAFETY_CODES[warning.code]));
         return fail(
           blocked
             ? 'No meals could be generated: every recipe was withheld by the safety checks. Try different constraints.'
@@ -821,11 +886,18 @@ export const registerGenerationTools: RegisterTools = (server, ctx) => {
       throw error;
     }
 
-    const meals: StoredMeal[] = (Array.isArray(response.meals) ? response.meals : []).filter(isRecord)
-      .filter((meal) => isRecord(meal.recipe) && chosen.some((slot) => slot.date === meal.date && slot.meal_type === meal.mealType))
-      .map((meal) => ({ date: String(meal.date), meal_type: meal.mealType as StoredMeal['meal_type'], recipe: planSnapshot(meal.recipe as Record<string, unknown>) }));
     const warnings = (Array.isArray(response.warnings) ? response.warnings : []).filter(isRecord)
       .map((warning) => ({ slot: String(warning.slot ?? ''), code: String(warning.code ?? ''), message: String(warning.message ?? '') }));
+    const meals: StoredMeal[] = [];
+    for (const meal of (Array.isArray(response.meals) ? response.meals : []).filter(isRecord)) {
+      if (!isRecord(meal.recipe) || !chosen.some((slot) => slot.date === meal.date && slot.meal_type === meal.mealType)) continue;
+      const recipe = planSnapshot(meal.recipe);
+      if (!recipe) {
+        warnings.push({ slot: `${meal.date}::${meal.mealType}`, code: 'RECIPE_TOO_LARGE', message: 'The generated recipe is too long to store on the meal plan.' });
+        continue;
+      }
+      meals.push({ date: String(meal.date), meal_type: meal.mealType as StoredMeal['meal_type'], recipe });
+    }
     const notes = [profile.note, pantry.note].filter(Boolean) as string[];
     const common = {
       remaining_this_hour: budget.remaining,
@@ -841,20 +913,32 @@ export const registerGenerationTools: RegisterTools = (server, ctx) => {
     const proposalId = kv ? crypto.randomUUID() : null;
     const proposal: StoredProposal = { created_at: now().toISOString(), meals, applied_slots: [] };
     const store = kv && proposalId ? { kv, key: await proposalKey(userId, proposalId) } : null;
-    if (store) await saveProposal(store.kv, store.key, proposal);
 
     if (args.apply) {
+      // Applying writes the proposal once, afterwards: KV refuses a second
+      // write to the same key within about a second.
       try {
         const result = await applyProposal(ctx, proposal, store, args);
+        const kept = result.added.length > 0 && store !== null; // applyProposal saved it
         return ok(applySummary(result) + noteSuffix, {
-          ...(proposalId ? { proposal_id: proposalId } : {}),
+          ...(kept ? { proposal_id: proposalId } : {}),
           ...result,
           meals: meals.map((meal) => ({ date: meal.date, meal_type: meal.meal_type, recipe: planRecipeView(meal.recipe) })),
           ...common,
         });
       } catch (error) {
         const result = fromError(error, { formatConflict: formatMealPlanConflict });
-        return proposalId ? withProposalId(result, proposalId) : result;
+        // Offer a retry by proposal_id only when retrying can succeed.
+        const retryable = error instanceof BackendError && (error.status === 409 || error.status >= 500);
+        return retryable && proposalId && await trySaveProposal(store, proposal) ? withProposalId(result, proposalId) : result;
+      }
+    }
+
+    if (store) {
+      try {
+        await saveProposal(store.kv, store.key, proposal);
+      } catch {
+        throw new ToolInputError('The meals were generated but could not be stored for review. Call again with apply: true to generate and plan in one step.', undefined, 'unavailable');
       }
     }
 
