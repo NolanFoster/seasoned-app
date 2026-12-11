@@ -61,7 +61,10 @@ This document has two parts:
   added to auth-worker's agent scopes, so deploy auth-worker first), refuse to
   generate when those can't be read unless the agent passes allergens the user
   confirmed, accept only allergens the safety gate verifies, and report safety
-  blocks as `safety_blocked`. `recipe_generate` now sends the
+  blocks as `safety_blocked`. Elevating a recipe is `recipe_adapt` with
+  `elevate: true` rather than a separate tool, to keep the catalog small.
+  `recipe_generate` only uses the pantry by default when no dish or
+  ingredients are named. `recipe_generate` now sends the
   time limit as `maxCookTime`; it used to send `maxTimeMinutes`, which the worker
   ignored.
   - Unit tests run against fake bindings.

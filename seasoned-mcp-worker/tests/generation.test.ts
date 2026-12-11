@@ -157,6 +157,7 @@ describe('recipe_generate', () => {
       skill_level: 'beginner',
       spice_level: 1,
       meal_type: 'dinner',
+      use_pantry: true,
     });
     expect(res.isError).toBe(false);
     const body = gen.calls[0].body;
@@ -364,9 +365,12 @@ describe('recipe_adapt', () => {
     expect(both.isError).toBe(true);
     const neither = await callTool(client, 'recipe_adapt', { servings: 2 });
     expect(neither.isError).toBe(true);
-    const aimless = await callTool(client, 'recipe_adapt', { recipe: { name: 'X', ingredients: ['y'] }, use_profile: false });
+    // With nothing saved and nothing asked, adapting would be a paid no-op.
+    const blank = userService({ profile: () => ({ success: true, data: { hard_allergens: [], diet_tags: [] } }) });
+    const blankClient = await connect(makeEnv({ USER_MGMT: blank.binding, RECIPE_GEN: gen.binding }));
+    const aimless = await callTool(blankClient, 'recipe_adapt', { recipe: { name: 'X', ingredients: ['y'] } });
     expect(aimless.isError).toBe(true);
-    expect(aimless.summary).toContain('Say what to adapt for');
+    expect(aimless.summary).toContain('elevate: true');
     expect(gen.calls).toHaveLength(1);
   });
 });
@@ -873,5 +877,80 @@ describe('review regressions', () => {
     expect(res.data.added).toHaveLength(1);
     expect(res.data.grocery_error).toContain('Do not plan the meals again');
     expect(res.summary).toContain('Planned 1 meal(s).');
+  });
+
+});
+
+describe('simple generate, adapt and elevate flow', () => {
+  it('generates a named dish without bending it toward the pantry', async () => {
+    const user = userService();
+    const gen = generationService();
+    const client = await connect(makeEnv({ USER_MGMT: user.binding, RECIPE_GEN: gen.binding }));
+    expect((await callTool(client, 'recipe_generate', { recipe_name: 'carbonara' })).isError).toBe(false);
+    expect(gen.calls[0].body).toMatchObject({ recipeName: 'carbonara', usePantry: false, prioritizeExpiring: false });
+    expect(gen.calls[0].body.pantryIngredients).toBeUndefined();
+    expect(user.calls.some((call) => call.path === '/me/pantry-items')).toBe(false);
+
+    // Nothing named: the pantry is the point.
+    expect((await callTool(client, 'recipe_generate', {})).isError).toBe(false);
+    expect(gen.calls[1].body.usePantry).toBe(true);
+  });
+
+  it('adapts a returned recipe passed as-is, nulls and extra fields included', async () => {
+    const user = userService();
+    const gen = generationService();
+    const client = await connect(makeEnv({ USER_MGMT: user.binding, RECIPE_GEN: gen.binding }));
+    const generated = await callTool(client, 'recipe_generate', { recipe_name: 'carbonara' });
+    const asReturned = { ...generated.data.recipe, recipe_yield: null, prep_time: null, description: '', image: '' };
+    const res = await callTool(client, 'recipe_adapt', { recipe: asReturned, dietary: ['vegetarian'] });
+    expect(res.isError).toBe(false);
+    expect(gen.calls[1].body.baseRecipe).toEqual({
+      name: 'AI carbonara', description: '', ingredients: ['250 g mushrooms', '1 cup rice'], instructions: ['Saute mushrooms.'],
+    });
+  });
+
+  it('elevates through /generate like the app, with constraints and saved allergies', async () => {
+    const user = userService();
+    const gen = generationService({
+      'POST /generate': ({ body }) => ({
+        success: true,
+        recipe: {
+          name: `Elevated ${body.recipeName}`,
+          ingredients: ['200 g guanciale, cut into lardons', '4 egg yolks'],
+          instructions: ['Render the guanciale slowly.'],
+          tips: ['Temper the yolks off the heat.'],
+          traceId: 'trace-elev',
+        },
+        processSafetySummary: { cook_gate: 'allow' },
+      }),
+    });
+    const save = fakeService({
+      'GET /api/recipes/r1': () => ({ data: { title: 'Carbonara', ingredients: ['200 g spaghetti', '100 g guanciale', '2 eggs'], instructions: ['Boil.'] } }),
+    });
+    const client = await connect(makeEnv({ USER_MGMT: user.binding, RECIPE_GEN: gen.binding, RECIPE_SAVE: save.binding }));
+
+    const res = await callTool(client, 'recipe_adapt', { recipe_id: 'r1', elevate: true, servings: 2 });
+    expect(res.isError).toBe(false);
+    expect(gen.calls[0].body).toMatchObject({ recipeName: 'Carbonara', ingredients: ['200 g spaghetti', '100 g guanciale', '2 eggs'], elevate: true, servings: 2 });
+    expect([...gen.calls[0].body.hardAllergens].sort()).toEqual(['milk', 'shellfish']);
+    expect(res.data).toMatchObject({ elevated: true, adapted_from: 'r1', tips: ['Temper the yolks off the heat.'], trace_id: 'trace-elev' });
+    expect(res.data.recipe.id).toMatch(/^elevated-/);
+    expect(res.summary).toContain('Elevated "Carbonara"');
+
+    const withPreserve = await callTool(client, 'recipe_adapt', { recipe_id: 'r1', elevate: true, preserve: ['the eggs'] });
+    expect(withPreserve.isError).toBe(true);
+    expect(gen.calls).toHaveLength(1);
+  });
+
+  it('says so when elevation fell back to a plain regeneration', async () => {
+    const user = userService();
+    const gen = generationService({
+      'POST /generate': ({ body }) => ({ success: true, recipe: { name: body.recipeName, ingredients: ['x'], instructions: ['y'], elevationFailed: true } }),
+    });
+    const client = await connect(makeEnv({ USER_MGMT: user.binding, RECIPE_GEN: gen.binding }));
+    const res = await callTool(client, 'recipe_adapt', { recipe: { name: 'Toast', ingredients: ['bread'] }, elevate: true });
+    expect(res.isError).toBe(false);
+    expect(res.data.elevated).toBe(false);
+    expect(res.summary).toContain('Could not elevate');
   });
 });

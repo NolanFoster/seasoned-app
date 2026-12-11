@@ -55,8 +55,8 @@ The user's downstream token is sent only to `user-management-worker`. Recipe and
 | | `meal_plan_move`, `meal_plan_remove` | |
 | Recipes | `recipes_search`, `recipes_cookable`, `recipe_get` | Search/browse catalog, rank cookable recipes against pantry/expiring items, read full recipes |
 | | `recipe_save` | Save idempotently (`overwrite: false`); `generation_trace_id` reports a saved generated recipe as positive feedback |
-| Recipe AI | `recipe_generate` | Generate a recipe from a dish idea, ingredients, or the pantry (expiring first), with diet, allergen, time, servings, equipment, skill and spice constraints |
-| | `recipe_adapt` | Rewrite a catalog or inline recipe for a diet, allergy, servings, time limit or equipment; returns each substitution and why |
+| Recipe AI | `recipe_generate` | Generate a recipe from a dish idea, ingredients, or the pantry (expiring first), with diet, allergen, time, servings, equipment, skill and spice constraints. Uses the pantry by default only when no dish or ingredients are named |
+| | `recipe_adapt` | Rewrite a catalog or inline recipe (a recipe another tool returned can be passed as-is) for a diet, allergy, servings, time limit or equipment, returning each substitution and why; or with `elevate: true`, make a more refined version of it with chef's tips |
 | | `recipe_pairings` | A vegetable side, a starch and a sauce suited to a dish, excluding the user's allergens |
 | | `meal_plan_generate` | Fill empty plan slots with generated recipes (≤4 per call, one round of generation, so it stays inside client timeouts). **Two-step:** preview returns a `proposal_id`; applying it places the same recipes without generating again, skips slots filled since, and is safe to retry |
 | | `recipe_notes_list`, `recipe_note_add`, `recipe_note_update`, `recipe_note_delete` | The user's private notes |

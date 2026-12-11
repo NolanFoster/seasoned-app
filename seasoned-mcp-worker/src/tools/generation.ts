@@ -139,14 +139,24 @@ type ConstraintArgs = {
 };
 
 /** A recipe the agent passes inline, e.g. one recipe_generate just produced. */
-const RECIPE_INPUT = z.object({
-  name: z.string().trim().min(1).max(200),
-  ingredients: z.array(z.string().trim().min(1).max(300)).min(1).max(100),
-  instructions: z.array(z.string().trim().min(1).max(2000)).max(100).optional(),
-  description: z.string().trim().max(2000).optional(),
-  recipe_yield: z.union([z.string().trim().min(1).max(80), z.number().positive().max(200)]).optional(),
-  cuisine: z.string().trim().max(80).optional(),
-});
+/**
+ * A recipe the agent passes inline, e.g. one recipe_generate or recipe_get
+ * returned. Those carry null or "" for missing fields (recipe_yield: null) and
+ * extra fields (id, image, ...); both are dropped so the recipe can be passed
+ * through as-is. Dropping them before validation keeps the JSON Schema plain
+ * (no nullable unions) for clients.
+ */
+const RECIPE_INPUT = z.preprocess(
+  (value) => (isRecord(value) ? Object.fromEntries(Object.entries(value).filter(([, field]) => field !== null && field !== '')) : value),
+  z.object({
+    name: z.string().trim().min(1).max(200),
+    ingredients: z.array(z.string().trim().min(1).max(300)).min(1).max(100),
+    instructions: z.array(z.string().trim().min(1).max(2000)).max(100).optional(),
+    description: z.string().trim().max(2000).optional(),
+    recipe_yield: z.union([z.string().trim().min(1).max(80), z.number().positive().max(200)]).optional(),
+    cuisine: z.string().trim().max(80).optional(),
+  }),
+);
 
 interface ProfileContext {
   /** The saved profile to send to the worker (no user id or timestamps), or null when not applied. */
@@ -250,6 +260,14 @@ function constraintBody(args: ConstraintArgs, profile: ProfileContext): Record<s
     ...(args.skill_level ? { skillLevel: args.skill_level } : {}),
     ...(args.spice_level !== undefined ? { spiceLevel: args.spice_level } : {}),
   };
+}
+
+/** Whether the saved profile gives an adaptation anything to do. */
+function profileHasConstraints(profile: ProfileContext): boolean {
+  const saved = profile.profile ?? {};
+  const listed = (value: unknown) => Array.isArray(value) && value.length > 0;
+  return profile.allergens.length > 0 || profile.excludes.length > 0
+    || listed(saved.diet_tags ?? saved.dietTags) || listed(saved.equipment);
 }
 
 function hasExplicitConstraint(args: ConstraintArgs): boolean {
@@ -645,13 +663,15 @@ export const registerGenerationTools: RegisterTools = (server, ctx) => {
     inputSchema: {
       recipe_name: z.string().trim().min(1).max(200).optional().describe('Dish name or idea, e.g. "spicy miso ramen"'),
       ingredients: z.array(z.string().trim().min(1).max(100)).min(1).max(30).optional().describe('Specific ingredients to build around'),
-      use_pantry: z.boolean().default(true).describe('Include current non-expired pantry items and prioritize expiring items (default true)'),
+      use_pantry: z.boolean().optional()
+        .describe('Build around current pantry items, expiring first. Default: on only when neither recipe_name nor ingredients is given, so a named dish is not bent toward the pantry.'),
       meal_type: z.enum(MEAL_TYPES).optional(),
       ...CONSTRAINTS,
     },
     annotations: { ...WRITE, openWorldHint: false },
   }, (args) => generationGuard(async () => {
-    const { recipe_name, ingredients, use_pantry, meal_type } = args;
+    const { recipe_name, ingredients, meal_type } = args;
+    const use_pantry = args.use_pantry ?? (!recipe_name && !ingredients?.length);
     if (!recipe_name && (!ingredients || ingredients.length === 0) && !use_pantry) {
       throw new ToolInputError('Give recipe_name, ingredients, or set use_pantry: true.');
     }
@@ -700,30 +720,69 @@ export const registerGenerationTools: RegisterTools = (server, ctx) => {
   }));
 
   server.registerTool('recipe_adapt', {
-    title: 'Adapt a recipe',
-    description: 'Rewrite an existing recipe for dietary needs, allergens, servings, time, equipment or skill while keeping the dish recognizable. '
-      + 'Takes a catalog recipe_id or an inline recipe (e.g. one recipe_generate returned). Returns the adapted recipe with each substitution and why. '
-      + `Counts 1 toward ${GENERATION_UNITS_PER_HOUR} generated recipes per hour. Does not save or change the original: call recipe_save to keep the adaptation, or recipe_note_add to record the tweak on the original.`,
+    title: 'Adapt or elevate a recipe',
+    description: 'Rework an existing recipe, keeping the dish recognizable. Takes a catalog recipe_id or an inline recipe (e.g. one recipe_generate or recipe_get returned, passed as-is). '
+      + 'Give constraints (dietary, allergens, servings, max_time_minutes, equipment, skill_level, ...) to adapt it, returning each substitution and why; '
+      + 'set elevate: true to improve it like a chef (technique, ingredient quality, tips), optionally within the same constraints. '
+      + `Counts 1 toward ${GENERATION_UNITS_PER_HOUR} generated recipes per hour. Does not save or change the original: call recipe_save to keep the result, or recipe_note_add to record the tweak on the original.`,
     inputSchema: {
       recipe_id: z.string().trim().min(1).max(200).optional().describe('Catalog recipe id from recipes_search, recipes_cookable or recipe_get'),
-      recipe: RECIPE_INPUT.optional().describe('An inline recipe to adapt instead of a catalog id'),
+      recipe: RECIPE_INPUT.optional().describe('An inline recipe instead of a catalog id'),
+      elevate: z.boolean().default(false)
+        .describe('Improve the recipe with professional technique, more specific ingredients and tips (the app\'s "Elevate"). Rebuilds the steps from the name and ingredients.'),
       preserve: z.array(z.string().trim().min(1).max(80)).max(10).optional()
-        .describe('What must stay the same, e.g. ["crispy skin", "the sauce"]'),
+        .describe('What must stay the same when adapting, e.g. ["crispy skin", "the sauce"] (not with elevate)'),
       ...CONSTRAINTS,
     },
     annotations: { ...WRITE, openWorldHint: false },
   }, (args) => generationGuard(async () => {
     canonicalAllergens(args.allergens);
+    if (args.elevate && args.preserve?.length) {
+      throw new ToolInputError('preserve applies to adapting only; elevate keeps the dish and its ingredients by design. Drop preserve, or adapt first and elevate the result.');
+    }
     const [base, profile] = await Promise.all([
       resolveBaseRecipe(recipes, args.recipe_id, args.recipe),
       loadProfile(ctx, args),
     ]);
-    if (!hasExplicitConstraint(args) && !args.preserve?.length && !profile.profile) {
-      throw new ToolInputError('Say what to adapt for: give at least one of dietary, allergens, exclude_ingredients, servings, max_time_minutes, equipment, skill_level, spice_level or cuisine.');
+    if (!args.elevate && !hasExplicitConstraint(args) && !args.preserve?.length && !profileHasConstraints(profile)) {
+      throw new ToolInputError('Say what to adapt for (dietary, allergens, exclude_ingredients, servings, max_time_minutes, equipment, skill_level, spice_level or cuisine), or set elevate: true to improve the recipe.');
     }
 
     const budget = await chargeGenerationBudget(ctx, 1);
     if (!budget.allowed) return budget.result;
+
+    if (args.elevate) {
+      // The app's Elevate: regenerate the dish from its name and ingredients,
+      // then the worker's chef pass. Constraints and safety gates apply as in
+      // any generation.
+      const response = await recipes.generate({
+        recipeName: base.name,
+        ingredients: base.ingredients.slice(0, 30),
+        elevate: true,
+        ...constraintBody(args, profile),
+      });
+      const rawRecipe = isRecord(response.recipe) ? response.recipe : {};
+      const recipe = normalizeRecipe(`elevated-${crypto.randomUUID()}`, rawRecipe);
+      const elevated = rawRecipe.elevationFailed !== true;
+      const traceId = [response.traceId, rawRecipe.traceId].find((value) => typeof value === 'string' && TRACE_ID.test(value)) as string | undefined;
+      const warning = elevated ? undefined : 'Elevation failed, so this is a freshly generated version of the dish without the chef improvements.';
+      return ok(
+        (elevated ? `Elevated "${base.name}" into "${recipe.name}".` : `Could not elevate "${base.name}"; ${warning}`)
+          + ' Call recipe_save if the user wants to keep it.'
+          + (profile.note ? ` Note: ${profile.note}` : ''),
+        {
+          recipe,
+          adapted_from: base.id ?? null,
+          elevated,
+          tips: textLines(rawRecipe.tips),
+          remaining_this_hour: budget.remaining,
+          ...(traceId ? { trace_id: traceId } : {}),
+          ...(warning ? { warning } : {}),
+          ...(profile.note ? { note: profile.note } : {}),
+          ...safetyFields(rawRecipe, response),
+        },
+      );
+    }
 
     const response = await recipes.adapt({
       baseRecipe: base,
