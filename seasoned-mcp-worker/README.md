@@ -16,6 +16,7 @@ agent ──Streamable HTTP──▶ seasoned-mcp-worker ──USER_MGMT──�
 
 ## Endpoint and auth
 
+- Live URL: `https://mcp.seasonedapp.com/mcp`
 - `POST /mcp`: MCP over Streamable HTTP, stateless (no `Mcp-Session-Id`), with JSON responses.
 - `GET /health`: liveness.
 

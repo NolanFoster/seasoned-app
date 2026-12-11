@@ -9,6 +9,7 @@ import { useAuth } from './useAuth.js'
 import { useMealPlan } from './MealPlanContext.jsx'
 import { syncFlagglyUser, useFlag } from './flaggly.js'
 import CulinaryProfile from './CulinaryProfile.jsx'
+import McpSetupModal from './McpSetupModal.jsx'
 import GenerationComposer from './GenerationComposer.jsx'
 import AutoFillMealPlan from './AutoFillMealPlan.jsx'
 import BulkScheduleMeals from './BulkScheduleMeals.jsx'
@@ -86,7 +87,7 @@ function useDebounce(fn, delay) {
   return [schedule, cancel]
 }
 
-function UserMenu({ user, onSignOut, onRegisterPasskey, onOpenProfile, onOpenPantry }) {
+function UserMenu({ user, onSignOut, onRegisterPasskey, onOpenProfile, onOpenPantry, onOpenMcp }) {
   const [open, setOpen] = useState(false)
   const [opacity, setOpacity] = useState(1)
   const [passkeyStatus, setPasskeyStatus] = useState('idle')
@@ -189,6 +190,15 @@ function UserMenu({ user, onSignOut, onRegisterPasskey, onOpenProfile, onOpenPan
                 <path d="M7 4v4M17 10v4M10 16v4" />
               </svg>
               My pantry
+            </button>
+          )}
+          {onOpenMcp && (
+            <button className="user-menu-item" role="menuitem" onClick={() => { closeMenu({ restoreFocus: true }); onOpenMcp() }}>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83" />
+                <circle cx="12" cy="12" r="3" />
+              </svg>
+              Connect AI agent (MCP)
             </button>
           )}
           {onRegisterPasskey && (
@@ -340,6 +350,7 @@ export default function App() {
   const uncertaintyGuardsEnabled = useFlag('uncertainty_guards_v1')
   const [profileOpen, setProfileOpen] = useState(false)
   const [pantryOpen, setPantryOpen] = useState(false)
+  const [mcpOpen, setMcpOpen] = useState(false)
   const [generationComposerOpen, setGenerationComposerOpen] = useState(false)
   const [adaptComposerOpen, setAdaptComposerOpen] = useState(false)
   const preferenceLearningEnabled = useFlag('preference-learning')
@@ -1180,6 +1191,7 @@ export default function App() {
         onRegisterPasskey={auth.registerPasskey}
         onOpenProfile={culinaryProfileEnabled && culinaryProfile.available ? () => setProfileOpen(true) : undefined}
         onOpenPantry={pantryEnabled && pantry.available ? () => setPantryOpen(true) : undefined}
+        onOpenMcp={auth.token ? () => setMcpOpen(true) : undefined}
       />
       <div className="omnibox-wrapper">
         <div className="brand">
@@ -1538,6 +1550,12 @@ export default function App() {
           scannerEnabled={pantryScanEnabled}
           onScan={pantry.scanPhoto}
           onClose={() => setPantryOpen(false)}
+        />
+        <McpSetupModal
+          open={mcpOpen && Boolean(auth.token)}
+          token={auth.token}
+          userEmail={auth.user?.email}
+          onClose={() => setMcpOpen(false)}
         />
       </div>
     </div>

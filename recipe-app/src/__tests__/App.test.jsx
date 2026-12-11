@@ -402,6 +402,20 @@ describe('Core chrome accessibility', () => {
     expect(trigger).toHaveFocus()
     expect(trigger).toHaveAttribute('aria-expanded', 'false')
   })
+
+  test('user menu opens MCP setup modal with token and instructions', () => {
+    renderApp()
+    fireEvent.click(screen.getByRole('button', { name: 'Account menu' }))
+
+    const mcpItem = screen.getByRole('menuitem', { name: 'Connect AI agent (MCP)' })
+    fireEvent.click(mcpItem)
+
+    expect(screen.getByRole('dialog', { name: 'Connect an AI agent (MCP)' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Copy token' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close MCP setup' }))
+    expect(screen.queryByRole('dialog', { name: 'Connect an AI agent (MCP)' })).not.toBeInTheDocument()
+  })
 })
 
 describe('Omnibox accessibility and keyboard navigation', () => {
