@@ -1,7 +1,7 @@
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { BackendError } from './backend';
 
-export type ErrorCode = 'invalid_input' | 'not_found' | 'conflict' | 'unauthorized' | 'rejected' | 'rate_limited' | 'unavailable' | 'internal_error';
+export type ErrorCode = 'invalid_input' | 'not_found' | 'conflict' | 'unauthorized' | 'rejected' | 'rate_limited' | 'safety_blocked' | 'unavailable' | 'internal_error';
 
 /**
  * Every tool returns a concise human summary in `content[0].text` and the

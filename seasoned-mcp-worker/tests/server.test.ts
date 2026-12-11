@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import worker from '../src/index';
 import { connect, makeEnv, tokenFor } from './helpers';
+import { TOOL_SCOPES } from '../src/scopes';
 
 const initialize = {
   jsonrpc: '2.0',
@@ -66,10 +67,12 @@ describe('tool catalog', () => {
     expect(Object.keys(byName).sort()).toEqual([
       'grocery_add_items', 'grocery_build_from_plan', 'grocery_list_get', 'grocery_mark_purchased',
       'grocery_remove_items', 'grocery_set_checked', 'grocery_update_item',
-      'meal_plan_add', 'meal_plan_get', 'meal_plan_move', 'meal_plan_remove',
+      'meal_plan_add', 'meal_plan_generate', 'meal_plan_get', 'meal_plan_move', 'meal_plan_remove',
       'pantry_add_items', 'pantry_delete_item', 'pantry_history', 'pantry_list', 'pantry_plan_for_recipe', 'pantry_record_usage', 'pantry_update_item',
-      'recipe_generate', 'recipe_get', 'recipe_note_add', 'recipe_note_delete', 'recipe_note_update', 'recipe_notes_list', 'recipe_save', 'recipes_cookable', 'recipes_search',
+      'recipe_adapt', 'recipe_generate', 'recipe_get', 'recipe_note_add', 'recipe_note_delete', 'recipe_note_update', 'recipe_notes_list', 'recipe_pairings', 'recipe_save', 'recipes_cookable', 'recipes_search',
     ]);
+    // A tool missing from TOOL_SCOPES is hidden from every OAuth client.
+    expect(Object.keys(TOOL_SCOPES).sort()).toEqual(Object.keys(byName).sort());
     for (const name of ['pantry_list', 'pantry_plan_for_recipe', 'grocery_list_get', 'meal_plan_get', 'recipes_search', 'recipes_cookable', 'recipe_get', 'pantry_history']) {
       expect(byName[name].annotations?.readOnlyHint).toBe(true);
     }

@@ -5,7 +5,7 @@ import { addDays, daysBetween, isoDate, parseIngredientLine } from '../text';
 import { normalizeRecipe } from './recipes';
 import { DESTRUCTIVE, IDEMPOTENT_WRITE, READ_ONLY, WRITE, type RegisterTools } from './context';
 
-const MEAL_TYPES = ['breakfast', 'lunch', 'dinner', 'snack'] as const;
+export const MEAL_TYPES = ['breakfast', 'lunch', 'dinner', 'snack'] as const;
 const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'use YYYY-MM-DD');
 const MAX_RANGE_DAYS = 31;
 const EXPECTED_REVISION = z.number().int().min(0).optional()
@@ -21,7 +21,7 @@ function entryView(entry: Record<string, unknown>) {
 }
 
 /** Normalize a 409 conflict's raw backend meal plan into snake_case agent format. */
-function formatMealPlanConflict(current: unknown): unknown {
+export function formatMealPlanConflict(current: unknown): unknown {
   if (!isRecord(current)) return current;
   const doc = current as Partial<MealPlanDocument>;
   const mealPlan = isRecord(doc.mealPlan) ? doc.mealPlan : {};
@@ -40,6 +40,30 @@ function formatMealPlanConflict(current: unknown): unknown {
     days,
     up_next: upNext,
   };
+}
+
+/**
+ * Grocery-list add ops for recipes' ingredients (merging duplicates), each
+ * noted with the recipe it came from. Capped at 100 ops per PATCH.
+ */
+export function groceryOpsForRecipes(recipes: Array<{ name?: unknown; ingredients?: unknown }>) {
+  return recipes.flatMap((recipe) => {
+    const name = String(recipe.name ?? 'Untitled');
+    const ingredients = Array.isArray(recipe.ingredients) ? recipe.ingredients.filter((line): line is string => typeof line === 'string') : [];
+    return ingredients.map((line) => {
+      const parsed = parseIngredientLine(line);
+      return {
+        op: 'add',
+        item: {
+          name: parsed.name,
+          ...(parsed.quantity ? { quantity: parsed.quantity } : {}),
+          ...(parsed.unit ? { unit: parsed.unit } : {}),
+          notes: `From: ${name}`.slice(0, 500),
+        },
+        mergeDuplicates: true,
+      };
+    });
+  }).slice(0, 100);
 }
 
 export const registerMealPlanTools: RegisterTools = (server, { user, recipes, now }) => {
@@ -109,22 +133,7 @@ export const registerMealPlanTools: RegisterTools = (server, { user, recipes, no
     let grocerySummary = '';
     let groceryPayload: Record<string, unknown> = {};
     if (add_to_grocery_list) {
-      const groceryOps = entries.flatMap((entry) => {
-        const snapshot = snapshots.get(entry.recipe_id)!;
-        return snapshot.ingredients.map((line) => {
-          const parsed = parseIngredientLine(line);
-          return {
-            op: 'add',
-            item: {
-              name: parsed.name,
-              ...(parsed.quantity ? { quantity: parsed.quantity } : {}),
-              ...(parsed.unit ? { unit: parsed.unit } : {}),
-              notes: `From: ${snapshot.name}`.slice(0, 500),
-            },
-            mergeDuplicates: true,
-          };
-        });
-      }).slice(0, 100);
+      const groceryOps = groceryOpsForRecipes(entries.map((entry) => snapshots.get(entry.recipe_id)!));
       if (groceryOps.length > 0) {
         const groceryPatch = await user.patchGroceryList(groceryOps);
         const merged = groceryPatch.results.filter((r) => r.merged).length;

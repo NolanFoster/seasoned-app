@@ -50,10 +50,18 @@ This document has two parts:
     on all write and admin/debug routes (`/api/nodes` writes, `/api/edges`
     writes, `/api/migrate-kv`, `/api/cleanup`, `/api/debug*`).
   - `recipe-app` and `clipper` forward auth headers on save/update/clip writes.
-- **`seasoned-mcp-worker`:** 27 tools (pantry, grocery, meal plan, recipes —
-  including `recipes_cookable`, `pantry_plan_for_recipe`, `recipe_save`, and
-  rate-limited `recipe_generate`), stateless Streamable HTTP, scope-filtered
-  tool discovery, and two-step pantry debits with idempotent confirms.
+- **`seasoned-mcp-worker`:** 30 tools (pantry, grocery, meal plan, recipes —
+  including `recipes_cookable`, `pantry_plan_for_recipe`, `recipe_save`), stateless
+  Streamable HTTP, scope-filtered tool discovery, and two-step pantry debits with
+  idempotent confirms.
+- **Recipe AI tools:** `recipe_generate`, `recipe_adapt`, `recipe_pairings` and
+  `meal_plan_generate` (two-step preview/apply via a KV-stored proposal) over
+  recipe-generation-worker. They share a 30-recipe hourly budget, apply the
+  user's saved allergies through the new `profile:read` scope (also added to
+  auth-worker's agent scopes), accept only allergens the safety gate verifies,
+  and report safety blocks as `safety_blocked`. `recipe_generate` now sends the
+  time limit as `maxCookTime`; it used to send `maxTimeMinutes`, which the worker
+  ignored.
   - Unit tests run against fake bindings.
   - Contract tests run against the real user-management-worker (including
     end-to-end scope enforcement).

@@ -1,0 +1,872 @@
+import { z } from 'zod';
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import { BackendError, type MealPlanDocument, type RecipeApi, type UserApi } from '../backend';
+import { fail, fromError, guard, type GuardOptions, isRecord, ok, ToolInputError } from '../result';
+import { addDays, isoDate, sha256 } from '../text';
+import { READ_ONLY, WRITE, type RegisterTools, type ToolContext } from './context';
+import { formatMealPlanConflict, groceryOpsForRecipes, MEAL_TYPES } from './meal-plan';
+import { normalizeRecipe } from './recipes';
+
+/**
+ * Recipe generation tools: generate, adapt, pair, and auto-fill a meal plan
+ * through recipe-generation-worker.
+ *
+ * Every tool here shares three safety rules:
+ * - The user's saved hard allergens (culinary profile, `profile:read`) are
+ *   merged with any the agent passes. The worker lets an explicit list replace
+ *   the profile's, so the merge has to happen here.
+ * - Allergens are canonicalized to the set the worker's safety gate enforces;
+ *   anything else is refused rather than silently left unchecked.
+ * - A recipe the worker's safety gates block comes back as a `safety_blocked`
+ *   error with the gate summaries, never as a generic rejection.
+ */
+
+/** Generated recipes per user per hour, shared by every generation tool. */
+export const GENERATION_UNITS_PER_HOUR = 30;
+/** Most meals meal_plan_generate creates in one call (one week of dinners). */
+export const MAX_PLAN_MEALS = 7;
+/** How long a meal plan proposal can be applied after it was previewed. */
+const PROPOSAL_TTL_SECONDS = 24 * 60 * 60;
+
+const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'use YYYY-MM-DD');
+const UUID = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i, 'use the proposal_id meal_plan_generate returned');
+const TRACE_ID = /^[A-Za-z0-9_-]{1,100}$/;
+
+/** The allergens recipe-generation-worker's safety gate checks (shared/culinary-profile.js HARD_ALLERGENS). */
+export const HARD_ALLERGENS = ['milk', 'eggs', 'fish', 'shellfish', 'tree_nuts', 'peanuts', 'wheat', 'soy', 'sesame'] as const;
+
+/**
+ * Common names mapped onto the canonical allergens. Ambiguous names map to
+ * every allergen they could mean, because over-excluding is the safe error.
+ */
+const ALLERGEN_ALIASES: Record<string, readonly string[]> = {
+  milk: ['milk'], dairy: ['milk'], lactose: ['milk'], 'cow milk': ['milk'],
+  egg: ['eggs'], eggs: ['eggs'],
+  fish: ['fish'], 'finfish': ['fish'],
+  shellfish: ['shellfish'], crustacean: ['shellfish'], crustaceans: ['shellfish'], mollusk: ['shellfish'], mollusks: ['shellfish'],
+  seafood: ['fish', 'shellfish'],
+  'tree nut': ['tree_nuts'], 'tree nuts': ['tree_nuts'], treenuts: ['tree_nuts'],
+  nut: ['tree_nuts', 'peanuts'], nuts: ['tree_nuts', 'peanuts'],
+  peanut: ['peanuts'], peanuts: ['peanuts'], groundnut: ['peanuts'], groundnuts: ['peanuts'],
+  wheat: ['wheat'], gluten: ['wheat'],
+  soy: ['soy'], soya: ['soy'], soybean: ['soy'], soybeans: ['soy'],
+  sesame: ['sesame'], 'sesame seed': ['sesame'], 'sesame seeds': ['sesame'],
+};
+
+function allergenKey(value: string): string {
+  return value.trim().toLowerCase().replace(/[\s_-]+/g, ' ');
+}
+
+/**
+ * Canonical hard allergens for the safety gate. Unknown names are refused:
+ * the gate would accept them but could not check them, which is worse than an
+ * error the agent can act on.
+ */
+export function canonicalAllergens(values: readonly string[] | undefined): string[] {
+  if (!values || values.length === 0) return [];
+  const result = new Set<string>();
+  const unknown: string[] = [];
+  for (const value of values) {
+    const mapped = ALLERGEN_ALIASES[allergenKey(value)];
+    if (mapped) mapped.forEach((allergen) => result.add(allergen));
+    else unknown.push(value);
+  }
+  if (unknown.length > 0) {
+    throw new ToolInputError(
+      `Unrecognized allergen(s): ${unknown.join(', ')}. Hard allergen checks cover ${HARD_ALLERGENS.join(', ')} `
+        + '(common names such as dairy, gluten, nuts, and seafood are accepted). '
+        + 'Put any other food to avoid in exclude_ingredients; that is a best-effort request, not a verified safety check.',
+      { unrecognized: unknown, supported: HARD_ALLERGENS },
+    );
+  }
+  return [...result];
+}
+
+/** A saved profile allergen: canonical when known, kept as-is otherwise (the user chose it). */
+function profileAllergens(values: unknown): string[] {
+  if (!Array.isArray(values)) return [];
+  const result = new Set<string>();
+  for (const value of values) {
+    if (typeof value !== 'string' || !value.trim()) continue;
+    const mapped = ALLERGEN_ALIASES[allergenKey(value)];
+    if (mapped) mapped.forEach((allergen) => result.add(allergen));
+    else result.add(value.trim().toLowerCase().replace(/[\s-]+/g, '_'));
+  }
+  return [...result];
+}
+
+/** Diet tags as the worker spells them ("gluten-free" -> "gluten_free"). */
+export function dietTags(values: readonly string[] | undefined): string[] | undefined {
+  if (!values) return undefined;
+  return [...new Set(values.map((value) => value.trim().toLowerCase().replace(/[\s-]+/g, '_')).filter(Boolean))];
+}
+
+/** Input fields every generation tool shares, in the snake_case the other tools use. */
+const CONSTRAINTS = {
+  dietary: z.array(z.string().trim().min(1).max(60)).max(10).optional()
+    .describe('Diet tags, e.g. ["vegetarian", "gluten_free"]. Replaces the diet saved in the user\'s profile for this request.'),
+  allergens: z.array(z.string().trim().min(1).max(60)).max(15).optional()
+    .describe(`Hard allergens to strictly exclude, verified by a safety check: ${HARD_ALLERGENS.join(', ')} (or common names like dairy, gluten, nuts). Added to the allergens saved in the user's profile, never replacing them.`),
+  exclude_ingredients: z.array(z.string().trim().min(1).max(80)).max(20).optional()
+    .describe('Other foods to leave out (best effort, not a verified safety check), e.g. ["cilantro", "mushrooms"]'),
+  cuisine: z.string().trim().min(1).max(80).optional(),
+  max_time_minutes: z.number().int().min(5).max(480).optional().describe('Maximum total cooking time in minutes'),
+  servings: z.number().int().min(1).max(24).optional(),
+  equipment: z.array(z.string().trim().min(1).max(40)).max(12).optional()
+    .describe('Only use this equipment, e.g. ["stovetop", "air_fryer"]'),
+  skill_level: z.enum(['beginner', 'intermediate', 'advanced']).optional(),
+  spice_level: z.number().int().min(0).max(5).optional().describe('Target heat, 0 (none) to 5 (very hot)'),
+  use_profile: z.boolean().default(true)
+    .describe('Apply the user\'s saved culinary profile: allergies, diet, equipment and defaults (needs profile:read; default true)'),
+};
+
+type ConstraintArgs = {
+  dietary?: string[];
+  allergens?: string[];
+  exclude_ingredients?: string[];
+  cuisine?: string;
+  max_time_minutes?: number;
+  servings?: number;
+  equipment?: string[];
+  skill_level?: 'beginner' | 'intermediate' | 'advanced';
+  spice_level?: number;
+  use_profile: boolean;
+};
+
+/** A recipe the agent passes inline, e.g. one recipe_generate just produced. */
+const RECIPE_INPUT = z.object({
+  name: z.string().trim().min(1).max(200),
+  ingredients: z.array(z.string().trim().min(1).max(300)).min(1).max(100),
+  instructions: z.array(z.string().trim().min(1).max(2000)).max(100).optional(),
+  description: z.string().trim().max(2000).optional(),
+  recipe_yield: z.union([z.string().trim().min(1).max(80), z.number().positive().max(200)]).optional(),
+  cuisine: z.string().trim().max(80).optional(),
+});
+
+interface ProfileContext {
+  /** The profile to send to the worker (no user id or timestamps), or null. */
+  profile: Record<string, unknown> | null;
+  /** Hard allergens saved on the profile. */
+  allergens: string[];
+  /** Why the profile was not applied, when it was asked for and not applied. */
+  note?: string;
+}
+
+/**
+ * Load the saved culinary profile. A missing scope or a disabled feature is a
+ * known state reported back to the agent; any other failure stops generation,
+ * because generating without allergies the user saved would be unsafe.
+ */
+async function loadProfile(user: UserApi, useProfile: boolean): Promise<ProfileContext> {
+  if (!useProfile) return { profile: null, allergens: [] };
+  try {
+    const raw = await user.getCulinaryProfile();
+    const { user_id: _userId, created_at: _created, updated_at: _updated, ...profile } = raw;
+    return { profile, allergens: profileAllergens(profile.hard_allergens ?? profile.hardAllergens) };
+  } catch (error) {
+    if (error instanceof BackendError && error.status === 401) throw error;
+    if (error instanceof BackendError && error.status === 403) {
+      return {
+        profile: null,
+        allergens: [],
+        note: 'The user\'s saved allergies and diet were NOT applied: this connection lacks the profile:read scope. Ask the user about allergies and pass them in allergens.',
+      };
+    }
+    if (error instanceof BackendError && error.status === 404) {
+      return { profile: null, allergens: [], note: 'Culinary profiles are not enabled on this deployment; only the allergens passed in were applied.' };
+    }
+    if (error instanceof BackendError) {
+      throw new ToolInputError(
+        'Could not read the user\'s saved culinary profile, so their saved allergies could not be applied. Retry, or set use_profile: false and pass allergens explicitly.',
+        undefined,
+        'unavailable',
+      );
+    }
+    throw error;
+  }
+}
+
+/** The worker's camelCase constraint fields, with saved and explicit allergens merged. */
+function constraintBody(args: ConstraintArgs, profile: ProfileContext): Record<string, unknown> {
+  const hardAllergens = [...new Set([...profile.allergens, ...canonicalAllergens(args.allergens)])];
+  const dietary = dietTags(args.dietary);
+  return {
+    ...(profile.profile ? { culinaryProfile: profile.profile } : {}),
+    // Always sent, even when empty, so the worker's merge rules see one list.
+    hardAllergens,
+    ...(dietary ? { dietary } : {}),
+    ...(args.exclude_ingredients ? { excludeIngredients: args.exclude_ingredients } : {}),
+    ...(args.cuisine ? { cuisine: args.cuisine } : {}),
+    ...(args.max_time_minutes ? { maxCookTime: args.max_time_minutes } : {}),
+    ...(args.servings ? { servings: args.servings } : {}),
+    ...(args.equipment ? { equipment: args.equipment } : {}),
+    ...(args.skill_level ? { skillLevel: args.skill_level } : {}),
+    ...(args.spice_level !== undefined ? { spiceLevel: args.spice_level } : {}),
+  };
+}
+
+function hasExplicitConstraint(args: ConstraintArgs): boolean {
+  return Boolean(
+    args.dietary?.length || args.allergens?.length || args.exclude_ingredients?.length || args.cuisine
+      || args.max_time_minutes || args.servings || args.equipment?.length || args.skill_level || args.spice_level !== undefined,
+  );
+}
+
+/**
+ * Charge `units` generated recipes against the user's hourly budget in
+ * OAUTH_KV (when bound). A fixed window per UTC hour; KV is eventually
+ * consistent, so this caps cost rather than guaranteeing an exact count.
+ */
+async function chargeGenerationBudget(ctx: ToolContext, units: number): Promise<{ allowed: true; remaining: number } | { allowed: false; result: CallToolResult }> {
+  const kv = ctx.env.OAUTH_KV;
+  if (!kv) return { allowed: true, remaining: GENERATION_UNITS_PER_HOUR };
+  const now = ctx.now();
+  const hourBucket = now.toISOString().slice(0, 13); // YYYY-MM-DDTHH
+  const userHash = (await sha256(ctx.userId)).slice(0, 24);
+  const key = `rl:generation:${userHash}:${hourBucket}`;
+  const used = Number.parseInt((await kv.get(key)) ?? '0', 10) || 0;
+  if (used + units > GENERATION_UNITS_PER_HOUR) {
+    const remaining = Math.max(0, GENERATION_UNITS_PER_HOUR - used);
+    const retryAfterMinutes = 60 - now.getUTCMinutes();
+    return {
+      allowed: false,
+      result: fail(
+        `Recipe generation limit reached: ${GENERATION_UNITS_PER_HOUR} recipes per hour, ${remaining} left this hour and this request needs ${units}. `
+          + `Try again in about ${retryAfterMinutes} minute(s)${remaining > 0 ? ' or ask for fewer recipes' : ''}.`,
+        { limit: GENERATION_UNITS_PER_HOUR, window: '1h', remaining, requested: units, retry_after_minutes: retryAfterMinutes },
+        'rate_limited',
+      ),
+    };
+  }
+  await kv.put(key, String(used + units), { expirationTtl: 3600 });
+  return { allowed: true, remaining: GENERATION_UNITS_PER_HOUR - used - units };
+}
+
+const SAFETY_CODES: Record<string, string> = {
+  ALLERGEN_SAFETY_BLOCK: 'allergen safety',
+  PROCESS_SAFETY_BLOCK: 'food-process safety',
+  RECIPE_QUALITY_BLOCK: 'recipe quality',
+  RECIPE_REMEDIATION_ABSTAIN: 'safety',
+};
+
+/** A 422 from the worker's safety gates, as an error the agent can explain and act on. */
+function safetyBlocked(error: BackendError): CallToolResult | null {
+  const code = typeof error.body?.code === 'string' ? error.body.code : '';
+  if (error.status !== 422 || !SAFETY_CODES[code]) return null;
+  const body = error.body ?? {};
+  return fail(
+    `The generated recipe was withheld because it failed ${SAFETY_CODES[code]} checks (${code}). Nothing unsafe was returned. `
+      + 'Try different ingredients or constraints; retrying unchanged may be blocked again.',
+    {
+      safety_code: code,
+      ...(body.allergenSummary !== undefined ? { allergen_summary: body.allergenSummary } : {}),
+      ...(body.processSafetySummary !== undefined ? { process_safety_summary: body.processSafetySummary } : {}),
+      ...(body.qualityBar !== undefined ? { quality_bar: body.qualityBar } : {}),
+      ...(body.violations !== undefined ? { violations: body.violations } : {}),
+    },
+    'safety_blocked',
+  );
+}
+
+/** guard(), plus the worker's safety blocks mapped to `safety_blocked`. */
+function generationGuard(run: () => Promise<CallToolResult>, options?: GuardOptions): Promise<CallToolResult> {
+  return guard(async () => {
+    try {
+      return await run();
+    } catch (error) {
+      if (error instanceof BackendError) {
+        const blocked = safetyBlocked(error);
+        if (blocked) return blocked;
+      }
+      throw error;
+    }
+  }, options);
+}
+
+/** Safety and provenance metadata the worker attaches, passed through verbatim. */
+function safetyFields(recipe: Record<string, unknown>, response: Record<string, unknown> = {}) {
+  const pick = (...values: unknown[]) => values.find((value) => value !== undefined && value !== null);
+  const allergen = pick(recipe.allergenSummary, response.allergenSummary);
+  const process = pick(response.processSafetySummary, recipe.processSafetySummary);
+  const uncertainty = pick(response.uncertaintySummary, recipe.uncertaintySummary);
+  const constraints = pick(response.appliedConstraints, recipe.appliedConstraints);
+  const review = pick(response.reviewRequired, recipe.reviewRequired);
+  return {
+    ...(allergen !== undefined ? { allergen_summary: allergen } : {}),
+    ...(process !== undefined ? { process_safety_summary: process } : {}),
+    ...(uncertainty !== undefined ? { uncertainty_summary: uncertainty } : {}),
+    ...(constraints !== undefined ? { applied_constraints: constraints } : {}),
+    ...(review === true ? { review_required: true } : {}),
+  };
+}
+
+interface PantryContext {
+  items: Array<{ name: string; quantity: number | null; unit: string | null; expiresOn: string | null }>;
+  note?: string;
+}
+
+const NO_PANTRY: PantryContext = { items: [] };
+
+/** Non-expired, in-stock pantry items for the worker, expiring first. */
+async function loadPantry(ctx: ToolContext): Promise<PantryContext> {
+  try {
+    const today = isoDate(0, ctx.now());
+    const pantry = await ctx.user.listPantry();
+    const items = pantry
+      .filter((item) => (!item.expires_on || item.expires_on >= today) && (item.quantity === null || item.quantity > 0))
+      .sort((a, b) => (a.expires_on ?? '9999-12-31').localeCompare(b.expires_on ?? '9999-12-31'))
+      .slice(0, 50)
+      .map((item) => ({ name: item.name, quantity: item.quantity, unit: item.unit, expiresOn: item.expires_on }));
+    return { items };
+  } catch (error) {
+    if (error instanceof BackendError && error.status === 403) {
+      return { items: [], note: 'pantry:read scope not granted; generated without pantry context.' };
+    }
+    throw error;
+  }
+}
+
+interface BaseRecipe {
+  id?: string;
+  name: string;
+  description: string;
+  ingredients: string[];
+  instructions: string[];
+  servings?: string;
+  prepTime?: string;
+  cookTime?: string;
+  cuisine?: string;
+}
+
+/** The base recipe for adapt and pairings: a catalog id or an inline recipe. */
+async function resolveBaseRecipe(recipes: RecipeApi, recipeId: string | undefined, inline: z.infer<typeof RECIPE_INPUT> | undefined): Promise<BaseRecipe> {
+  if (Boolean(recipeId) === Boolean(inline)) {
+    throw new ToolInputError('Give exactly one of recipe_id (a catalog recipe) or recipe (an inline recipe, e.g. from recipe_generate).');
+  }
+  if (recipeId) {
+    const recipe = normalizeRecipe(recipeId, await recipes.get(recipeId));
+    if (recipe.ingredients.length === 0) {
+      throw new ToolInputError(`Recipe ${recipeId} has no ingredients to work from; pass the recipe inline instead.`);
+    }
+    return {
+      id: recipe.id,
+      name: recipe.name,
+      description: recipe.description,
+      ingredients: recipe.ingredients,
+      instructions: recipe.instructions,
+      ...(recipe.recipe_yield !== null ? { servings: String(recipe.recipe_yield) } : {}),
+      ...(recipe.prep_time ? { prepTime: recipe.prep_time } : {}),
+      ...(recipe.cook_time ? { cookTime: recipe.cook_time } : {}),
+    };
+  }
+  const recipe = inline!;
+  return {
+    name: recipe.name,
+    description: recipe.description ?? '',
+    ingredients: recipe.ingredients,
+    instructions: recipe.instructions ?? [],
+    ...(recipe.recipe_yield !== undefined ? { servings: String(recipe.recipe_yield) } : {}),
+    ...(recipe.cuisine ? { cuisine: recipe.cuisine } : {}),
+  };
+}
+
+function minutes(value: unknown): number | null {
+  const number = Number(value);
+  return Number.isFinite(number) && number >= 0 ? Math.round(number) : null;
+}
+
+function textLines(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map((entry) => (typeof entry === 'string' ? entry : isRecord(entry) ? String(entry.text ?? entry.name ?? '') : ''))
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+/**
+ * The copy of a generated recipe stored on a meal plan entry. Same shape the
+ * app stores for auto-filled meals (useFillMealPlan), so it renders and builds
+ * grocery lists like any other entry.
+ */
+function planSnapshot(raw: Record<string, unknown>): Record<string, unknown> {
+  const recipe = normalizeRecipe(`ai-${crypto.randomUUID()}`, raw);
+  const snapshot: Record<string, unknown> = {
+    id: recipe.id,
+    source: 'ai_generated',
+    name: recipe.name,
+    description: recipe.description,
+    image: recipe.image,
+    prep_time: recipe.prep_time,
+    cook_time: recipe.cook_time,
+    total_time: (raw.totalTime ?? raw.total_time ?? null) as string | null,
+    recipe_yield: recipe.recipe_yield,
+    cuisine: typeof raw.cuisine === 'string' ? raw.cuisine : '',
+    dietary: Array.isArray(raw.dietary) ? raw.dietary.filter((tag) => typeof tag === 'string') : [],
+    ingredients: recipe.ingredients,
+    instructions: recipe.instructions,
+    appliedConstraints: raw.appliedConstraints ?? null,
+    allergenSummary: raw.allergenSummary ?? null,
+    processSafetySummary: raw.processSafetySummary ?? null,
+  };
+  // user-management-worker caps an entry at 32,000 characters; the recipe
+  // itself matters more than its metadata if it is close to the cap.
+  if (JSON.stringify(snapshot).length > 30_000) {
+    snapshot.appliedConstraints = null;
+    snapshot.processSafetySummary = null;
+  }
+  return snapshot;
+}
+
+/** What agents see of a generated plan recipe (no image or internal metadata). */
+function planRecipeView(snapshot: Record<string, unknown>) {
+  return {
+    name: snapshot.name,
+    description: snapshot.description,
+    prep_time: snapshot.prep_time,
+    cook_time: snapshot.cook_time,
+    recipe_yield: snapshot.recipe_yield,
+    ingredients: snapshot.ingredients,
+    instructions: snapshot.instructions,
+    ...(snapshot.allergenSummary ? { allergen_summary: snapshot.allergenSummary } : {}),
+  };
+}
+
+interface StoredMeal {
+  date: string;
+  meal_type: (typeof MEAL_TYPES)[number];
+  recipe: Record<string, unknown>;
+}
+
+interface StoredProposal {
+  created_at: string;
+  meals: StoredMeal[];
+  /** Slot keys ("YYYY-MM-DD::mealType") already placed on the plan. */
+  applied_slots: string[];
+}
+
+const slotKey = (meal: { date: string; meal_type: string }) => `${meal.date}::${meal.meal_type}`;
+
+async function proposalKey(userId: string, proposalId: string): Promise<string> {
+  return `mpgen:${(await sha256(userId)).slice(0, 24)}:${proposalId.toLowerCase()}`;
+}
+
+async function saveProposal(kv: KVNamespace, key: string, proposal: StoredProposal): Promise<void> {
+  await kv.put(key, JSON.stringify(proposal), { expirationTtl: PROPOSAL_TTL_SECONDS });
+}
+
+interface PlacedMeal {
+  date: string;
+  meal_type: string;
+  name: unknown;
+}
+
+interface ApplyResult {
+  revision: number;
+  added: Array<PlacedMeal & { entry_id: string | undefined }>;
+  skipped_occupied?: PlacedMeal[];
+  already_applied?: PlacedMeal[];
+  grocery_revision?: number;
+  grocery_items_added?: number;
+  grocery_items_merged?: number;
+  grocery_error?: string;
+}
+
+/**
+ * Put proposal meals on the plan. Slots that filled up since the preview are
+ * skipped, not doubled up; slots this proposal already placed are reported,
+ * so a retried apply never adds a meal twice.
+ */
+async function applyProposal(
+  ctx: ToolContext,
+  proposal: StoredProposal,
+  store: { kv: KVNamespace; key: string } | null,
+  options: { slots?: Array<{ date: string; meal_type: string }>; expected_revision?: number; add_to_grocery_list: boolean },
+): Promise<ApplyResult> {
+  let meals = proposal.meals;
+  if (options.slots) {
+    const wanted = new Set(options.slots.map(slotKey));
+    const unknown = [...wanted].filter((key) => !meals.some((meal) => slotKey(meal) === key));
+    if (unknown.length > 0) {
+      throw new ToolInputError(`These slots are not in the proposal: ${unknown.join(', ')}.`, { proposal_slots: meals.map(slotKey) });
+    }
+    meals = meals.filter((meal) => wanted.has(slotKey(meal)));
+  }
+
+  const alreadyApplied = meals.filter((meal) => proposal.applied_slots.includes(slotKey(meal)));
+  const pending = meals.filter((meal) => !proposal.applied_slots.includes(slotKey(meal)));
+
+  const plan: MealPlanDocument = await ctx.user.getMealPlan();
+  const occupied = pending.filter((meal) => (plan.mealPlan[meal.date]?.[meal.meal_type] ?? []).length > 0);
+  const toAdd = pending.filter((meal) => !occupied.includes(meal));
+
+  let revision = plan.revision;
+  const added: ApplyResult['added'] = [];
+  let grocery: Pick<ApplyResult, 'grocery_revision' | 'grocery_items_added' | 'grocery_items_merged' | 'grocery_error'> = {};
+  if (toAdd.length > 0) {
+    // The revision read above guards the occupancy check: if the plan moves
+    // before this write, nothing is applied and the agent retries.
+    const { document, results } = await ctx.user.patchMealPlan(
+      toAdd.map((meal) => ({ op: 'add', date: meal.date, mealType: meal.meal_type, recipe: meal.recipe })),
+      options.expected_revision ?? plan.revision,
+    );
+    revision = document.revision;
+    toAdd.forEach((meal, index) => added.push({ entry_id: results[index]?.ids?.[0], date: meal.date, meal_type: meal.meal_type, name: meal.recipe.name }));
+
+    proposal.applied_slots = [...new Set([...proposal.applied_slots, ...toAdd.map(slotKey)])];
+    if (store) await saveProposal(store.kv, store.key, proposal);
+
+    if (options.add_to_grocery_list) {
+      // The meals are on the plan by now, so a grocery failure is reported
+      // rather than thrown: a retry must not look like the plan write failed.
+      try {
+        const groceryOps = groceryOpsForRecipes(toAdd.map((meal) => meal.recipe));
+        if (groceryOps.length > 0) {
+          const patched = await ctx.user.patchGroceryList(groceryOps);
+          const merged = patched.results.filter((result) => result.merged).length;
+          grocery = { grocery_revision: patched.document.revision, grocery_items_added: groceryOps.length - merged, grocery_items_merged: merged };
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'unknown error';
+        grocery = { grocery_error: `Meals were planned, but adding their ingredients to the grocery list failed (${message}). Call grocery_build_from_plan to add them.` };
+      }
+    }
+  }
+
+  return {
+    revision,
+    added,
+    ...(occupied.length ? { skipped_occupied: occupied.map((meal) => ({ date: meal.date, meal_type: meal.meal_type, name: meal.recipe.name })) } : {}),
+    ...(alreadyApplied.length ? { already_applied: alreadyApplied.map((meal) => ({ date: meal.date, meal_type: meal.meal_type, name: meal.recipe.name })) } : {}),
+    ...grocery,
+  };
+}
+
+function applySummary(result: ApplyResult): string {
+  const parts = [`Planned ${result.added.length} generated meal(s).`];
+  if (result.skipped_occupied?.length) parts.push(`Skipped ${result.skipped_occupied.length} slot(s) that already have a meal.`);
+  if (result.already_applied?.length) parts.push(`${result.already_applied.length} meal(s) were already on the plan from this proposal.`);
+  if (typeof result.grocery_items_added === 'number') parts.push(`Added ${result.grocery_items_added} and merged ${result.grocery_items_merged} grocery item(s).`);
+  if (result.grocery_error) parts.push(result.grocery_error);
+  return parts.join(' ');
+}
+
+/** Adds a proposal id to an error so the agent can retry applying without generating again. */
+function withProposalId(result: CallToolResult, proposalId: string): CallToolResult {
+  const structured = { ...(result.structuredContent ?? {}), proposal_id: proposalId };
+  const note = `The generated meals are kept: retry with proposal_id ${proposalId} instead of generating again.`;
+  const [first, ...rest] = result.content;
+  const text = first && first.type === 'text' ? `${first.text.split('\n\n')[0]} ${note}\n\n${JSON.stringify(structured)}` : note;
+  return { ...result, content: [{ type: 'text', text }, ...rest], structuredContent: structured };
+}
+
+export const registerGenerationTools: RegisterTools = (server, ctx) => {
+  const { env, userId, user, recipes, now } = ctx;
+
+  server.registerTool('recipe_generate', {
+    title: 'Generate a new recipe',
+    description: `Generate a custom recipe with Seasoned's recipe AI (counts 1 toward ${GENERATION_UNITS_PER_HOUR} generated recipes per hour per user). `
+      + 'Applies the user\'s saved allergies and diet, optionally builds on pantry items (expiring first), and passes allergen and food-safety checks. '
+      + 'Does not save: show the user the recipe, then call recipe_save with generation_trace_id set to trace_id if they want to keep it.',
+    inputSchema: {
+      recipe_name: z.string().trim().min(1).max(200).optional().describe('Dish name or idea, e.g. "spicy miso ramen"'),
+      ingredients: z.array(z.string().trim().min(1).max(100)).min(1).max(30).optional().describe('Specific ingredients to build around'),
+      use_pantry: z.boolean().default(true).describe('Include current non-expired pantry items and prioritize expiring items (default true)'),
+      meal_type: z.enum(MEAL_TYPES).optional(),
+      ...CONSTRAINTS,
+    },
+    annotations: { ...WRITE, openWorldHint: false },
+  }, (args) => generationGuard(async () => {
+    const { recipe_name, ingredients, use_pantry, meal_type } = args;
+    if (!recipe_name && (!ingredients || ingredients.length === 0) && !use_pantry) {
+      throw new ToolInputError('Give recipe_name, ingredients, or set use_pantry: true.');
+    }
+    canonicalAllergens(args.allergens); // refuse unknown allergens before spending budget
+
+    const [profile, pantry] = await Promise.all([
+      loadProfile(user, args.use_profile),
+      use_pantry ? loadPantry(ctx) : Promise.resolve(NO_PANTRY),
+    ]);
+    const effectiveIngredients = ingredients && ingredients.length > 0
+      ? ingredients
+      : (!recipe_name && pantry.items.length > 0 ? pantry.items.slice(0, 8).map((item) => item.name) : undefined);
+    if (!recipe_name && (!effectiveIngredients || effectiveIngredients.length === 0)) {
+      throw new ToolInputError('Pantry is empty; provide recipe_name or ingredients to generate a recipe.');
+    }
+
+    const budget = await chargeGenerationBudget(ctx, 1);
+    if (!budget.allowed) return budget.result;
+
+    const generated = await recipes.generate({
+      ...(recipe_name ? { recipeName: recipe_name } : {}),
+      ...(effectiveIngredients ? { ingredients: effectiveIngredients } : {}),
+      usePantry: pantry.items.length > 0,
+      prioritizeExpiring: pantry.items.length > 0,
+      ...(pantry.items.length > 0 ? { pantryIngredients: pantry.items } : {}),
+      ...(meal_type ? { mealType: meal_type } : {}),
+      ...constraintBody(args, profile),
+    });
+
+    const rawRecipe = isRecord(generated.recipe) ? generated.recipe : generated;
+    const recipe = normalizeRecipe(String(rawRecipe.id ?? 'generated'), rawRecipe);
+    const traceId = [generated.traceId, rawRecipe.traceId].find((value) => typeof value === 'string' && TRACE_ID.test(value)) as string | undefined;
+    const notes = [profile.note, pantry.note].filter(Boolean) as string[];
+
+    return ok(
+      `Generated "${recipe.name}" (${recipe.ingredients.length} ingredient(s), ${recipe.instructions.length} step(s)). Call recipe_save if the user wants to keep it.`
+        + (profile.note ? ` Note: ${profile.note}` : ''),
+      {
+        recipe,
+        remaining_this_hour: budget.remaining,
+        ...(traceId ? { trace_id: traceId } : {}),
+        ...(notes.length ? { note: notes.join(' ') } : {}),
+        ...safetyFields(rawRecipe, generated),
+      },
+    );
+  }));
+
+  server.registerTool('recipe_adapt', {
+    title: 'Adapt a recipe',
+    description: 'Rewrite an existing recipe for dietary needs, allergens, servings, time, equipment or skill while keeping the dish recognizable. '
+      + 'Takes a catalog recipe_id or an inline recipe (e.g. one recipe_generate returned). Returns the adapted recipe with each substitution and why. '
+      + `Counts 1 toward ${GENERATION_UNITS_PER_HOUR} generated recipes per hour. Does not save or change the original: call recipe_save to keep the adaptation, or recipe_note_add to record the tweak on the original.`,
+    inputSchema: {
+      recipe_id: z.string().trim().min(1).max(200).optional().describe('Catalog recipe id from recipes_search, recipes_cookable or recipe_get'),
+      recipe: RECIPE_INPUT.optional().describe('An inline recipe to adapt instead of a catalog id'),
+      preserve: z.array(z.string().trim().min(1).max(80)).max(10).optional()
+        .describe('What must stay the same, e.g. ["crispy skin", "the sauce"]'),
+      ...CONSTRAINTS,
+    },
+    annotations: { ...WRITE, openWorldHint: false },
+  }, (args) => generationGuard(async () => {
+    canonicalAllergens(args.allergens);
+    const [base, profile] = await Promise.all([
+      resolveBaseRecipe(recipes, args.recipe_id, args.recipe),
+      loadProfile(user, args.use_profile),
+    ]);
+    if (!hasExplicitConstraint(args) && !args.preserve?.length && !profile.profile) {
+      throw new ToolInputError('Say what to adapt for: give at least one of dietary, allergens, exclude_ingredients, servings, max_time_minutes, equipment, skill_level, spice_level or cuisine.');
+    }
+
+    const budget = await chargeGenerationBudget(ctx, 1);
+    if (!budget.allowed) return budget.result;
+
+    const response = await recipes.adapt({
+      baseRecipe: base,
+      ...constraintBody(args, profile),
+      ...(args.preserve ? { preserve: args.preserve } : {}),
+    });
+    const rawRecipe = isRecord(response.recipe) ? response.recipe : {};
+    const recipe = normalizeRecipe(String(rawRecipe.id ?? `adapted-${base.id ?? 'recipe'}`), rawRecipe);
+    const substitutions = Array.isArray(rawRecipe.substitutions)
+      ? rawRecipe.substitutions.filter(isRecord).map((sub) => ({ from: String(sub.from ?? ''), to: String(sub.to ?? ''), reason: String(sub.reason ?? '') }))
+      : [];
+    const adaptationNotes = textLines(rawRecipe.adaptationNotes);
+
+    return ok(
+      `Adapted "${base.name}" into "${recipe.name}" with ${substitutions.length} substitution(s). Call recipe_save if the user wants to keep it.`
+        + (profile.note ? ` Note: ${profile.note}` : ''),
+      {
+        recipe,
+        adapted_from: base.id ?? null,
+        substitutions,
+        adaptation_notes: adaptationNotes,
+        remaining_this_hour: budget.remaining,
+        ...(profile.note ? { note: profile.note } : {}),
+        ...safetyFields(rawRecipe, response),
+      },
+    );
+  }));
+
+  server.registerTool('recipe_pairings', {
+    title: 'Suggest sides for a dish',
+    description: 'Suggest a complete meal around a dish: a vegetable side, a starch and a sauce, each a short recipe with ingredients and steps, '
+      + 'chosen to suit the dish and excluding the user\'s allergens. Takes a catalog recipe_id or an inline recipe. '
+      + `Counts 1 toward ${GENERATION_UNITS_PER_HOUR} generated recipes per hour.`,
+    inputSchema: {
+      recipe_id: z.string().trim().min(1).max(200).optional().describe('Catalog recipe id of the main dish'),
+      recipe: RECIPE_INPUT.optional().describe('An inline main dish instead of a catalog id'),
+      allergens: CONSTRAINTS.allergens,
+      use_profile: CONSTRAINTS.use_profile,
+    },
+    annotations: { ...READ_ONLY, idempotentHint: false },
+  }, (args) => generationGuard(async () => {
+    const explicit = canonicalAllergens(args.allergens);
+    const [base, profile] = await Promise.all([
+      resolveBaseRecipe(recipes, args.recipe_id, args.recipe),
+      loadProfile(user, args.use_profile),
+    ]);
+
+    const budget = await chargeGenerationBudget(ctx, 1);
+    if (!budget.allowed) return budget.result;
+
+    const hardAllergens = [...new Set([...profile.allergens, ...explicit])];
+    const response = await recipes.pairings({
+      heroRecipe: base,
+      hardAllergens,
+      ...(profile.profile ? { culinaryProfile: profile.profile } : {}),
+    });
+    const sides = (Array.isArray(response.sides) ? response.sides : []).filter(isRecord).map((side) => ({
+      type: String(side.type ?? 'side'),
+      name: String(side.name ?? 'Side'),
+      description: String(side.description ?? ''),
+      prep_minutes: minutes(side.prepMinutes),
+      cook_minutes: minutes(side.cookMinutes),
+      ingredients: textLines(side.ingredients),
+      instructions: textLines(side.instructions),
+    }));
+
+    return ok(
+      `${sides.length} pairing(s) for "${base.name}": ${sides.map((side) => side.name).join(', ') || 'none'}.`
+        + (profile.note ? ` Note: ${profile.note}` : ''),
+      {
+        main_dish: base.name,
+        sides,
+        method: response.method === 'curated' ? 'curated' : 'generated',
+        excluded_allergens: Array.isArray(response.hardAllergens) ? response.hardAllergens : hardAllergens,
+        remaining_this_hour: budget.remaining,
+        ...(profile.note ? { note: profile.note } : {}),
+      },
+    );
+  }));
+
+  server.registerTool('meal_plan_generate', {
+    title: 'Auto-fill the meal plan',
+    description: `Fill empty meal plan slots with newly generated recipes (at most ${MAX_PLAN_MEALS} per call; each counts toward ${GENERATION_UNITS_PER_HOUR} generated recipes per hour). `
+      + 'Two-step: by default it only previews, returning the recipes and a proposal_id; show the user, then call again with proposal_id (and optionally a subset of slots) to put them on the plan without generating again. '
+      + 'Set apply: true to generate and plan in one call. Slots that already have a meal are never overwritten. '
+      + 'Generated recipes live on the plan only (recipe_get cannot read them); call recipe_save for any the user wants in their catalog.',
+    inputSchema: {
+      proposal_id: UUID.optional().describe('Apply a previewed proposal; generation inputs are ignored'),
+      slots: z.array(z.object({ date: DATE, meal_type: z.enum(MEAL_TYPES) })).min(1).max(MAX_PLAN_MEALS).optional()
+        .describe('With proposal_id: apply only these slots of the proposal'),
+      from: DATE.optional().describe('First day to fill (YYYY-MM-DD), default today'),
+      days: z.number().int().min(1).max(7).default(7).describe('How many days from `from` to consider (1–7, default 7)'),
+      meal_types: z.array(z.enum(MEAL_TYPES)).min(1).max(4).default(['dinner']).describe('Which meals to fill (default ["dinner"])'),
+      max_meals: z.number().int().min(1).max(MAX_PLAN_MEALS).default(MAX_PLAN_MEALS)
+        .describe(`Generate at most this many meals, earliest empty slots first (1–${MAX_PLAN_MEALS})`),
+      use_pantry: z.boolean().default(false).describe('Build meals around pantry items, expiring first (default false)'),
+      apply: z.boolean().default(false).describe('Put the generated meals on the plan in this call instead of previewing'),
+      add_to_grocery_list: z.boolean().default(false).describe('When meals are placed on the plan, also add their ingredients to the grocery list'),
+      expected_revision: z.number().int().min(0).optional()
+        .describe('The plan revision you last read; if the plan has changed since, nothing is placed and the current plan is returned'),
+      ...CONSTRAINTS,
+    },
+    annotations: { ...WRITE, openWorldHint: false },
+  }, (args) => generationGuard(async () => {
+    const kv = env.OAUTH_KV;
+
+    if (args.proposal_id) {
+      if (!kv) throw new ToolInputError('Meal plan proposals are not available on this deployment; call with apply: true instead.', undefined, 'unavailable');
+      const key = await proposalKey(userId, args.proposal_id);
+      const stored = await kv.get(key);
+      if (!stored) {
+        throw new ToolInputError('That proposal has expired or does not exist. Generate a new one (call without proposal_id).', undefined, 'not_found');
+      }
+      const proposal = JSON.parse(stored) as StoredProposal;
+      const result = await applyProposal(ctx, proposal, { kv, key }, args);
+      return ok(applySummary(result), { proposal_id: args.proposal_id, ...result });
+    }
+    if (args.slots) throw new ToolInputError('slots only applies with proposal_id.');
+
+    canonicalAllergens(args.allergens);
+    const start = args.from ?? isoDate(0, now());
+    const [plan, profile, pantry] = await Promise.all([
+      user.getMealPlan(),
+      loadProfile(user, args.use_profile),
+      args.use_pantry ? loadPantry(ctx) : Promise.resolve(NO_PANTRY),
+    ]);
+
+    const targets: Array<{ date: string; meal_type: (typeof MEAL_TYPES)[number] }> = [];
+    const mealTypes = MEAL_TYPES.filter((type) => args.meal_types.includes(type));
+    for (let offset = 0; offset < args.days; offset++) {
+      const date = addDays(start, offset);
+      for (const mealType of mealTypes) {
+        if ((plan.mealPlan[date]?.[mealType] ?? []).length === 0) targets.push({ date, meal_type: mealType });
+      }
+    }
+    const chosen = targets.slice(0, args.max_meals);
+    if (chosen.length === 0) {
+      return ok(`Every ${mealTypes.join('/')} slot from ${start} to ${addDays(start, args.days - 1)} already has a meal; nothing to generate.`, { revision: plan.revision, meals: [] });
+    }
+
+    const budget = await chargeGenerationBudget(ctx, chosen.length);
+    if (!budget.allowed) return budget.result;
+
+    const { culinaryProfile, ...overrides } = constraintBody(args, profile);
+    let response: Record<string, unknown>;
+    try {
+      response = await recipes.fillMealPlan({
+        slots: chosen.map(slotKey),
+        ...(culinaryProfile ? { culinaryProfile } : {}),
+        overrides,
+        usePantry: pantry.items.length > 0,
+        prioritizeExpiring: pantry.items.length > 0,
+        pantryIngredients: pantry.items,
+        generateImage: false,
+      });
+    } catch (error) {
+      // Every slot failed: say why per slot rather than one opaque rejection.
+      if (error instanceof BackendError && error.body?.code === 'FILL_FAILED') {
+        const warnings = (Array.isArray(error.body.warnings) ? error.body.warnings : []).filter(isRecord)
+          .map((warning) => ({ slot: String(warning.slot ?? ''), code: String(warning.code ?? ''), message: String(warning.message ?? '') }));
+        const blocked = error.status === 422;
+        return fail(
+          blocked
+            ? 'No meals could be generated: every recipe was withheld by the safety checks. Try different constraints.'
+            : 'No meals could be generated because the recipe service failed. This may be temporary; retrying once is reasonable.',
+          { warnings },
+          blocked ? 'safety_blocked' : 'unavailable',
+        );
+      }
+      throw error;
+    }
+
+    const meals: StoredMeal[] = (Array.isArray(response.meals) ? response.meals : []).filter(isRecord)
+      .filter((meal) => isRecord(meal.recipe) && chosen.some((slot) => slot.date === meal.date && slot.meal_type === meal.mealType))
+      .map((meal) => ({ date: String(meal.date), meal_type: meal.mealType as StoredMeal['meal_type'], recipe: planSnapshot(meal.recipe as Record<string, unknown>) }));
+    const warnings = (Array.isArray(response.warnings) ? response.warnings : []).filter(isRecord)
+      .map((warning) => ({ slot: String(warning.slot ?? ''), code: String(warning.code ?? ''), message: String(warning.message ?? '') }));
+    const notes = [profile.note, pantry.note].filter(Boolean) as string[];
+    const common = {
+      remaining_this_hour: budget.remaining,
+      ...(warnings.length ? { warnings } : {}),
+      ...(targets.length > chosen.length ? { more_empty_slots: targets.length - chosen.length } : {}),
+      ...(notes.length ? { note: notes.join(' ') } : {}),
+    };
+    const noteSuffix = profile.note ? ` Note: ${profile.note}` : '';
+    if (meals.length === 0) {
+      return fail(`No meals could be generated.${noteSuffix}`, common, 'unavailable');
+    }
+
+    const proposalId = kv ? crypto.randomUUID() : null;
+    const proposal: StoredProposal = { created_at: now().toISOString(), meals, applied_slots: [] };
+    const store = kv && proposalId ? { kv, key: await proposalKey(userId, proposalId) } : null;
+    if (store) await saveProposal(store.kv, store.key, proposal);
+
+    if (args.apply) {
+      try {
+        const result = await applyProposal(ctx, proposal, store, args);
+        return ok(applySummary(result) + noteSuffix, {
+          ...(proposalId ? { proposal_id: proposalId } : {}),
+          ...result,
+          meals: meals.map((meal) => ({ date: meal.date, meal_type: meal.meal_type, recipe: planRecipeView(meal.recipe) })),
+          ...common,
+        });
+      } catch (error) {
+        const result = fromError(error, { formatConflict: formatMealPlanConflict });
+        return proposalId ? withProposalId(result, proposalId) : result;
+      }
+    }
+
+    return ok(
+      `Generated ${meals.length} meal(s) for review; nothing is on the plan yet.`
+        + (proposalId ? ` Call meal_plan_generate with proposal_id ${proposalId} to plan them.` : ' Call again with apply: true to plan them.')
+        + noteSuffix,
+      {
+        ...(proposalId ? { proposal_id: proposalId, expires_in_hours: PROPOSAL_TTL_SECONDS / 3600 } : {}),
+        meals: meals.map((meal) => ({ date: meal.date, meal_type: meal.meal_type, recipe: planRecipeView(meal.recipe) })),
+        ...common,
+      },
+    );
+  }, { formatConflict: formatMealPlanConflict }));
+};

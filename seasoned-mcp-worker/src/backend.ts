@@ -117,6 +117,11 @@ export class UserApi {
   async deleteRecipeNote(id: number): Promise<void> {
     await this.request(`/me/recipe-notes/${id}`, 'DELETE');
   }
+
+  /** The user's saved culinary profile (diet tags, hard allergens, equipment, ...). Needs profile:read. */
+  async getCulinaryProfile(): Promise<Json> {
+    return ((await this.request('/me/culinary-profile')).data as Json | undefined) ?? {};
+  }
 }
 
 function revision(expectedRevision?: number): { expectedRevision?: number } {
@@ -172,11 +177,33 @@ export class RecipeApi {
     }
   }
 
-  async generate(payload: Json): Promise<Json> {
+  generate(payload: Json): Promise<Json> {
+    return this.generation('/generate', payload);
+  }
+
+  adapt(payload: Json): Promise<Json> {
+    return this.generation('/adapt', payload);
+  }
+
+  pairings(payload: Json): Promise<Json> {
+    return this.generation('/pairings', payload);
+  }
+
+  fillMealPlan(payload: Json): Promise<Json> {
+    return this.generation('/meal-plan-fill', payload);
+  }
+
+  /** Records that the user saved a generated recipe against its generation trace. */
+  feedback(payload: Json): Promise<Json> {
+    return this.generation('/feedback', payload);
+  }
+
+  /** The generation worker never receives the user's token: it holds no user data. */
+  private async generation(path: string, payload: Json): Promise<Json> {
     if (!this.env.RECIPE_GEN) {
       throw new BackendError('recipe-generation', 503, null, 'Recipe generation is not configured on this deployment.');
     }
-    return call(this.env.RECIPE_GEN, 'recipe-generation', '/generate', {
+    return call(this.env.RECIPE_GEN, 'recipe-generation', path, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),

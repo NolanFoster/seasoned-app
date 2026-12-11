@@ -13,6 +13,7 @@ agent ──Streamable HTTP──▶ seasoned-mcp-worker ──AUTH_WORKER─▶
                                                ──USER_MGMT──▶ user-management-worker   (pantry, ledger, plan, grocery, notes)
                                                ──RECIPE_SAVE─▶ recipe-save-worker      (recipe details)
                                                ──SEARCH_DB───▶ recipe-search-db        (catalog search)
+                                               ──RECIPE_GEN──▶ recipe-generation-worker (generate, adapt, pairings, meal plan fill)
 ```
 
 ## Endpoint and auth
@@ -27,7 +28,7 @@ agent ──Streamable HTTP──▶ seasoned-mcp-worker ──AUTH_WORKER─▶
   - `GET /authorize` (Seasoned email OTP sign-in & scope consent UI)
   - `POST /token` (PKCE code exchange & refresh)
 
-**OAuth 2.1 (recommended):** Clients discover the authorization server automatically from the `401 WWW-Authenticate` challenge on `/mcp`, send the user to `/authorize` to verify via Seasoned email OTP and choose scopes (`pantry:read|write`, `plan:read|write`, `grocery:read|write`, `recipes:read|write`), and receive an OAuth token. On each tool call, `seasoned-mcp-worker` exchanges the grant for a short-lived (5-minute) downstream JWT via `AUTH_WORKER /internal/agent-token` carrying `scope` and `act: { sub: "mcp:<client_id>" }`, which `user-management-worker` enforces on every route.
+**OAuth 2.1 (recommended):** Clients discover the authorization server automatically from the `401 WWW-Authenticate` challenge on `/mcp`, send the user to `/authorize` to verify via Seasoned email OTP and choose scopes (`pantry:read|write`, `plan:read|write`, `grocery:read|write`, `recipes:read|write`, `profile:read`), and receive an OAuth token. On each tool call, `seasoned-mcp-worker` exchanges the grant for a short-lived (5-minute) downstream JWT via `AUTH_WORKER /internal/agent-token` carrying `scope` and `act: { sub: "mcp:<client_id>" }`, which `user-management-worker` enforces on every route.
 
 **Legacy Bearer fallback:** Existing Seasoned session JWTs from `auth-worker` remain accepted via `resolveExternalToken` for clients that don't support OAuth 2.1 yet.
 
@@ -53,12 +54,36 @@ The user's downstream token is sent only to `user-management-worker`. Recipe and
 | | `meal_plan_add` | Snapshots recipe ingredients on the plan; call `grocery_build_from_plan` to add them to the grocery list |
 | | `meal_plan_move`, `meal_plan_remove` | |
 | Recipes | `recipes_search`, `recipes_cookable`, `recipe_get` | Search/browse catalog, rank cookable recipes against pantry/expiring items, read full recipes |
-| | `recipe_generate`, `recipe_save` | Generate custom recipes (10/hr per-user rate limit, verbatim safety summaries) and save idempotently (`overwrite: false`) |
+| | `recipe_save` | Save idempotently (`overwrite: false`); `generation_trace_id` reports a saved generated recipe as positive feedback |
+| Recipe AI | `recipe_generate` | Generate a recipe from a dish idea, ingredients, or the pantry (expiring first), with diet, allergen, time, servings, equipment, skill and spice constraints |
+| | `recipe_adapt` | Rewrite a catalog or inline recipe for a diet, allergy, servings, time limit or equipment; returns each substitution and why |
+| | `recipe_pairings` | A vegetable side, a starch and a sauce suited to a dish, excluding the user's allergens |
+| | `meal_plan_generate` | Fill empty plan slots with generated recipes (≤7 per call). **Two-step:** preview returns a `proposal_id`; applying it places the same recipes without generating again, skips slots filled since, and is safe to retry |
 | | `recipe_notes_list`, `recipe_note_add`, `recipe_note_update`, `recipe_note_delete` | The user's private notes |
 
 Each result returns a concise one-line summary in `content[0].text` and the
 structured JSON payload once in `structuredContent` (no duplicated JSON). Tools
 carry `readOnlyHint` / `destructiveHint` / `idempotentHint` annotations.
+
+### Recipe AI safety
+
+- **Saved allergies always apply.** With `profile:read`, generation tools load the
+  user's culinary profile and merge its hard allergens with any the agent passes
+  (the worker would otherwise let an explicit list replace the profile's). Without
+  the scope, every result says the saved allergies were *not* applied. If the
+  profile cannot be read for any other reason, generation stops rather than run
+  without them (`use_profile: false` opts out).
+- **Only checkable allergens are accepted.** `allergens` is canonicalized to the
+  nine the safety gate verifies (milk, eggs, fish, shellfish, tree_nuts, peanuts,
+  wheat, soy, sesame); common names map onto them (`dairy`→milk, `nuts`→tree_nuts
+  and peanuts, `seafood`→fish and shellfish). Anything else is refused and pointed
+  at `exclude_ingredients`, which is best effort.
+- **Safety blocks are explained.** A recipe the worker withholds (allergen,
+  food-process, quality) is a `safety_blocked` error with the gate's summaries.
+- **Shared budget.** All generation tools draw on 30 generated recipes per user
+  per hour (a `meal_plan_generate` call costs one per meal), tracked in `OAUTH_KV`.
+- The generation worker receives the profile without the user's id and never
+  receives the user's token.
 
 ### Safety properties
 
