@@ -217,4 +217,32 @@ describe('JWTService', () => {
       expect(jwtService.getTimeUntilExpiration(payload)).toBe(0);
     });
   });
+
+  describe('createAgentToken', () => {
+    it('mints a short-lived scoped JWT with act claim and clamps TTL to 300s', async () => {
+      const result = await jwtService.createAgentToken(
+        'user-hash-1',
+        'chef@example.com',
+        ['pantry:read', 'grocery:write', 'invalid:scope'],
+        'mcp:claude-client',
+        9999,
+      );
+      expect(result.success).toBe(true);
+      expect(result.token).toBeDefined();
+      expect(result.payload?.scope).toBe('pantry:read grocery:write');
+      expect(result.payload?.act).toEqual({ sub: 'mcp:claude-client' });
+      expect((result.payload!.exp - result.payload!.iat)).toBe(300);
+
+      const verified = await jwtService.verifyToken(result.token!);
+      expect(verified.success).toBe(true);
+      expect(verified.payload?.act).toEqual({ sub: 'mcp:claude-client' });
+    });
+
+    it('rejects empty or invalid scopes and missing actor', async () => {
+      const noScopes = await jwtService.createAgentToken('u1', 'a@b.com', ['bogus'], 'mcp:c1');
+      expect(noScopes.success).toBe(false);
+      const noActor = await jwtService.createAgentToken('u1', 'a@b.com', ['pantry:read'], '');
+      expect(noActor.success).toBe(false);
+    });
+  });
 });

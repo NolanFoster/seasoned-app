@@ -30,4 +30,6 @@ export interface Env {
   WEBAUTHN_RP_NAME?: string;
   WEBAUTHN_ORIGIN?: string;
   PASSKEY_SERVICE_TOKEN?: string;
+  // Shared secret for seasoned-mcp-worker -> auth-worker /internal/agent-token
+  MCP_INTERNAL_TOKEN?: string;
 }

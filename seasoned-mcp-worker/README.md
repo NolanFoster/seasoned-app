@@ -9,7 +9,8 @@ It is a thin, stateless layer. It holds no data: every tool call becomes request
 to the existing workers over service bindings.
 
 ```
-agent ──Streamable HTTP──▶ seasoned-mcp-worker ──USER_MGMT──▶ user-management-worker (pantry, ledger, plan, grocery, notes)
+agent ──Streamable HTTP──▶ seasoned-mcp-worker ──AUTH_WORKER─▶ auth-worker-production  (OTP login + 5-min scoped JWT)
+                                               ──USER_MGMT──▶ user-management-worker   (pantry, ledger, plan, grocery, notes)
                                                ──RECIPE_SAVE─▶ recipe-save-worker      (recipe details)
                                                ──SEARCH_DB───▶ recipe-search-db        (catalog search)
 ```
@@ -19,20 +20,18 @@ agent ──Streamable HTTP──▶ seasoned-mcp-worker ──USER_MGMT──�
 - Live URL: `https://mcp.seasonedapp.com/mcp`
 - `POST /mcp`: MCP over Streamable HTTP, stateless (no `Mcp-Session-Id`), with JSON responses.
 - `GET /health`: liveness.
+- OAuth 2.1 endpoints (via `@cloudflare/workers-oauth-provider` + `OAUTH_KV`):
+  - `GET /.well-known/oauth-protected-resource/mcp` (RFC 9728)
+  - `GET /.well-known/oauth-authorization-server` (RFC 8414)
+  - `POST /register` (Dynamic Client Registration)
+  - `GET /authorize` (Seasoned email OTP sign-in & scope consent UI)
+  - `POST /token` (PKCE code exchange & refresh)
 
-Every `/mcp` request needs `Authorization: Bearer <token>`. The token is a
-Seasoned session JWT from auth-worker (HS256, `iss` auth-worker, `aud`
-`seasoned-app`). It is verified here with `JWT_SECRET`, then forwarded to
-user-management-worker, which checks it again and scopes every read and write
-to `sub`. A missing or invalid token gets `401` with `WWW-Authenticate: Bearer`.
+**OAuth 2.1 (recommended):** Clients discover the authorization server automatically from the `401 WWW-Authenticate` challenge on `/mcp`, send the user to `/authorize` to verify via Seasoned email OTP and choose scopes (`pantry:read|write`, `plan:read|write`, `grocery:read|write`, `recipes:read|write`), and receive an OAuth token. On each tool call, `seasoned-mcp-worker` exchanges the grant for a short-lived (5-minute) downstream JWT via `AUTH_WORKER /internal/agent-token` carrying `scope` and `act: { sub: "mcp:<client_id>" }`, which `user-management-worker` enforces on every route.
 
-> **v1 limitation:** a session token grants full access to the user's data, and
-> lasts 7 days. There are no scopes and no per-agent identity yet. The OAuth flow
-> with scoped, short-lived downstream tokens (design §3) is still to be built. Until
-> then, only give tokens to agents the user runs themselves.
+**Legacy Bearer fallback:** Existing Seasoned session JWTs from `auth-worker` remain accepted via `resolveExternalToken` for clients that don't support OAuth 2.1 yet.
 
-The user's token is sent only to user-management-worker. Recipe and search
-calls go out without it.
+The user's downstream token is sent only to `user-management-worker`. Recipe and search calls go out without it.
 
 ## Tools
 

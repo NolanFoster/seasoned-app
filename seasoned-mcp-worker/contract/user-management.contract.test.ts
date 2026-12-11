@@ -8,8 +8,10 @@
  * Run with `npm run test:contract`.
  */
 import { describe, expect, it } from 'vitest';
+import { SignJWT } from 'jose';
 import userManagement from '../../user-management-worker/src/index';
 import { SqliteD1 } from '../../user-management-worker/tests/helpers/sqlite-d1';
+import { JWT_AUDIENCE, JWT_ISSUER } from '../src/auth';
 import { callTool, connect, makeEnv, SECRET, tokenFor } from '../tests/helpers';
 
 function backend() {
@@ -210,5 +212,43 @@ describe('MCP tools against the real user-management-worker', () => {
     expect(purchased.isError).toBe(false);
     const pantryEggs = (await callTool(client, 'pantry_list', { query: 'eggs' })).data.items[0];
     expect(pantryEggs).toMatchObject({ name: 'Eggs', quantity: 1, unit: 'dozen' });
+  });
+
+  it('enforces OAuth agent scopes end-to-end in user-management-worker', async () => {
+    const { env } = backend();
+    const scopedToken = await new SignJWT({
+      email: 'chef@example.com',
+      scope: 'pantry:read',
+      act: { sub: 'mcp:test-client' },
+    })
+      .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
+      .setSubject('scoped-user')
+      .setIssuer(JWT_ISSUER)
+      .setAudience(JWT_AUDIENCE)
+      .setIssuedAt()
+      .setExpirationTime('5m')
+      .sign(new TextEncoder().encode(SECRET));
+
+    // Read pantry succeeds
+    const readRes = await env.USER_MGMT.fetch(new Request('https://user-mgmt.internal/me/pantry-items', {
+      headers: { Authorization: `Bearer ${scopedToken}` },
+    }));
+    expect(readRes.status).toBe(200);
+
+    // Write pantry is rejected with 403 forbidden_scope
+    const writeRes = await env.USER_MGMT.fetch(new Request('https://user-mgmt.internal/me/pantry-items', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${scopedToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Salt' }),
+    }));
+    expect(writeRes.status).toBe(403);
+    expect(await writeRes.json()).toMatchObject({ code: 'forbidden_scope', requiredScope: 'pantry:write' });
+
+    // Unrelated grocery read is also rejected
+    const groceryRes = await env.USER_MGMT.fetch(new Request('https://user-mgmt.internal/me/grocery-list', {
+      headers: { Authorization: `Bearer ${scopedToken}` },
+    }));
+    expect(groceryRes.status).toBe(403);
+    expect(await groceryRes.json()).toMatchObject({ code: 'forbidden_scope', requiredScope: 'grocery:read' });
   });
 });

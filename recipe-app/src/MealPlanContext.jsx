@@ -12,10 +12,14 @@ import {
   fetchMealPlan,
   isGroceryListEmpty,
   isMealPlanEmpty,
+  normalizeStaleDocument,
   saveGroceryList,
   saveMealPlan,
   storageKey,
 } from './utils/mealPlanSync.js';
+
+const FOCUS_PULL_MIN_INTERVAL_MS = 2000;
+const VISIBLE_POLL_INTERVAL_MS = 60_000;
 
 const USER_MANAGEMENT_URL = import.meta.env.VITE_USER_MANAGEMENT_URL;
 
@@ -202,15 +206,20 @@ export function MealPlanProvider({ children, apiUrl = USER_MANAGEMENT_URL }) {
   planStateRef.current = { mealPlan, upNext };
   groceryStateRef.current = { items: groceryList, lastGeneratedAt: lastListGeneratedAt };
 
-  // Timestamp of the last local edit, per document. Both the local cache and
-  // the worker compare these to decide which copy of a plan is newer.
+  // Timestamp and server revision of the last synced copy, per document.
+  // Revisions catch concurrent agent PATCH edits even within the same second.
   const planUpdatedAtRef = useRef(initial.plan.updatedAt);
   const groceryUpdatedAtRef = useRef(initial.grocery.updatedAt);
+  const planRevisionRef = useRef(null);
+  const groceryRevisionRef = useRef(null);
+  const pullingRef = useRef(false);
+  const lastPullAtRef = useRef(0);
 
-  // Set while a document's state is being replaced by a copy that did not come
-  // from the user, so adopting the server's plan is not mistaken for an edit.
-  const adoptingPlanRef = useRef(true);
-  const adoptingGroceryRef = useRef(true);
+  // WeakSets of adopted (non-user-edited) snapshot references so adopting
+  // local cache or server state never schedules a spurious PUT across commits.
+  const adoptedMealPlansRef = useRef(new WeakSet([initial.plan.mealPlan]));
+  const adoptedUpNextsRef = useRef(new WeakSet([initial.plan.upNext]));
+  const adoptedGroceryListsRef = useRef(new WeakSet([initial.grocery.items]));
   const planTimerRef = useRef(null);
   const groceryTimerRef = useRef(null);
   const planPendingSyncRef = useRef(false);
@@ -232,17 +241,24 @@ export function MealPlanProvider({ children, apiUrl = USER_MANAGEMENT_URL }) {
   }, []);
 
   const applyPlanDocument = useCallback((document) => {
-    adoptingPlanRef.current = true;
+    const nextMealPlan = document.mealPlan || {};
+    const nextUpNext = document.upNext || [];
+    adoptedMealPlansRef.current.add(nextMealPlan);
+    adoptedUpNextsRef.current.add(nextUpNext);
     planUpdatedAtRef.current = Number(document.clientUpdatedAt || 0);
-    setMealPlan(document.mealPlan || {});
-    setUpNext(document.upNext || []);
+    if (typeof document.revision === 'number') planRevisionRef.current = document.revision;
+    setMealPlan(nextMealPlan);
+    setUpNext(nextUpNext);
   }, []);
 
   const applyGroceryDocument = useCallback((document) => {
-    adoptingGroceryRef.current = true;
+    const nextItems = document.items || [];
+    const nextGeneratedAt = document.lastGeneratedAt ?? null;
+    adoptedGroceryListsRef.current.add(nextItems);
     groceryUpdatedAtRef.current = Number(document.clientUpdatedAt || 0);
-    setGroceryListState(document.items || []);
-    setLastListGeneratedAt(document.lastGeneratedAt ?? null);
+    if (typeof document.revision === 'number') groceryRevisionRef.current = document.revision;
+    setGroceryListState(nextItems);
+    setLastListGeneratedAt(nextGeneratedAt);
   }, []);
 
   const pushPlan = useCallback(async () => {
@@ -259,22 +275,26 @@ export function MealPlanProvider({ children, apiUrl = USER_MANAGEMENT_URL }) {
     const { mealPlan: plan, upNext: staged } = planStateRef.current;
     setPlanSyncStatus('syncing');
     try {
-      await saveMealPlan(apiUrl, active.token, {
+      const saved = await saveMealPlan(apiUrl, active.token, {
         mealPlan: plan,
         upNext: staged,
         clientUpdatedAt: requestVersion,
+        ...(typeof planRevisionRef.current === 'number' ? { expectedRevision: planRevisionRef.current } : {}),
       });
-      if (identityRef.current !== active || planUpdatedAtRef.current !== requestVersion) return;
+      if (identityRef.current !== active) return;
+      if (typeof saved?.revision === 'number') planRevisionRef.current = saved.revision;
+      if (planUpdatedAtRef.current !== requestVersion) return;
       planPendingSyncRef.current = false;
       setPlanPendingSync(false);
       setPlanSyncStatus('synced');
       setPlanSyncError(null);
     } catch (error) {
-      // A 409 means another device saved something newer; that copy wins and
-      // becomes what this device shows rather than being overwritten.
+      // A 409 means another device or agent saved a newer revision; that copy
+      // wins and becomes what this tab shows rather than being overwritten.
       if (error instanceof StaleWriteError && error.data) {
-        applyPlanDocument(error.data);
-        writePlanToStorage(scopeRef.current, error.data.mealPlan || {}, error.data.upNext || [], Number(error.data.clientUpdatedAt || 0));
+        const normalized = normalizeStaleDocument('plan', error.data);
+        applyPlanDocument(normalized);
+        writePlanToStorage(scopeRef.current, normalized.mealPlan, normalized.upNext, normalized.clientUpdatedAt);
         planPendingSyncRef.current = false;
         setPlanPendingSync(false);
         setPlanSyncStatus('synced');
@@ -303,20 +323,24 @@ export function MealPlanProvider({ children, apiUrl = USER_MANAGEMENT_URL }) {
     const { items, lastGeneratedAt } = groceryStateRef.current;
     setGrocerySyncStatus('syncing');
     try {
-      await saveGroceryList(apiUrl, active.token, {
+      const saved = await saveGroceryList(apiUrl, active.token, {
         items,
         lastGeneratedAt,
         clientUpdatedAt: requestVersion,
+        ...(typeof groceryRevisionRef.current === 'number' ? { expectedRevision: groceryRevisionRef.current } : {}),
       });
-      if (identityRef.current !== active || groceryUpdatedAtRef.current !== requestVersion) return;
+      if (identityRef.current !== active) return;
+      if (typeof saved?.revision === 'number') groceryRevisionRef.current = saved.revision;
+      if (groceryUpdatedAtRef.current !== requestVersion) return;
       groceryPendingSyncRef.current = false;
       setGroceryPendingSync(false);
       setGrocerySyncStatus('synced');
       setGrocerySyncError(null);
     } catch (error) {
       if (error instanceof StaleWriteError && error.data) {
-        applyGroceryDocument(error.data);
-        writeGroceryToStorage(scopeRef.current, error.data.items || [], error.data.lastGeneratedAt ?? null, Number(error.data.clientUpdatedAt || 0));
+        const normalized = normalizeStaleDocument('grocery', error.data);
+        applyGroceryDocument(normalized);
+        writeGroceryToStorage(scopeRef.current, normalized.items, normalized.lastGeneratedAt, normalized.clientUpdatedAt);
         groceryPendingSyncRef.current = false;
         setGroceryPendingSync(false);
         setGrocerySyncStatus('synced');
@@ -404,6 +428,8 @@ export function MealPlanProvider({ children, apiUrl = USER_MANAGEMENT_URL }) {
       ? { ...guestGrocery, lastGeneratedAt: loadGroceryMetadataFromStorage(null).lastGeneratedAt }
       : { ...cachedGrocery, lastGeneratedAt: cachedMeta.lastGeneratedAt };
 
+    planRevisionRef.current = null;
+    groceryRevisionRef.current = null;
     applyPlanDocument({ mealPlan: localPlan.mealPlan, upNext: localPlan.upNext, clientUpdatedAt: localPlan.updatedAt });
     applyGroceryDocument({
       items: localGrocery.items,
@@ -508,8 +534,7 @@ export function MealPlanProvider({ children, apiUrl = USER_MANAGEMENT_URL }) {
 
   // Persist the plan on every change, and queue a push when signed in.
   useEffect(() => {
-    const adopting = adoptingPlanRef.current;
-    adoptingPlanRef.current = false;
+    const adopting = adoptedMealPlansRef.current.has(mealPlan) && adoptedUpNextsRef.current.has(upNext);
     if (!adopting) planUpdatedAtRef.current = Date.now();
     writePlanToStorage(scopeRef.current, mealPlan, upNext, planUpdatedAtRef.current);
     if (!adopting) schedulePlanPush();
@@ -517,8 +542,7 @@ export function MealPlanProvider({ children, apiUrl = USER_MANAGEMENT_URL }) {
 
   // Persist grocery items and their metadata together so the pair never drifts.
   useEffect(() => {
-    const adopting = adoptingGroceryRef.current;
-    adoptingGroceryRef.current = false;
+    const adopting = adoptedGroceryListsRef.current.has(groceryList);
     if (!adopting) groceryUpdatedAtRef.current = Date.now();
     writeGroceryToStorage(scopeRef.current, groceryList, lastListGeneratedAt, groceryUpdatedAtRef.current);
     if (!adopting) scheduleGroceryPush();
@@ -614,6 +638,82 @@ export function MealPlanProvider({ children, apiUrl = USER_MANAGEMENT_URL }) {
     if (groceryPendingSyncRef.current) tasks.push(pushGroceryList());
     await Promise.all(tasks);
   }, [apiUrl, applyPlanDocument, applyGroceryDocument, pushPlan, pushGroceryList]);
+
+  // Pull remote changes made by another tab or an MCP agent without overwriting
+  // local pending edits. Only updates React state when the server copy moved.
+  const pullFromServer = useCallback(async ({ force = false } = {}) => {
+    const active = identityRef.current;
+    if (!apiUrl || !active || pullingRef.current) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    const now = Date.now();
+    if (!force && now - lastPullAtRef.current < FOCUS_PULL_MIN_INTERVAL_MS) return;
+    pullingRef.current = true;
+    lastPullAtRef.current = now;
+    try {
+      const [remotePlan, remoteGrocery] = await Promise.all([
+        fetchMealPlan(apiUrl, active.token),
+        fetchGroceryList(apiUrl, active.token),
+      ]);
+      if (identityRef.current !== active) return;
+
+      if (!planPendingSyncRef.current && !planTimerRef.current) {
+        const planMoved = (typeof remotePlan.revision === 'number' && remotePlan.revision !== planRevisionRef.current)
+          || remotePlan.clientUpdatedAt > planUpdatedAtRef.current;
+        if (planMoved) {
+          applyPlanDocument(remotePlan);
+          writePlanToStorage(active.userId, remotePlan.mealPlan, remotePlan.upNext, remotePlan.clientUpdatedAt);
+          setPlanSyncStatus('synced');
+          setPlanSyncError(null);
+        }
+      }
+
+      if (!groceryPendingSyncRef.current && !groceryTimerRef.current) {
+        const groceryMoved = (typeof remoteGrocery.revision === 'number' && remoteGrocery.revision !== groceryRevisionRef.current)
+          || remoteGrocery.clientUpdatedAt > groceryUpdatedAtRef.current;
+        if (groceryMoved) {
+          applyGroceryDocument(remoteGrocery);
+          writeGroceryToStorage(active.userId, remoteGrocery.items, remoteGrocery.lastGeneratedAt, remoteGrocery.clientUpdatedAt);
+          setGrocerySyncStatus('synced');
+          setGrocerySyncError(null);
+        }
+      }
+    } catch {
+      // Background focus/poll pulls degrade silently so they never flash errors
+      // over a working local planner.
+    } finally {
+      pullingRef.current = false;
+    }
+  }, [apiUrl, applyPlanDocument, applyGroceryDocument]);
+
+  // Refresh on tab visibility / window focus and every 60 s while visible so
+  // agent edits reach an open tab before the next local edit happens.
+  useEffect(() => {
+    if (!apiUrl || !identityUserId || typeof window === 'undefined') return undefined;
+    const onVisibility = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        void pullFromServer();
+      }
+    };
+    const onFocus = () => {
+      void pullFromServer();
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibility);
+    }
+    window.addEventListener('focus', onFocus);
+    const intervalId = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        void pullFromServer();
+      }
+    }, VISIBLE_POLL_INTERVAL_MS);
+    return () => {
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibility);
+      }
+      window.removeEventListener('focus', onFocus);
+      clearInterval(intervalId);
+    };
+  }, [apiUrl, identityUserId, pullFromServer]);
 
   // Track online/offline transitions and flush pending offline edits once
   // connectivity returns.

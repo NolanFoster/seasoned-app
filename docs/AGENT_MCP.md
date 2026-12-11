@@ -26,20 +26,32 @@ This document has two parts:
   - Migration 008 adds `revision` to the meal plan and grocery list.
   - `PATCH /me/grocery-list` and `PATCH /me/meal-plan` apply ops on the server,
     with an optional `expectedRevision` (compare-and-swap, retried on races).
+  - App focus-pull & revision conflict handling (Phase 1 #8): `recipe-app`
+    sends `expectedRevision` on meal plan and grocery PUTs, pulls server state
+    on `visibilitychange`/focus and every 60 s while visible, and refreshes
+    pantry on focus.
   - Tests run against real SQLite (sql.js) with the real migrations.
-- **`seasoned-mcp-worker` v1:** 19 tools (pantry, grocery, meal plan, recipes),
-  stateless Streamable HTTP, and two-step pantry debits with idempotent confirms.
+- **Auth & scopes (§3):**
+  - `seasoned-mcp-worker` acts as an OAuth 2.1 authorization server (PKCE, DCR,
+    RFC 9728 / RFC 8414 metadata) backed by `OAUTH_KV` with a Seasoned email OTP
+    + scope consent UI at `/authorize`.
+  - On each OAuth tool call, `seasoned-mcp-worker` mints a short-lived (≤5 min)
+    scoped downstream JWT via `AUTH_WORKER /internal/agent-token` carrying
+    `scope` and `act: { sub: "mcp:<client_id>" }`.
+  - `user-management-worker` enforces `scope` per route whenever `act` is
+    present, while leaving app tokens unchanged. Legacy Seasoned session JWTs
+    remain supported on `/mcp` via `resolveExternalToken`.
+- **`seasoned-mcp-worker`:** 23 tools (pantry, grocery, meal plan, recipes),
+  stateless Streamable HTTP, scope-filtered tool discovery, and two-step pantry
+  debits with idempotent confirms.
   - Unit tests run against fake bindings.
-  - Contract tests run against the real user-management-worker.
-  - The server is smoke-tested in workerd via `wrangler dev`.
+  - Contract tests run against the real user-management-worker (including
+    end-to-end scope enforcement).
+  - Live at `https://mcp.seasonedapp.com/mcp`.
   - See [`seasoned-mcp-worker/README.md`](../seasoned-mcp-worker/README.md).
 
 **Deviations from the design below**
 
-- **Auth (§3) is not built.** v1 accepts the app's own session JWT (7 days,
-  full access) instead of OAuth with scoped, short-lived downstream tokens.
-  There is no `act` claim and no per-route scope check. Until §3 lands, only
-  give tokens to agents the user runs themselves.
 - **Proposals (§7) are a nonce plus a content hash, not an HMAC with expiry.**
   - Applying something other than what was previewed is still impossible: the
     hash covers the lines and the quantities they were computed from, and the
@@ -59,14 +71,10 @@ This document has two parts:
 
 **Still open, in priority order**
 
-1. **App focus-pull (Phase 1 #8).** The app still pulls the plan and grocery
-   list only at sign-in and writes whole documents. A tab left open overwrites
-   agent edits on its next local change. Until this lands, agent edits are safe
-   against each other but not against a stale app tab.
-2. **R1/R3:** authenticate recipe-save-worker and recipe-search-db writes.
-3. **OAuth and scopes (§3).**
-4. **Phase 2:** batch pantry adds with an actor column, server-side grocery
+1. **R1/R3:** authenticate recipe-save-worker and recipe-search-db writes.
+2. **Phase 2:** batch pantry adds with an actor column, server-side grocery
    build, and an atomic purchase route.
+3. **MCP resources, prompts, and audit log line (§5, §7).**
 
 ---
 

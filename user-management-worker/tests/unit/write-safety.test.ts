@@ -220,3 +220,54 @@ describe('request body handling on /me routes', () => {
     expect(body.errors).toEqual(['Provide at least one field to update']);
   });
 });
+
+describe('scoped agent JWT enforcement (act claim)', () => {
+  async function agentToken(scopes: string[], actor = 'mcp:test-client') {
+    return new SignJWT({
+      email: 'user-a@example.com',
+      scope: scopes.join(' '),
+      act: { sub: actor },
+    })
+      .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
+      .setSubject('user-a')
+      .setIssuer('auth-worker.nolanfoster.workers.dev')
+      .setAudience('seasoned-app')
+      .setIssuedAt()
+      .setExpirationTime('5m')
+      .sign(new TextEncoder().encode(SECRET));
+  }
+
+  it('enforces per-route scopes when act claim is present and returns 403 forbidden_scope', async () => {
+    const parseJson = async (res: Response) => {
+      const raw = await res.json();
+      return (typeof raw === 'string' ? JSON.parse(raw) : raw) as Record<string, unknown>;
+    };
+    const db = new SqliteD1();
+    const readOnlyToken = await agentToken(['pantry:read', 'grocery:read']);
+
+    const allowedRead = await app.fetch(new Request('https://example.test/me/pantry-items', {
+      headers: { authorization: `Bearer ${readOnlyToken}` },
+    }), { ENVIRONMENT: 'preview', JWT_SECRET: SECRET, USER_DB: db } as never);
+    expect(allowedRead.status).toBe(200);
+
+    const deniedWrite = await app.fetch(new Request('https://example.test/me/pantry-items', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${readOnlyToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'Flour' }),
+    }), { ENVIRONMENT: 'preview', JWT_SECRET: SECRET, USER_DB: db } as never);
+    expect(deniedWrite.status).toBe(403);
+    expect(await parseJson(deniedWrite)).toMatchObject({ code: 'forbidden_scope', requiredScope: 'pantry:write' });
+
+    const deniedPlan = await app.fetch(new Request('https://example.test/me/meal-plan', {
+      headers: { authorization: `Bearer ${readOnlyToken}` },
+    }), { ENVIRONMENT: 'preview', JWT_SECRET: SECRET, USER_DB: db } as never);
+    expect(deniedPlan.status).toBe(403);
+    expect(await parseJson(deniedPlan)).toMatchObject({ code: 'forbidden_scope', requiredScope: 'plan:read' });
+
+    const deniedProfile = await app.fetch(new Request('https://example.test/me/culinary-profile', {
+      headers: { authorization: `Bearer ${readOnlyToken}` },
+    }), { ENVIRONMENT: 'preview', JWT_SECRET: SECRET, USER_DB: db } as never);
+    expect(deniedProfile.status).toBe(403);
+    expect(await parseJson(deniedProfile)).toMatchObject({ code: 'forbidden_scope', requiredScope: 'profile:read' });
+  });
+});

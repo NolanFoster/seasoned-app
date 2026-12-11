@@ -24,7 +24,7 @@ import type { PatchOutcome } from './services/meal-plan';
 import { ITEM_SOURCES, parseGroceryOps, parseMealPlanOps } from './services/document-ops';
 import type { ItemSource } from './services/document-ops';
 
-const app = new Hono<{ Bindings: Bindings; Variables: { userId: string } }>();
+const app = new Hono<{ Bindings: Bindings; Variables: { userId: string; actor?: string | null; scopes?: string[] | null } }>();
 
 const JWT_ISSUER = 'auth-worker.nolanfoster.workers.dev';
 const JWT_AUDIENCE = 'seasoned-app';
@@ -34,7 +34,7 @@ const JWT_AUDIENCE = 'seasoned-app';
 // It is reported separately so the failure is diagnosable from the response and
 // the logs, while genuine token problems stay indistinguishable from each other.
 type AuthOutcome =
-  | { status: 'authenticated'; userId: string }
+  | { status: 'authenticated'; userId: string; actor: string | null; scopes: string[] | null }
   | { status: 'unauthenticated' }
   | { status: 'unconfigured' };
 
@@ -56,13 +56,29 @@ async function authenticateRequest(c: { env: Bindings; req: { header(name: strin
       audience: JWT_AUDIENCE,
       algorithms: ['HS256'],
     });
-    return typeof payload.sub === 'string' && payload.sub.length > 0
-      ? { status: 'authenticated', userId: payload.sub }
-      : { status: 'unauthenticated' };
+    if (typeof payload.sub !== 'string' || payload.sub.length === 0) return { status: 'unauthenticated' };
+    const act = payload.act && typeof payload.act === 'object' && !Array.isArray(payload.act)
+      ? (payload.act as Record<string, unknown>).sub
+      : undefined;
+    const actor = typeof act === 'string' && act.trim().length > 0 ? act.trim() : null;
+    const scopes = typeof payload.scope === 'string'
+      ? payload.scope.split(/\s+/).filter(Boolean)
+      : null;
+    return { status: 'authenticated', userId: payload.sub, actor, scopes };
   } catch {
     // Invalid tokens are intentionally indistinguishable from missing tokens.
     return { status: 'unauthenticated' };
   }
+}
+
+function requiredScopeForRoute(method: string, path: string): string | null {
+  const isRead = method === 'GET' || method === 'HEAD';
+  if (isPantryPath(path)) return isRead ? 'pantry:read' : 'pantry:write';
+  if (path === '/me/meal-plan') return isRead ? 'plan:read' : 'plan:write';
+  if (path === '/me/grocery-list') return isRead ? 'grocery:read' : 'grocery:write';
+  if (isRecipeNotesPath(path)) return isRead ? 'recipes:read' : 'recipes:write';
+  if (path === '/me/culinary-profile' || isCulinaryEventsPath(path)) return isRead ? 'profile:read' : 'profile:write';
+  return null;
 }
 
 function culinaryProfileEnabled(env: Bindings): boolean {
@@ -155,7 +171,20 @@ app.use('*', async (c, next) => {
     if (auth.status === 'unauthenticated') {
       return c.json({ success: false, message: 'Authentication required' }, 401);
     }
+    if (auth.actor) {
+      const requiredScope = requiredScopeForRoute(c.req.method, c.req.path);
+      if (!requiredScope || !auth.scopes?.includes(requiredScope)) {
+        return c.json({
+          success: false,
+          code: 'forbidden_scope',
+          requiredScope,
+          message: `Token is missing required scope: ${requiredScope ?? 'unknown'}`,
+        }, 403);
+      }
+    }
     c.set('userId', auth.userId);
+    c.set('actor', auth.actor);
+    c.set('scopes', auth.scopes);
     // A body that is not JSON is the caller's mistake, so it is a 400, never
     // the generic 500 each route's catch-all would otherwise report. Agents
     // treat 5xx as retryable, and retrying a malformed body never succeeds.

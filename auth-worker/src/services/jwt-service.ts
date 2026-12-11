@@ -6,6 +6,21 @@
 import { SignJWT, jwtVerify, decodeJwt } from 'jose';
 import { Env } from '../types/env';
 
+export const AGENT_SCOPES = [
+  'pantry:read',
+  'pantry:write',
+  'plan:read',
+  'plan:write',
+  'grocery:read',
+  'grocery:write',
+  'recipes:read',
+  'recipes:write',
+] as const;
+
+export type AgentScope = (typeof AGENT_SCOPES)[number];
+const AGENT_SCOPE_SET = new Set<string>(AGENT_SCOPES);
+export const MAX_AGENT_TOKEN_TTL_SECONDS = 300;
+
 export interface CustomJWTPayload {
   sub: string; // Subject (user ID)
   email: string; // User's email
@@ -14,6 +29,8 @@ export interface CustomJWTPayload {
   jti: string; // JWT ID (unique identifier)
   aud: string; // Audience
   iss: string; // Issuer
+  scope?: string; // Space-separated OAuth scopes (agent tokens)
+  act?: { sub: string }; // Acting client identity, e.g. { sub: "mcp:<client_id>" }
 }
 
 export interface JWTResult {
@@ -86,6 +103,57 @@ export class JWTService {
         success: false,
         error: 'Failed to create authentication token'
       };
+    }
+  }
+
+  /**
+   * Mint a short-lived (<= 5 min), scoped downstream JWT for an MCP agent
+   * acting on behalf of a signed-in Seasoned user.
+   */
+  async createAgentToken(
+    userId: string,
+    email: string,
+    scopes: string[],
+    actorSub: string,
+    expiresInSeconds: number = MAX_AGENT_TOKEN_TTL_SECONDS,
+  ): Promise<JWTResult> {
+    const validScopes = [...new Set(scopes.filter((s) => AGENT_SCOPE_SET.has(s)))];
+    if (validScopes.length === 0) {
+      return { success: false, error: 'At least one valid agent scope is required' };
+    }
+    if (!actorSub || !actorSub.trim()) {
+      return { success: false, error: 'Actor subject is required' };
+    }
+    const ttl = Math.max(30, Math.min(MAX_AGENT_TOKEN_TTL_SECONDS, Math.floor(expiresInSeconds || MAX_AGENT_TOKEN_TTL_SECONDS)));
+    try {
+      const now = Math.floor(Date.now() / 1000);
+      const exp = now + ttl;
+      const jti = this.generateJWTId();
+      const scope = validScopes.join(' ');
+      const act = { sub: actorSub.trim().slice(0, 120) };
+      const payload: CustomJWTPayload = {
+        sub: userId,
+        email,
+        iat: now,
+        exp,
+        jti,
+        aud: this.audience,
+        iss: this.issuer,
+        scope,
+        act,
+      };
+      const token = await new SignJWT(payload as unknown as Record<string, unknown>)
+        .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
+        .setIssuedAt(now)
+        .setExpirationTime(exp)
+        .setIssuer(this.issuer)
+        .setAudience(this.audience)
+        .setJti(jti)
+        .sign(this.secret);
+      return { success: true, token, payload };
+    } catch (error) {
+      console.error('Error creating agent JWT token:', error);
+      return { success: false, error: 'Failed to create agent token' };
     }
   }
 

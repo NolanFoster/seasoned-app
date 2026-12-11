@@ -157,9 +157,23 @@ export function usePantry(token, userId, enabled = true, apiUrl = USER_MANAGEMEN
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined
+    let lastFocusRefresh = 0
+    const refreshIfVisible = () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+      const now = Date.now()
+      if (now - lastFocusRefresh < 2000) return
+      lastFocusRefresh = now
+      void syncPendingItems()
+    }
     const handleOnline = () => { void syncPendingItems() }
     window.addEventListener('online', handleOnline)
-    return () => window.removeEventListener('online', handleOnline)
+    window.addEventListener('focus', refreshIfVisible)
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', refreshIfVisible)
+    return () => {
+      window.removeEventListener('online', handleOnline)
+      window.removeEventListener('focus', refreshIfVisible)
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', refreshIfVisible)
+    }
   }, [syncPendingItems])
 
   const addItem = useCallback(async (input) => {

@@ -210,41 +210,27 @@ export default function McpSetupModal({ open, token, userEmail, onClose, serverU
 
         <div className="mcp-setup-section">
           <div className="mcp-setup-label-row">
-            <span className="mcp-setup-label">MCP server URL &amp; required header</span>
-            <span className="mcp-setup-badge">Streamable HTTP</span>
+            <span className="mcp-setup-label">MCP server URL</span>
+            <span className="mcp-setup-badge">OAuth 2.1 · Streamable HTTP</span>
           </div>
           <div className="mcp-setup-field-row">
             <code className="mcp-setup-code-inline" data-testid="mcp-server-url">{mcpUrl}</code>
             <button
               type="button"
-              className="mcp-setup-btn"
+              className="mcp-setup-btn mcp-setup-btn--primary"
               onClick={() => handleCopy('url', mcpUrl)}
             >
               {copiedKey === 'url' ? 'Copied!' : 'Copy URL'}
             </button>
           </div>
-          {token && (
-            <div className="mcp-setup-field-row" style={{ marginTop: 'var(--spacing-2)' }}>
-              <code className="mcp-setup-code-inline" data-testid="mcp-auth-header">
-                Authorization: Bearer {revealed ? token : formatTokenMask(token)}
-              </code>
-              <button
-                type="button"
-                className="mcp-setup-btn"
-                onClick={() => handleCopy('bearer', `Bearer ${token}`)}
-              >
-                {copiedKey === 'bearer' ? 'Copied!' : 'Copy Bearer value'}
-              </button>
-            </div>
-          )}
           <p className="mcp-setup-footnote">
-            Header name: <code>Authorization</code> · Value: <code>Bearer &lt;your token&gt;</code> (MCP clients send <code>Content-Type</code> and <code>Accept</code> automatically).
+            <strong>Recommended (OAuth 2.1):</strong> Paste this URL in Claude, Cursor, or any OAuth-enabled MCP client — no manual token needed. You&apos;ll sign in with your Seasoned email code and pick which permissions to grant.
           </p>
         </div>
 
         <div className="mcp-setup-section">
           <div className="mcp-setup-label-row">
-            <span className="mcp-setup-label">Your personal access token</span>
+            <span className="mcp-setup-label">Manual Bearer token (fallback)</span>
             <span className="mcp-setup-expiry" data-testid="mcp-token-expiry">{expiresLabel}</span>
           </div>
 
@@ -264,16 +250,26 @@ export default function McpSetupModal({ open, token, userEmail, onClose, serverU
                   </button>
                   <button
                     type="button"
-                    className="mcp-setup-btn mcp-setup-btn--primary"
+                    className="mcp-setup-btn"
                     onClick={() => handleCopy('token', token)}
                   >
                     {copiedKey === 'token' ? 'Copied!' : 'Copy token'}
                   </button>
+                  <button
+                    type="button"
+                    className="mcp-setup-btn"
+                    onClick={() => handleCopy('bearer', `Bearer ${token}`)}
+                  >
+                    {copiedKey === 'bearer' ? 'Copied!' : 'Copy Bearer value'}
+                  </button>
                 </div>
               </div>
+              <p className="mcp-setup-footnote">
+                For clients without OAuth support, add header <code>Authorization</code> with value <code>Bearer &lt;your token&gt;</code>.
+              </p>
               <div className="mcp-setup-warning" role="note">
                 <strong>Keep this private:</strong> This is your active Seasoned session token{userEmail ? ` for ${userEmail}` : ''}.
-                It grants full access to your kitchen data until it expires. Only paste it into agents you run yourself.
+                It grants full access to your kitchen data until it expires. Prefer OAuth 2.1 above when your client supports it.
               </div>
             </>
           ) : (
