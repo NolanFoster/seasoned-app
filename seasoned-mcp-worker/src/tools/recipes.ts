@@ -1,6 +1,7 @@
 import { z } from 'zod';
-import { guard, isRecord, ok } from '../result';
-import { READ_ONLY, WRITE, type RegisterTools } from './context';
+import { guard, isRecord, ok, ToolInputError } from '../result';
+import { truncateWords } from '../text';
+import { DESTRUCTIVE, IDEMPOTENT_WRITE, READ_ONLY, WRITE, type RegisterTools } from './context';
 
 /** Ingredient lines may be strings or schema.org-style objects; reduce them to text. */
 function lines(value: unknown): string[] {
@@ -38,20 +39,24 @@ export function normalizeRecipe(id: string, raw: Record<string, unknown>) {
 
 export const registerRecipeTools: RegisterTools = (server, { user, recipes }) => {
   server.registerTool('recipes_search', {
-    title: 'Search recipes',
-    description: 'Search the Seasoned recipe catalog by words in the title, ingredients or tags. Returns recipe ids for recipe_get and meal_plan_add.',
+    title: 'Search or browse recipes',
+    description: 'Search the Seasoned recipe catalog by words in the title, ingredients or tags, or omit query to browse recent recipes with limit and offset. '
+      + 'Returns recipe ids for recipe_get and meal_plan_add.',
     inputSchema: {
-      query: z.string().trim().min(1).max(200),
-      limit: z.number().int().min(1).max(25).default(10),
+      query: z.string().trim().min(1).max(200).optional()
+        .describe('Non-empty search terms (1–200 chars); omit to browse recent recipes'),
+      limit: z.number().int().min(1).max(25).default(10).describe('Maximum results to return (1–25, default 10)'),
+      offset: z.number().int().min(0).max(500).default(0).describe('Pagination offset when browsing without query (0–500, default 0)'),
     },
     annotations: { ...READ_ONLY, openWorldHint: false },
-  }, ({ query, limit }) => guard(async () => {
-    const results = (await recipes.search(query, limit)).map((node) => {
+  }, ({ query, limit, offset }) => guard(async () => {
+    const rawNodes = query ? await recipes.search(query, limit) : await recipes.list(limit, offset);
+    const results = rawNodes.map((node) => {
       const properties = isRecord(node.properties) ? node.properties : {};
       return {
         id: String(node.id),
         name: String(properties.title ?? properties.name ?? 'Untitled'),
-        ...(properties.description ? { description: String(properties.description).slice(0, 300) } : {}),
+        ...(properties.description ? { description: truncateWords(String(properties.description), 300) } : {}),
       };
     });
     return ok(`${results.length} recipe(s) found.`, { recipes: results });
@@ -84,11 +89,43 @@ export const registerRecipeTools: RegisterTools = (server, { user, recipes }) =>
     inputSchema: {
       recipe_id: z.string().trim().min(1).max(200),
       body: z.string().trim().min(1).max(4000),
-      title: z.string().trim().min(1).max(300).optional(),
+      recipe_title: z.string().trim().min(1).max(300).optional().describe('Optional display title of the recipe'),
+      title: z.string().trim().min(1).max(300).optional().describe('Alias for recipe_title'),
     },
     annotations: WRITE,
-  }, ({ recipe_id, body, title }) => guard(async () => {
-    const note = await user.addRecipeNote({ recipe_id, body, ...(title ? { title } : {}) });
+  }, ({ recipe_id, body, recipe_title, title }) => guard(async () => {
+    const resolvedTitle = recipe_title ?? title;
+    const note = await user.addRecipeNote({ recipe_id, body, ...(resolvedTitle ? { recipe_title: resolvedTitle } : {}) });
     return ok('Note saved.', { note });
+  }));
+
+  server.registerTool('recipe_note_update', {
+    title: 'Update a recipe note',
+    description: 'Edit the body or recipe_title of one of the user\'s private recipe notes by note id.',
+    inputSchema: {
+      id: z.number().int().positive().describe('Note id from recipe_notes_list or recipe_note_add'),
+      body: z.string().trim().min(1).max(4000).optional(),
+      recipe_title: z.string().trim().min(1).max(300).optional().describe('Updated recipe title label'),
+    },
+    annotations: IDEMPOTENT_WRITE,
+  }, ({ id, body, recipe_title }) => guard(async () => {
+    const fields: { body?: string; recipe_title?: string } = {};
+    if (body !== undefined) fields.body = body;
+    if (recipe_title !== undefined) fields.recipe_title = recipe_title;
+    if (Object.keys(fields).length === 0) throw new ToolInputError('Give body or recipe_title to update.');
+    const note = await user.updateRecipeNote(id, fields);
+    return ok('Note updated.', { note });
+  }));
+
+  server.registerTool('recipe_note_delete', {
+    title: 'Delete a recipe note',
+    description: 'Delete one of the user\'s private recipe notes by note id.',
+    inputSchema: {
+      id: z.number().int().positive().describe('Note id from recipe_notes_list or recipe_note_add'),
+    },
+    annotations: DESTRUCTIVE,
+  }, ({ id }) => guard(async () => {
+    await user.deleteRecipeNote(id);
+    return ok(`Deleted note ${id}.`, { deleted_id: id });
   }));
 };

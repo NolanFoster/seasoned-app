@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { MealPlanDocument } from '../backend';
 import { guard, isRecord, ok, ToolInputError } from '../result';
 import { addDays, daysBetween, isoDate } from '../text';
 import { normalizeRecipe } from './recipes';
@@ -19,21 +20,48 @@ function entryView(entry: Record<string, unknown>) {
   };
 }
 
+/** Normalize a 409 conflict's raw backend meal plan into snake_case agent format. */
+function formatMealPlanConflict(current: unknown): unknown {
+  if (!isRecord(current)) return current;
+  const doc = current as Partial<MealPlanDocument>;
+  const mealPlan = isRecord(doc.mealPlan) ? doc.mealPlan : {};
+  const days = Object.keys(mealPlan).sort().map((date) => {
+    const day = isRecord(mealPlan[date]) ? mealPlan[date] : {};
+    return {
+      date,
+      ...Object.fromEntries(MEAL_TYPES.map((type) => [type, (Array.isArray(day[type]) ? day[type] : []).filter(isRecord).map(entryView)])),
+    };
+  });
+  const upNext = Array.isArray(doc.upNext)
+    ? doc.upNext.filter(isRecord).map((recipe) => ({ recipe_id: String(recipe.id), name: String(recipe.name ?? 'Untitled') }))
+    : [];
+  return {
+    revision: typeof doc.revision === 'number' ? doc.revision : 0,
+    days,
+    up_next: upNext,
+  };
+}
+
 export const registerMealPlanTools: RegisterTools = (server, { user, recipes, now }) => {
+  const planGuardOptions = { formatConflict: formatMealPlanConflict };
+
   server.registerTool('meal_plan_get', {
     title: 'Get meal plan',
-    description: `Read the user's meal plan for a date range (default: the next 7 days, at most ${MAX_RANGE_DAYS}). `
-      + 'Each planned meal has an entry_id for meal_plan_move and meal_plan_remove.',
+    description: `Read the user's meal plan for a date range (default: the next 7 days, at most ${MAX_RANGE_DAYS} days). `
+      + 'Each planned meal has an entry_id for meal_plan_move and meal_plan_remove. Set include_empty_days: false for compact output on wide ranges.',
     inputSchema: {
-      from: DATE.optional().describe('First day, default today'),
-      to: DATE.optional().describe('Last day, default six days after from'),
+      from: DATE.optional().describe('First day (YYYY-MM-DD), default today'),
+      to: DATE.optional().describe('Last day (YYYY-MM-DD), default six days after from (max 31 days)'),
+      include_empty_days: z.boolean().default(true).describe('Include days with no planned meals (default true)'),
     },
     annotations: READ_ONLY,
-  }, ({ from, to }) => guard(async () => {
+  }, ({ from, to, include_empty_days }) => guard(async () => {
     const start = from ?? isoDate(0, now());
     const end = to ?? addDays(start, 6);
     const span = daysBetween(start, end);
-    if (span < 0 || span >= MAX_RANGE_DAYS) throw new ToolInputError(`to must be on or after from, and the range at most ${MAX_RANGE_DAYS} days.`);
+    if (span < 0 || span >= MAX_RANGE_DAYS) {
+      throw new ToolInputError(`to must be on or after from, and the range at most ${MAX_RANGE_DAYS} days.`);
+    }
 
     const plan = await user.getMealPlan();
     const days = [];
@@ -42,8 +70,11 @@ export const registerMealPlanTools: RegisterTools = (server, { user, recipes, no
       const date = addDays(start, offset);
       const day = plan.mealPlan[date] ?? {};
       const slots = Object.fromEntries(MEAL_TYPES.map((type) => [type, (day[type] ?? []).filter(isRecord).map(entryView)]));
-      meals += Object.values(slots).reduce((sum, slot) => sum + slot.length, 0);
-      days.push({ date, ...slots });
+      const dayMeals = Object.values(slots).reduce((sum, slot) => sum + slot.length, 0);
+      meals += dayMeals;
+      if (include_empty_days || dayMeals > 0) {
+        days.push({ date, ...slots });
+      }
     }
     const upNext = plan.upNext.filter(isRecord).map((recipe) => ({ recipe_id: String(recipe.id), name: String(recipe.name ?? 'Untitled') }));
     return ok(`${meals} meal(s) planned from ${start} to ${end}.`, { revision: plan.revision, days, up_next: upNext });
@@ -51,8 +82,8 @@ export const registerMealPlanTools: RegisterTools = (server, { user, recipes, no
 
   server.registerTool('meal_plan_add', {
     title: 'Plan meals',
-    description: 'Put recipes on the meal plan. Each entry is a date, a meal type and a recipe_id from recipes_search. '
-      + 'The recipe\'s ingredients are copied into the plan so grocery lists include them.',
+    description: 'Put recipes on the meal plan (1–28 entries). Each entry snapshots the recipe\'s ingredients on the plan, '
+      + 'but does not modify the grocery list automatically — call grocery_build_from_plan to populate the grocery list from planned meals.',
     inputSchema: {
       entries: z.array(z.object({
         date: DATE,
@@ -81,7 +112,7 @@ export const registerMealPlanTools: RegisterTools = (server, { user, recipes, no
         name: snapshots.get(entry.recipe_id)!.name,
       })),
     });
-  }));
+  }, planGuardOptions));
 
   server.registerTool('meal_plan_move', {
     title: 'Move a planned meal',
@@ -98,9 +129,11 @@ export const registerMealPlanTools: RegisterTools = (server, { user, recipes, no
       [{ op: 'move', entryId: entry_id, toDate: to_date, toMealType: to_meal_type }],
       expected_revision,
     );
-    if (results[0]?.notFound?.length) throw new ToolInputError(`No planned meal has entry_id ${entry_id}. Call meal_plan_get for current ids.`);
+    if (results[0]?.notFound?.length) {
+      throw new ToolInputError(`No planned meal has entry_id ${entry_id}. Call meal_plan_get for current ids.`, undefined, 'not_found');
+    }
     return ok(`Moved to ${to_meal_type} on ${to_date}.`, { revision: document.revision });
-  }));
+  }, planGuardOptions));
 
   server.registerTool('meal_plan_remove', {
     title: 'Remove planned meals',
@@ -117,5 +150,5 @@ export const registerMealPlanTools: RegisterTools = (server, { user, recipes, no
       revision: document.revision,
       ...(missing.length ? { not_found: missing } : {}),
     });
-  }));
+  }, planGuardOptions));
 };

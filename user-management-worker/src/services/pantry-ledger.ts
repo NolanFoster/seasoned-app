@@ -190,13 +190,21 @@ function parseLines(input: unknown): { lines?: PantryLedgerLine[]; errors: strin
   return errors.length ? { errors } : { lines, errors: [] };
 }
 
-export function validatePantryLedgerEventInput(input: unknown, expectedType?: PantryLedgerEventType): string[] {
+export function validatePantryLedgerEventInput(
+  input: unknown,
+  expectedType?: PantryLedgerEventType | PantryLedgerEventType[],
+): string[] {
   if (!isRecord(input)) return ['Pantry ledger event must be a JSON object'];
   const type = valueFor(input, 'type', 'event_type');
   if (typeof type !== 'string' || !EVENT_TYPES.includes(type as PantryLedgerEventType)) {
     return [`type must be one of: ${EVENT_TYPES.join(', ')}`];
   }
-  if (expectedType && type !== expectedType) return [`type must be ${expectedType}`];
+  if (expectedType) {
+    const allowed = Array.isArray(expectedType) ? expectedType : [expectedType];
+    if (!allowed.includes(type as PantryLedgerEventType)) {
+      return [allowed.length === 1 ? `type must be ${allowed[0]}` : `type must be one of: ${allowed.join(', ')}`];
+    }
+  }
   const source = valueFor(input, 'source', 'source');
   if (source !== undefined && (typeof source !== 'string' || !SOURCES.includes(source as PantryLedgerSource))) {
     return [`source must be one of: ${SOURCES.join(', ')}`];

@@ -1,10 +1,11 @@
 import { z } from 'zod';
 import type { LedgerEvent, LedgerLine, PantryItem, PantryItemInput, UserApi } from '../backend';
-import { guard, ok, ToolInputError } from '../result';
+import { guard, isRecord, ok, ToolInputError } from '../result';
 import { isoDate, normalizeName, normalizeUnit, sha256 } from '../text';
 import { DESTRUCTIVE, READ_ONLY, WRITE, type RegisterTools } from './context';
 
 const LOCATIONS = ['fridge', 'freezer', 'pantry', 'other'] as const;
+const CLEARABLE_FIELDS = ['quantity', 'unit', 'expires_on'] as const;
 const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'use YYYY-MM-DD');
 
 export const pantryItemInput = z.object({
@@ -12,7 +13,7 @@ export const pantryItemInput = z.object({
   quantity: z.number().nonnegative().optional().describe('Amount on hand, in `unit`'),
   unit: z.string().trim().max(40).optional().describe('e.g. g, kg, ml, l, cup, can, piece'),
   location: z.enum(LOCATIONS).optional().describe('Where it is stored; defaults to pantry'),
-  expires_on: DATE.optional().describe('Best-before or use-by date'),
+  expires_on: DATE.optional().describe('Best-before or use-by date (YYYY-MM-DD)'),
   tags: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
 });
 
@@ -31,15 +32,35 @@ function view(item: PantryItem) {
   };
 }
 
+/** Normalize ledger event lines from backend camelCase into consistent snake_case. */
+function normalizeLedgerEvent(raw: Record<string, unknown>) {
+  const lines = Array.isArray(raw.lines)
+    ? raw.lines.map((line) => {
+        if (!isRecord(line)) return line;
+        return {
+          pantry_item_id: line.pantry_item_id ?? line.pantryItemId ?? null,
+          name_norm: line.name_norm ?? line.nameNorm ?? null,
+          qty: line.qty ?? null,
+          unit: line.unit ?? null,
+          action: line.action ?? null,
+          remaining_quantity: line.remaining_quantity ?? line.remainingQuantity ?? null,
+          ...(line.expected_quantity !== undefined || line.expectedQuantity !== undefined
+            ? { expected_quantity: line.expected_quantity ?? line.expectedQuantity ?? null }
+            : {}),
+          ...(line.confidence !== undefined ? { confidence: line.confidence } : {}),
+        };
+      })
+    : undefined;
+  return {
+    ...raw,
+    ...(lines !== undefined ? { lines } : {}),
+  };
+}
+
 export type PantryAddOutcome =
   | { action: 'created' | 'merged' | 'unchanged'; item: ReturnType<typeof view> }
   | { action: 'failed'; name: string; error: string };
 
-/**
- * Adds items, merging into an existing row with the same name and unit (and
- * location, when one is given) instead of creating duplicates. A merge adds
- * the quantities. Shared with grocery_mark_purchased.
- */
 /**
  * Adds items one by one. With `continueOnError`, a failed item is reported as
  * `failed` and the rest still go through, so a caller that has already done
@@ -73,25 +94,23 @@ export async function addToPantry(
 }
 
 async function addOne(user: UserApi, existing: PantryItem[], input: PantryAddInput, merge: boolean): Promise<PantryAddOutcome> {
-  {
-    const match = merge
-      ? existing.find((item) => normalizeName(item.name) === normalizeName(input.name)
-        && normalizeUnit(item.unit) === normalizeUnit(input.unit)
-        && (!input.location || item.location === input.location))
-      : undefined;
-    if (!match) {
-      const created = await user.createPantryItem(input as PantryItemInput);
-      existing.push(created);
-      return { action: 'created', item: view(created) };
-    }
-    if (input.quantity === undefined) return { action: 'unchanged', item: view(match) };
-    const fields: Partial<PantryItemInput> = { quantity: (match.quantity ?? 0) + input.quantity };
-    // Keep the soonest expiry: the older stock still has to be used first.
-    if (input.expires_on && (!match.expires_on || input.expires_on < match.expires_on)) fields.expires_on = input.expires_on;
-    const updated = await user.updatePantryItem(match.id, fields);
-    Object.assign(match, updated);
-    return { action: 'merged', item: view(updated) };
+  const match = merge
+    ? existing.find((item) => normalizeName(item.name) === normalizeName(input.name)
+      && normalizeUnit(item.unit) === normalizeUnit(input.unit)
+      && (!input.location || item.location === input.location))
+    : undefined;
+  if (!match) {
+    const created = await user.createPantryItem(input as PantryItemInput);
+    existing.push(created);
+    return { action: 'created', item: view(created) };
   }
+  if (input.quantity === undefined) return { action: 'unchanged', item: view(match) };
+  const fields: Partial<PantryItemInput> = { quantity: (match.quantity ?? 0) + input.quantity };
+  // Keep the soonest expiry: the older stock still has to be used first.
+  if (input.expires_on && (!match.expires_on || input.expires_on < match.expires_on)) fields.expires_on = input.expires_on;
+  const updated = await user.updatePantryItem(match.id, fields);
+  Object.assign(match, updated);
+  return { action: 'merged', item: view(updated) };
 }
 
 const usageLine = z.object({
@@ -114,7 +133,7 @@ function buildLedgerLines(lines: UsageLine[], pantry: PantryItem[]): { lines: Le
     if (seen.has(line.pantry_item_id)) throw new ToolInputError(`Item ${line.pantry_item_id} appears twice; combine it into one line.`);
     seen.add(line.pantry_item_id);
     const item = pantry.find((candidate) => candidate.id === line.pantry_item_id);
-    if (!item) throw new ToolInputError(`Pantry item ${line.pantry_item_id} does not exist. Call pantry_list for current ids.`);
+    if (!item) throw new ToolInputError(`Pantry item ${line.pantry_item_id} does not exist. Call pantry_list for current ids.`, undefined, 'not_found');
 
     const base = { pantryItemId: item.id, nameNorm: normalizeName(item.name), unit: item.unit ? normalizeUnit(item.unit) : null, expectedQuantity: item.quantity };
     let remaining: number | null = null;
@@ -156,7 +175,8 @@ async function findAppliedProposal(user: UserApi, proposalId: string): Promise<R
   const sessionId = `mcp-${proposalId}`;
   // Retries arrive within moments of the original, so the newest events are enough.
   const events = await user.ledgerHistory(200);
-  return (events as Array<Record<string, unknown>>).find((event) => event.cook_session_id === sessionId);
+  const found = (events as Array<Record<string, unknown>>).find((event) => event.cook_session_id === sessionId);
+  return found ? normalizeLedgerEvent(found) : undefined;
 }
 
 export const registerPantryTools: RegisterTools = (server, { user, now }) => {
@@ -165,7 +185,7 @@ export const registerPantryTools: RegisterTools = (server, { user, now }) => {
     description: 'List what the user has in their pantry, fridge and freezer, soonest-expiring first. '
       + 'Use the returned ids with the other pantry tools.',
     inputSchema: {
-      location: z.enum(LOCATIONS).optional(),
+      location: z.enum(LOCATIONS).optional().describe('Filter by storage location: fridge, freezer, pantry, or other'),
       query: z.string().trim().min(1).max(100).optional().describe('Only items whose name contains this text'),
       expiring_within_days: z.number().int().min(0).max(365).optional()
         .describe('Only items that expire within this many days (already-expired items included)'),
@@ -186,7 +206,7 @@ export const registerPantryTools: RegisterTools = (server, { user, now }) => {
 
   server.registerTool('pantry_add_items', {
     title: 'Add to pantry',
-    description: 'Add items to the pantry. With merge (the default), an item that matches an existing one by name and unit '
+    description: 'Add up to 25 items to the pantry. With merge (the default), an item that matches an existing one by name and unit '
       + '(and location, if given) adds to that row\'s quantity instead of creating a duplicate. Not idempotent: calling twice adds twice.',
     inputSchema: {
       items: z.array(pantryItemInput).min(1).max(25),
@@ -201,28 +221,50 @@ export const registerPantryTools: RegisterTools = (server, { user, now }) => {
 
   server.registerTool('pantry_update_item', {
     title: 'Correct a pantry item',
-    description: 'Correct a pantry item\'s details (name, quantity, unit, location, expiry, tags). '
+    description: 'Correct a pantry item\'s details (name, quantity, unit, location, expiry, tags) or clear nullable fields with clear_fields. '
       + 'To record cooking with or throwing away food, use pantry_record_usage instead so it is kept in the pantry history.',
     inputSchema: {
-      id: z.number().int().positive(),
+      id: z.number().int().positive().describe('Pantry item id from pantry_list'),
       name: z.string().trim().min(1).max(200).optional(),
-      quantity: z.number().nonnegative().nullable().optional(),
-      unit: z.string().trim().max(40).nullable().optional(),
+      quantity: z.number().nonnegative().optional().describe('New quantity; to clear quantity to null, include "quantity" in clear_fields'),
+      unit: z.string().trim().max(40).optional().describe('New unit; pass "" or include "unit" in clear_fields to clear'),
       location: z.enum(LOCATIONS).optional(),
-      expires_on: DATE.nullable().optional(),
+      expires_on: DATE.optional().describe('New expiry date (YYYY-MM-DD); include "expires_on" in clear_fields to clear'),
       tags: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
+      clear_fields: z.array(z.enum(CLEARABLE_FIELDS)).max(3).optional()
+        .describe('Nullable fields to reset to null: any of quantity, unit, expires_on'),
     },
     annotations: { ...WRITE, idempotentHint: true },
-  }, ({ id, ...fields }) => guard(async () => {
-    const defined = Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
-    if (Object.keys(defined).length === 0) throw new ToolInputError('Give at least one field to change.');
-    const item = await user.updatePantryItem(id, defined as Partial<PantryItemInput>);
+  }, ({ id, clear_fields, ...fields }) => guard(async () => {
+    const patch: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(fields)) {
+      if (value === undefined) continue;
+      patch[key] = key === 'unit' && value === '' ? null : value;
+    }
+    for (const field of clear_fields ?? []) {
+      patch[field] = null;
+    }
+    if (Object.keys(patch).length === 0) throw new ToolInputError('Give at least one field to change or clear.');
+    const item = await user.updatePantryItem(id, patch as Partial<PantryItemInput>);
     return ok(`Updated ${item.name}.`, { item: view(item) });
+  }));
+
+  server.registerTool('pantry_delete_item', {
+    title: 'Delete a pantry item',
+    description: 'Delete a pantry item that was added by mistake without recording a cooking or waste ledger event. '
+      + 'When food was actually cooked or thrown away, use pantry_record_usage instead so pantry_history stays accurate.',
+    inputSchema: {
+      id: z.number().int().positive().describe('Pantry item id from pantry_list'),
+    },
+    annotations: DESTRUCTIVE,
+  }, ({ id }) => guard(async () => {
+    await user.deletePantryItem(id);
+    return ok(`Deleted pantry item ${id}.`, { deleted_id: id });
   }));
 
   server.registerTool('pantry_record_usage', {
     title: 'Record cooking or waste',
-    description: 'Record that pantry food was used in cooking or thrown away. Two steps: call with confirm: false to get a '
+    description: 'Record that pantry food was used in cooking (kind: "cooked") or thrown away (kind: "wasted"). Two steps: call with confirm: false to get a '
       + 'preview and a proposal_id, show the user what will change, then call again with the same lines, confirm: true and '
       + 'that proposal_id. Each line gives exactly one of used_quantity, remaining_quantity, or remove: true. '
       + 'Using everything removes the item. Safe to retry: a confirmed proposal is applied once.',
@@ -276,6 +318,7 @@ export const registerPantryTools: RegisterTools = (server, { user, now }) => {
           ? 'The pantry changed since that preview, so it was not applied. Review this new preview and confirm again with its proposal_id.'
           : 'confirm: true needs the proposal_id from a preview (call with confirm: false first).',
         { proposal_id: await proposalFor(randomNonce()), changes: built.preview },
+        proposal_id ? 'conflict' : 'invalid_input',
       );
     }
     const result = await user.confirmLedger(event);
@@ -288,10 +331,10 @@ export const registerPantryTools: RegisterTools = (server, { user, now }) => {
   server.registerTool('pantry_history', {
     title: 'Pantry history',
     description: 'Recent cooking and waste events recorded against the pantry, newest first.',
-    inputSchema: { limit: z.number().int().min(1).max(200).default(50) },
+    inputSchema: { limit: z.number().int().min(1).max(200).default(50).describe('Maximum events to return (1–200, default 50)') },
     annotations: READ_ONLY,
   }, ({ limit }) => guard(async () => {
-    const events = await user.ledgerHistory(limit);
+    const events = (await user.ledgerHistory(limit)).map((event) => normalizeLedgerEvent(event));
     return ok(`${events.length} event(s).`, { events });
   }));
 };

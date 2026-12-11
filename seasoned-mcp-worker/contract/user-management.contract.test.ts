@@ -135,11 +135,80 @@ describe('MCP tools against the real user-management-worker', () => {
     expect((await callTool(client, 'meal_plan_remove', { entry_ids: [entry] })).summary).toBe('Removed 1 meal(s).');
   });
 
-  it('keeps private recipe notes', async () => {
+  it('keeps private recipe notes (add with title, update, delete)', async () => {
     const { env } = backend();
     const client = await connect(env);
-    const added = await callTool(client, 'recipe_note_add', { recipe_id: 'r1', body: 'Half the chilli' });
+    const added = await callTool(client, 'recipe_note_add', { recipe_id: 'r1', title: 'Red Lentil Dal', body: 'Half the chilli' });
     expect(added.isError).toBe(false);
+    expect(added.data.note.recipe_title).toBe('Red Lentil Dal');
+    const noteId = added.data.note.id;
+
+    const updated = await callTool(client, 'recipe_note_update', { id: noteId, body: 'Quarter the chilli' });
+    expect(updated.isError).toBe(false);
+    expect(updated.data.note.body).toBe('Quarter the chilli');
     expect((await callTool(client, 'recipe_notes_list', { recipe_id: 'r1' })).data.notes).toHaveLength(1);
+
+    const deleted = await callTool(client, 'recipe_note_delete', { id: noteId });
+    expect(deleted.isError).toBe(false);
+    expect((await callTool(client, 'recipe_notes_list', { recipe_id: 'r1' })).data.notes).toHaveLength(0);
+  });
+
+  it('records pantry waste, deletes mistake items without ledger history, and builds groceries from the plan', async () => {
+    const { env: base } = backend();
+    const recipes = {
+      fetch: async () => new Response(JSON.stringify({
+        id: 'r-chicken',
+        name: 'Marry Me Chicken',
+        ingredients: ['2 tbsp olive oil', '1 lb chicken breasts', '1 rack pork ribs'],
+        instructions: ['Sear and simmer.'],
+      }), { headers: { 'Content-Type': 'application/json' } }),
+    } as unknown as Fetcher;
+    const client = await connect({ ...base, RECIPE_SAVE: recipes });
+
+    // Stock pantry with Pork Ribs + a typo item + milk to waste
+    await callTool(client, 'pantry_add_items', {
+      items: [
+        { name: 'Pork Ribs', quantity: 1, unit: 'rack' },
+        { name: 'Typo Item', quantity: 1 },
+        { name: 'Sour Milk', quantity: 2, unit: 'cup' },
+      ],
+    });
+    const pantry = (await callTool(client, 'pantry_list')).data.items;
+    const typoId = pantry.find((item: any) => item.name === 'Typo Item').id;
+    const milkId = pantry.find((item: any) => item.name === 'Sour Milk').id;
+
+    // Delete mistake without writing a ledger event
+    const del = await callTool(client, 'pantry_delete_item', { id: typoId });
+    expect(del.isError).toBe(false);
+    expect((await callTool(client, 'pantry_history')).data.events).toHaveLength(0);
+
+    // Waste flow (propose + waste) must succeed end-to-end
+    const wasteLines = [{ pantry_item_id: milkId, used_quantity: 1 }];
+    const wastePreview = await callTool(client, 'pantry_record_usage', { kind: 'wasted', lines: wasteLines });
+    expect(wastePreview.isError).toBe(false);
+    const wasteConfirm = await callTool(client, 'pantry_record_usage', {
+      kind: 'wasted', lines: wasteLines, confirm: true, proposal_id: wastePreview.data.proposal_id,
+    });
+    expect(wasteConfirm.isError).toBe(false);
+    const history = (await callTool(client, 'pantry_history')).data.events;
+    expect(history).toHaveLength(1);
+    expect(history[0].type).toBe('debit_waste');
+    expect(history[0].lines[0]).toMatchObject({ pantry_item_id: milkId, remaining_quantity: 1 });
+
+    // Plan meal -> build grocery list -> verify live pantry_status and "1 dozen" purchase parsing
+    await callTool(client, 'meal_plan_add', { entries: [{ date: '2026-03-03', meal_type: 'dinner', recipe_id: 'r-chicken' }] });
+    const built = await callTool(client, 'grocery_build_from_plan', { from: '2026-03-01', to: '2026-03-07', confirm: true });
+    expect(built.isError).toBe(false);
+
+    await callTool(client, 'grocery_add_items', { items: [{ name: 'Eggs', quantity: '1 dozen' }] });
+    const grocery = (await callTool(client, 'grocery_list_get')).data.items;
+    const ribsLine = grocery.find((item: any) => item.name.toLowerCase().includes('pork ribs'));
+    expect(ribsLine.pantry_status).toBe('owned');
+
+    const eggsLine = grocery.find((item: any) => item.name === 'Eggs');
+    const purchased = await callTool(client, 'grocery_mark_purchased', { items: [{ id: eggsLine.id }] });
+    expect(purchased.isError).toBe(false);
+    const pantryEggs = (await callTool(client, 'pantry_list', { query: 'eggs' })).data.items[0];
+    expect(pantryEggs).toMatchObject({ name: 'Eggs', quantity: 1, unit: 'dozen' });
   });
 });

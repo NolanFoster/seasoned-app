@@ -60,13 +60,22 @@ describe('pantry tools', () => {
     expect(user.calls.map((call) => `${call.method} ${call.path}`)).toEqual(['POST /me/pantry-items']);
   });
 
-  it('updates an item and refuses an empty update', async () => {
+  it('updates an item, clears nullable fields, and refuses an empty update', async () => {
     const user = userService({ 'PATCH /me/pantry-items/9': ({ body }) => ({ success: true, data: { ...rice, ...body } }) });
     const client = await connect(makeEnv({ USER_MGMT: user.binding }));
     expect((await callTool(client, 'pantry_update_item', { id: 9 })).isError).toBe(true);
-    const updated = await callTool(client, 'pantry_update_item', { id: 9, quantity: 1.5, expires_on: null });
+    const updated = await callTool(client, 'pantry_update_item', { id: 9, quantity: 1.5, unit: '', clear_fields: ['expires_on'] });
     expect(updated.data.item.quantity).toBe(1.5);
-    expect(user.calls.at(-1)?.body).toEqual({ quantity: 1.5, expires_on: null });
+    expect(user.calls.at(-1)?.body).toEqual({ quantity: 1.5, unit: null, expires_on: null });
+  });
+
+  it('deletes a pantry item without writing a ledger event', async () => {
+    const user = userService({ 'DELETE /me/pantry-items/9': () => ({ success: true, affectedRows: 1 }) });
+    const client = await connect(makeEnv({ USER_MGMT: user.binding }));
+    const deleted = await callTool(client, 'pantry_delete_item', { id: 9 });
+    expect(deleted.isError).toBe(false);
+    expect(deleted.data).toEqual({ deleted_id: 9 });
+    expect(user.calls[0]).toMatchObject({ method: 'DELETE', path: '/me/pantry-items/9' });
   });
 
   describe('pantry_record_usage', () => {
@@ -188,11 +197,23 @@ describe('pantry tools', () => {
     });
   });
 
-  it('reads pantry history with a bounded limit', async () => {
-    const user = userService({ 'GET /me/pantry-ledger': () => ({ success: true, data: [{ id: 1 }] }) });
+  it('reads pantry history with a bounded limit and normalized snake_case lines', async () => {
+    const user = userService({
+      'GET /me/pantry-ledger': () => ({
+        success: true,
+        data: [{
+          id: 1,
+          type: 'debit_cook',
+          lines: [{ pantryItemId: 9, nameNorm: 'rice', qty: 0.5, unit: 'kg', action: 'update', remainingQuantity: 1.5, expectedQuantity: 2, confidence: 1 }],
+        }],
+      }),
+    });
     const client = await connect(makeEnv({ USER_MGMT: user.binding }));
     const history = await callTool(client, 'pantry_history', { limit: 5 });
     expect(history.data.events).toHaveLength(1);
+    expect(history.data.events[0].lines[0]).toEqual({
+      pantry_item_id: 9, name_norm: 'rice', qty: 0.5, unit: 'kg', action: 'update', remaining_quantity: 1.5, expected_quantity: 2, confidence: 1,
+    });
     expect(user.calls[0].path).toBe('/me/pantry-ledger?limit=5');
   });
 });
@@ -211,16 +232,40 @@ describe('backend failures become actionable tool errors', () => {
     expect(result.text).toContain(message);
   });
 
-  it('a stale write returns the current document so the agent can retry from it', async () => {
+  it('a stale write returns a normalized snake_case current document without duplicating the prompt', async () => {
     const user = fakeService({
-      'PATCH /me/grocery-list': () => jsonResponse({ success: false, stale: true, message: 'The grocery list changed', data: { revision: 9, items: [] } }, 409),
+      'PATCH /me/grocery-list': () => jsonResponse({
+        success: false,
+        stale: true,
+        message: 'The grocery list changed; re-read it and retry',
+        data: { revision: 9, lastGeneratedAt: 123, items: [{ id: 'g1', name: 'Eggs', completed: true }] },
+      }, 409),
+      'PATCH /me/meal-plan': () => jsonResponse({
+        success: false,
+        stale: true,
+        message: 'The meal plan changed',
+        data: { revision: 5, mealPlan: { '2026-03-02': { dinner: [{ id: 'e1', recipeId: 'r1', name: 'Dal' }] } }, upNext: [{ id: 'r2', name: 'Pho' }] },
+      }, 409),
     });
     const client = await connect(makeEnv({ USER_MGMT: user.binding }));
     const result = await callTool(client, 'grocery_add_items', { items: [{ name: 'Eggs' }], expected_revision: 3 });
     expect(result.isError).toBe(true);
-    expect(result.summary).toContain('read it again');
-    expect(result.data.current.revision).toBe(9);
+    expect(result.summary).toBe('Conflict: The grocery list changed; re-read it and retry.');
+    expect(result.data.error.code).toBe('conflict');
+    expect(result.data.current).toEqual({
+      revision: 9,
+      items: [{ id: 'g1', name: 'Eggs', quantity: '', unit: '', category: 'Other', checked: true, notes: '' }],
+    });
     expect(user.calls[0].body.expectedRevision).toBe(3);
+
+    const planConflict = await callTool(client, 'meal_plan_remove', { entry_ids: ['e1'], expected_revision: 1 });
+    expect(planConflict.isError).toBe(true);
+    expect(planConflict.summary).toContain('Read it again');
+    expect(planConflict.data.current).toMatchObject({
+      revision: 5,
+      up_next: [{ recipe_id: 'r2', name: 'Pho' }],
+      days: [expect.objectContaining({ date: '2026-03-02' })],
+    });
   });
 });
 
@@ -255,15 +300,73 @@ function groceryService(extra: Parameters<typeof fakeService>[0] = {}) {
 }
 
 describe('grocery tools', () => {
-  it('reads the list in agent terms', async () => {
-    const client = await connect(makeEnv({ USER_MGMT: groceryService().binding }));
+  it('reads the list in agent terms and classifies live pantry coverage', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-03-01T12:00:00Z'));
+    const listWithPantryMatch = {
+      ...groceryList,
+      items: [
+        ...groceryList.items,
+        { id: 'g4', name: 'Rice', quantity: '1', unit: 'kg', category: 'Pantry Staples', completed: false },
+        { id: 'g5', name: 'Kosher Salt', quantity: '', unit: '', category: 'Pantry Staples', completed: false },
+      ],
+    };
+    const client = await connect(makeEnv({
+      USER_MGMT: groceryService({ 'GET /me/grocery-list': () => ({ success: true, data: listWithPantryMatch }) }).binding,
+    }));
     const all = await callTool(client, 'grocery_list_get');
-    expect(all.summary).toBe('3 item(s) on the list, 2 still to buy.');
+    expect(all.summary).toBe('5 item(s) on the list, 4 still to buy.');
     expect(all.data.items[0]).toEqual({
       id: 'g1', name: 'Whole milk', quantity: '2', unit: 'l', category: 'Dairy', checked: false, notes: '', pantry_status: 'buy', source: 'ai-generated',
     });
+    expect(all.data.items[2].pantry_status).toBe('buy');
+    expect(all.data.items[3]).toMatchObject({ id: 'g4', pantry_status: 'owned', pantry_item_ids: [9] });
+    expect(all.data.items[4]).toMatchObject({ id: 'g5', pantry_status: 'owned', pantry_item_ids: [10] });
     const open = await callTool(client, 'grocery_list_get', { include_checked: false });
-    expect(open.data.items.map((item: any) => item.id)).toEqual(['g1', 'g3']);
+    expect(open.data.items.map((item: any) => item.id)).toEqual(['g1', 'g3', 'g4', 'g5']);
+  });
+
+  it('builds grocery items from the meal plan with preview, pantry skipping, and confirm', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-03-01T12:00:00Z'));
+    const user = groceryService({
+      'GET /me/meal-plan': () => ({
+        success: true,
+        data: {
+          revision: 2,
+          upNext: [],
+          mealPlan: {
+            '2026-03-02': {
+              dinner: [{
+                id: 'e1',
+                name: 'Garlic Chicken',
+                ingredients: ['2 tbsp olive oil', '1 cup rice', '1 tbsp olive oil', 'Salt'],
+              }],
+            },
+          },
+        },
+      }),
+    });
+    const client = await connect(makeEnv({ USER_MGMT: user.binding }));
+    const preview = await callTool(client, 'grocery_build_from_plan', { from: '2026-03-01', to: '2026-03-07' });
+    expect(preview.isError).toBe(false);
+    expect(preview.summary).toContain('Preview: 3 ingredient(s)');
+    // Olive oil combined 2 + 1 = 3 tbsp; rice detected as owned.
+    expect(preview.data.items[0]).toMatchObject({ name: 'olive oil', quantity: '3', unit: 'tbsp', pantry_status: 'buy' });
+    expect(preview.data.items[1]).toMatchObject({ name: 'rice', pantry_status: 'owned' });
+
+    const confirmed = await callTool(client, 'grocery_build_from_plan', {
+      from: '2026-03-01', to: '2026-03-07', skip_owned: true, confirm: true, expected_revision: 4,
+    });
+    expect(confirmed.isError).toBe(false);
+    const patch = user.calls.find((call) => call.method === 'PATCH' && call.path === '/me/grocery-list')!;
+    expect(patch.body.expectedRevision).toBe(4);
+    expect(patch.body.ops).toHaveLength(1);
+    expect(patch.body.ops[0].item).toMatchObject({ name: 'olive oil', quantity: '3', unit: 'tbsp' });
+
+    const empty = await callTool(client, 'grocery_build_from_plan', { from: '2026-03-10', to: '2026-03-12' });
+    expect(empty.data.items).toEqual([]);
+    expect((await callTool(client, 'grocery_build_from_plan', { from: '2026-03-01', to: '2026-05-01' })).isError).toBe(true);
   });
 
   it('adds through PATCH ops marked as agent edits', async () => {
@@ -316,6 +419,29 @@ describe('grocery tools', () => {
     expect(user.calls.find((call) => call.path === '/me/pantry-items/7')?.body).toEqual({ quantity: 3 });
     expect(user.calls.find((call) => call.method === 'POST')?.body).toEqual({ name: 'Flour', quantity: 1, unit: 'kg' });
     expect(result.data.pantry.map((entry: any) => entry.action)).toEqual(['merged', 'created']);
+  });
+
+  it('parses "<number> <unit>" quantities and warns when a grocery quantity cannot be parsed', async () => {
+    const listWithTextQty = {
+      ...groceryList,
+      items: [
+        { id: 'g10', name: 'Pasture Eggs', quantity: '1 dozen', unit: '', category: 'Dairy', completed: false },
+        { id: 'g11', name: 'Fresh Herbs', quantity: 'a handful', unit: '', category: 'Produce', completed: false },
+      ],
+    };
+    const user = groceryService({
+      'GET /me/grocery-list': () => ({ success: true, data: listWithTextQty }),
+      'POST /me/pantry-items': ({ body }) => ({ success: true, data: { id: 60, tags: [], location: 'pantry', expires_on: null, quantity: null, unit: null, ...body } }),
+    });
+    const client = await connect(makeEnv({ USER_MGMT: user.binding }));
+    const result = await callTool(client, 'grocery_mark_purchased', { items: [{ id: 'g10' }, { id: 'g11' }] });
+    expect(result.isError).toBe(false);
+    const posts = user.calls.filter((call) => call.method === 'POST' && call.path === '/me/pantry-items');
+    expect(posts[0].body).toEqual({ name: 'Pasture Eggs', quantity: 1, unit: 'dozen' });
+    expect(posts[1].body).toEqual({ name: 'Fresh Herbs' });
+    expect(result.data.warnings).toHaveLength(1);
+    expect(result.data.warnings[0]).toContain('a handful');
+    expect(result.summary).toContain('1 quantity warning');
   });
 
   it('says exactly what is left when the restock fails partway, so the agent does not repeat it', async () => {
@@ -387,7 +513,13 @@ describe('meal plan tools', () => {
     const later = await callTool(client, 'meal_plan_get', { from: '2026-03-20', to: '2026-03-20' });
     expect(later.data.days[0].breakfast[0]).toMatchObject({ entry_id: 'e2', recipe_id: null });
 
-    expect((await callTool(client, 'meal_plan_get', { from: '2026-03-01', to: '2026-05-01' })).isError).toBe(true);
+    const compact = await callTool(client, 'meal_plan_get', { from: '2026-03-01', to: '2026-03-07', include_empty_days: false });
+    expect(compact.data.days).toHaveLength(1);
+    expect(compact.data.days[0].date).toBe('2026-03-02');
+
+    const badRange = await callTool(client, 'meal_plan_get', { from: '2026-03-01', to: '2026-05-01' });
+    expect(badRange.isError).toBe(true);
+    expect(badRange.data.error.code).toBe('invalid_input');
     expect((await callTool(client, 'meal_plan_get', { from: '2026-03-05', to: '2026-03-01' })).isError).toBe(true);
   });
 
@@ -433,33 +565,56 @@ describe('meal plan tools', () => {
 });
 
 describe('recipe tools', () => {
-  it('searches the catalog and reads a recipe', async () => {
+  it('searches or browses the catalog, truncates on word boundaries, and reads a recipe', async () => {
+    const longDesc = `${'word '.repeat(70)}end`;
     const search = fakeService({
-      'GET /api/search': () => ({ results: [{ id: 'r1', properties: { title: 'Red lentil dal', description: 'x'.repeat(500) } }, { id: 'r2', properties: {} }] }),
+      'GET /api/search': () => ({ results: [{ id: 'r1', properties: { title: 'Red lentil dal', description: longDesc } }, { id: 'r2', properties: {} }] }),
+      'GET /api/nodes': () => ({ nodes: [{ id: 'r3', properties: { name: 'Browse Soup', description: 'Short.' } }] }),
     });
     const recipes = fakeService({ 'GET /api/recipes/r1': () => ({ data: { name: 'Red lentil dal', ingredients: ['lentils'], instructions: [] } }) });
     const client = await connect(makeEnv({ SEARCH_DB: search.binding, RECIPE_SAVE: recipes.binding }));
 
     const found = await callTool(client, 'recipes_search', { query: 'dal', limit: 5 });
     expect(found.data.recipes[0]).toMatchObject({ id: 'r1', name: 'Red lentil dal' });
-    expect(found.data.recipes[0].description).toHaveLength(300);
+    expect(found.data.recipes[0].description.length).toBeLessThanOrEqual(300);
+    expect(found.data.recipes[0].description.endsWith('word…')).toBe(true);
     expect(found.data.recipes[1].name).toBe('Untitled');
     expect(search.calls[0].path).toBe('/api/search?q=dal&type=recipe&limit=5');
     expect(search.calls[0].authorization).toBeNull(); // the user's token never goes to public services
 
+    const browsed = await callTool(client, 'recipes_search', { limit: 3, offset: 6 });
+    expect(browsed.data.recipes).toEqual([{ id: 'r3', name: 'Browse Soup', description: 'Short.' }]);
+    expect(search.calls[1].path).toBe('/api/nodes?type=recipe&limit=3&offset=6');
+
     const recipe = await callTool(client, 'recipe_get', { id: 'r1' });
     expect(recipe.summary).toBe('Red lentil dal: 1 ingredient(s), 0 step(s).');
+
+    const missing = await callTool(client, 'recipe_get', { id: 'missing-id' });
+    expect(missing.isError).toBe(true);
+    expect(missing.data.error.code).toBe('not_found');
   });
 
-  it('lists and adds private notes', async () => {
+  it('lists, adds (with title), updates, and deletes private notes', async () => {
     const user = fakeService({
       'GET /me/recipe-notes': () => ({ success: true, data: [{ id: 1, body: 'less salt' }] }),
       'POST /me/recipe-notes': ({ body }) => jsonResponse({ success: true, data: { id: 2, ...body } }, 201),
+      'PATCH /me/recipe-notes/2': ({ body }) => ({ success: true, data: { id: 2, recipe_id: 'r1', ...body } }),
+      'DELETE /me/recipe-notes/2': () => ({ success: true, affectedRows: 1 }),
     });
     const client = await connect(makeEnv({ USER_MGMT: user.binding }));
     expect((await callTool(client, 'recipe_notes_list', { recipe_id: 'r 1' })).data.notes).toHaveLength(1);
     expect(user.calls[0].path).toBe('/me/recipe-notes?recipeId=r%201');
-    const added = await callTool(client, 'recipe_note_add', { recipe_id: 'r1', body: 'Use coconut milk' });
-    expect(added.data.note).toMatchObject({ id: 2, recipe_id: 'r1', body: 'Use coconut milk' });
+
+    const added = await callTool(client, 'recipe_note_add', { recipe_id: 'r1', body: 'Use coconut milk', title: 'Red Lentil Dal' });
+    expect(added.data.note).toMatchObject({ id: 2, recipe_id: 'r1', recipe_title: 'Red Lentil Dal', body: 'Use coconut milk' });
+
+    expect((await callTool(client, 'recipe_note_update', { id: 2 })).isError).toBe(true);
+    const updated = await callTool(client, 'recipe_note_update', { id: 2, body: 'Use full-fat coconut milk', recipe_title: 'Dal' });
+    expect(updated.isError).toBe(false);
+    expect(updated.data.note).toMatchObject({ id: 2, body: 'Use full-fat coconut milk', recipe_title: 'Dal' });
+
+    const deleted = await callTool(client, 'recipe_note_delete', { id: 2 });
+    expect(deleted.isError).toBe(false);
+    expect(deleted.data).toEqual({ deleted_id: 2 });
   });
 });

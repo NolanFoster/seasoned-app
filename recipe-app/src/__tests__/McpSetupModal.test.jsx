@@ -58,6 +58,9 @@ describe('McpSetupModal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Copy URL' }))
     await waitFor(() => expect(writeTextMock).toHaveBeenCalledWith(DEFAULT_MCP_SERVER_URL))
 
+    fireEvent.click(screen.getByRole('button', { name: 'Copy Bearer value' }))
+    await waitFor(() => expect(writeTextMock).toHaveBeenCalledWith(`Bearer ${sampleToken}`))
+
     fireEvent.click(screen.getByRole('button', { name: 'Copy token' }))
     await waitFor(() => expect(writeTextMock).toHaveBeenCalledWith(sampleToken))
 

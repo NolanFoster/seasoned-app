@@ -210,7 +210,7 @@ export default function McpSetupModal({ open, token, userEmail, onClose, serverU
 
         <div className="mcp-setup-section">
           <div className="mcp-setup-label-row">
-            <span className="mcp-setup-label">MCP server URL</span>
+            <span className="mcp-setup-label">MCP server URL &amp; required header</span>
             <span className="mcp-setup-badge">Streamable HTTP</span>
           </div>
           <div className="mcp-setup-field-row">
@@ -223,6 +223,23 @@ export default function McpSetupModal({ open, token, userEmail, onClose, serverU
               {copiedKey === 'url' ? 'Copied!' : 'Copy URL'}
             </button>
           </div>
+          {token && (
+            <div className="mcp-setup-field-row" style={{ marginTop: 'var(--spacing-2)' }}>
+              <code className="mcp-setup-code-inline" data-testid="mcp-auth-header">
+                Authorization: Bearer {revealed ? token : formatTokenMask(token)}
+              </code>
+              <button
+                type="button"
+                className="mcp-setup-btn"
+                onClick={() => handleCopy('bearer', `Bearer ${token}`)}
+              >
+                {copiedKey === 'bearer' ? 'Copied!' : 'Copy Bearer value'}
+              </button>
+            </div>
+          )}
+          <p className="mcp-setup-footnote">
+            Header name: <code>Authorization</code> · Value: <code>Bearer &lt;your token&gt;</code> (MCP clients send <code>Content-Type</code> and <code>Accept</code> automatically).
+          </p>
         </div>
 
         <div className="mcp-setup-section">
@@ -364,12 +381,12 @@ export default function McpSetupModal({ open, token, userEmail, onClose, serverU
         </div>
 
         <div className="mcp-setup-section mcp-setup-capabilities">
-          <span className="mcp-setup-label">What your agent can do (19 tools)</span>
+          <span className="mcp-setup-label">What your agent can do (23 tools)</span>
           <ul className="mcp-setup-list">
-            <li><strong>Pantry:</strong> list items, check expiring food, add or update stock, and confirm cook/waste debits in two steps.</li>
-            <li><strong>Grocery list:</strong> view, add, update, check off items, and mark purchases to restock your pantry.</li>
+            <li><strong>Pantry:</strong> list items, check expiring food, add, edit, or delete mistakes, and confirm cook/waste debits in two steps.</li>
+            <li><strong>Grocery list:</strong> view with live pantry coverage, add, build from your meal plan, edit, check off, and mark purchases to restock your pantry.</li>
             <li><strong>Meal plan:</strong> read upcoming days and add, move, or remove planned meals.</li>
-            <li><strong>Recipes:</strong> search the catalog, inspect full recipes, and manage your private recipe notes.</li>
+            <li><strong>Recipes:</strong> search or browse the catalog, inspect full recipes, and create, edit, or delete your private recipe notes.</li>
           </ul>
           <p className="mcp-setup-footnote">
             When your token expires, sign in to Seasoned again and return here to copy a fresh one.

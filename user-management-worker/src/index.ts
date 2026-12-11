@@ -422,7 +422,7 @@ app.post('/me/pantry-ledger/propose', async (c) => {
     const input = body && typeof body === 'object' && !Array.isArray(body) && body.event && typeof body.event === 'object'
       ? body.event
       : body;
-    const errors = validatePantryLedgerEventInput(input, 'debit_cook');
+    const errors = validatePantryLedgerEventInput(input, ['debit_cook', 'debit_waste']);
     if (errors.length > 0) return c.json({ success: false, message: 'Invalid pantry ledger proposal', errors }, 400);
     const proposal = await new PantryLedgerService(c.env.USER_DB).propose(c.get('userId'), input);
     return c.json({ success: true, data: proposal });
@@ -437,7 +437,7 @@ app.post('/me/pantry-ledger/propose', async (c) => {
 app.post('/me/pantry-ledger/propose-debits', async (c) => {
   const body = await c.req.json();
   const input = body && typeof body === 'object' && !Array.isArray(body) && body.event && typeof body.event === 'object' ? body.event : body;
-  const errors = validatePantryLedgerEventInput(input, 'debit_cook');
+  const errors = validatePantryLedgerEventInput(input, ['debit_cook', 'debit_waste']);
   if (errors.length > 0) return c.json({ success: false, message: 'Invalid pantry ledger proposal', errors }, 400);
   try {
     const proposal = await new PantryLedgerService(c.env.USER_DB).propose(c.get('userId'), input);

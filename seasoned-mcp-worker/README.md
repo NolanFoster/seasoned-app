@@ -40,18 +40,20 @@ calls go out without it.
 |---|---|---|
 | Pantry | `pantry_list` | Filter by location, name, or expiring within N days |
 | | `pantry_add_items` | Merges into a matching item (same name, unit, location) unless `merge: false` |
-| | `pantry_update_item` | |
+| | `pantry_update_item` | Edit fields or clear nullable fields with `clear_fields` |
+| | `pantry_delete_item` | Remove an item added by mistake without writing a ledger event |
 | | `pantry_record_usage` | Cooked or wasted. **Two-step:** preview, then confirm with `proposal_id` |
-| | `pantry_history` | Ledger events, newest first |
-| Grocery | `grocery_list_get` | Includes `revision` |
+| | `pantry_history` | Ledger events, newest first (normalized `snake_case`) |
+| Grocery | `grocery_list_get` | Includes `revision` and live `pantry_status` (`buy` / `owned` / `optional_staple`) |
 | | `grocery_add_items` | Merges duplicates into unchecked items by default |
+| | `grocery_build_from_plan` | Extract ingredients from planned meals into the grocery list (`confirm: false` previews) |
 | | `grocery_update_item`, `grocery_set_checked`, `grocery_remove_items` | |
-| | `grocery_mark_purchased` | Checks items off and restocks the pantry |
-| Meal plan | `meal_plan_get` | Default: next 7 days, at most 31 days |
-| | `meal_plan_add` | Stores a recipe snapshot, as the app does, so grocery generation sees the ingredients |
+| | `grocery_mark_purchased` | Checks items off, parses `"<qty> <unit>"` strings, and restocks the pantry |
+| Meal plan | `meal_plan_get` | Default: next 7 days, at most 31 days (`include_empty_days` optional) |
+| | `meal_plan_add` | Snapshots recipe ingredients on the plan; call `grocery_build_from_plan` to add them to the grocery list |
 | | `meal_plan_move`, `meal_plan_remove` | |
-| Recipes | `recipes_search`, `recipe_get` | Shared catalog, read-only |
-| | `recipe_notes_list`, `recipe_note_add` | The user's private notes |
+| Recipes | `recipes_search`, `recipe_get` | Search or browse (`query` optional, `offset` supported), read-only |
+| | `recipe_notes_list`, `recipe_note_add`, `recipe_note_update`, `recipe_note_delete` | The user's private notes |
 
 Each result is a one-line summary followed by JSON. The same JSON is also in
 `structuredContent`. Tools carry `readOnlyHint` / `destructiveHint` /

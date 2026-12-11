@@ -65,6 +65,10 @@ export class UserApi {
     return (await this.request(`/me/pantry-items/${id}`, 'PATCH', fields)).data as PantryItem;
   }
 
+  async deletePantryItem(id: number): Promise<void> {
+    await this.request(`/me/pantry-items/${id}`, 'DELETE');
+  }
+
   async proposeLedger(event: LedgerEvent): Promise<Json> {
     return (await this.request('/me/pantry-ledger/propose', 'POST', event)).data as Json;
   }
@@ -102,8 +106,16 @@ export class UserApi {
     return ((await this.request(`/me/recipe-notes${query}`)).data as Json[]) ?? [];
   }
 
-  async addRecipeNote(note: { recipe_id: string; body: string; title?: string }): Promise<Json> {
+  async addRecipeNote(note: { recipe_id: string; body: string; recipe_title?: string }): Promise<Json> {
     return (await this.request('/me/recipe-notes', 'POST', note)).data as Json;
+  }
+
+  async updateRecipeNote(id: number, fields: { body?: string; recipe_title?: string }): Promise<Json> {
+    return (await this.request(`/me/recipe-notes/${id}`, 'PATCH', fields)).data as Json;
+  }
+
+  async deleteRecipeNote(id: number): Promise<void> {
+    await this.request(`/me/recipe-notes/${id}`, 'DELETE');
   }
 }
 
@@ -124,6 +136,12 @@ export class RecipeApi {
     const params = new URLSearchParams({ q: query, type: 'recipe', limit: String(limit) });
     const body = await call(this.env.SEARCH_DB, 'recipe-search', `/api/search?${params}`);
     return (body.results as Json[]) ?? [];
+  }
+
+  async list(limit: number, offset = 0): Promise<Json[]> {
+    const params = new URLSearchParams({ type: 'recipe', limit: String(limit), offset: String(offset) });
+    const body = await call(this.env.SEARCH_DB, 'recipe-search', `/api/nodes?${params}`);
+    return (body.nodes as Json[]) ?? [];
   }
 }
 

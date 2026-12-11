@@ -1,9 +1,9 @@
-/** Name and unit normalization, kept in step with user-management-worker's ledger rules. */
+/** Name, unit, and quantity helpers kept in step with shared/pantry-planning.js and user-management-worker. */
 
 export function normalizeName(value: string): string {
   return value
     .normalize('NFKD')
-    .replace(/[̀-ͯ]/g, '')
+    .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .replace(/[()[\]{},;:]/g, ' ')
     .replace(/\s+/g, ' ')
@@ -13,6 +13,7 @@ export function normalizeName(value: string): string {
 const UNIT_ALIASES: Record<string, string> = {
   bag: 'bag', bags: 'bag', bottle: 'bottle', bottles: 'bottle', box: 'box', boxes: 'box',
   can: 'can', cans: 'can', cup: 'cup', cups: 'cup', c: 'cup',
+  dozen: 'dozen', doz: 'dozen',
   gram: 'g', grams: 'g', g: 'g', kilogram: 'kg', kilograms: 'kg', kg: 'kg',
   pound: 'lb', pounds: 'lb', lb: 'lb', lbs: 'lb', ounce: 'oz', ounces: 'oz', oz: 'oz',
   tablespoon: 'tbsp', tablespoons: 'tbsp', tbsp: 'tbsp', teaspoon: 'tsp', teaspoons: 'tsp', tsp: 'tsp',
@@ -21,7 +22,20 @@ const UNIT_ALIASES: Record<string, string> = {
   pinch: 'pinch', pinches: 'pinch', bunch: 'bunch', bunches: 'bunch',
   clove: 'clove', cloves: 'clove', slice: 'slice', slices: 'slice',
   piece: 'piece', pieces: 'piece', sprig: 'sprig', sprigs: 'sprig',
+  rack: 'rack', racks: 'rack', head: 'head', heads: 'head', stalk: 'stalk', stalks: 'stalk',
+  stick: 'stick', sticks: 'stick', jar: 'jar', jars: 'jar', pkg: 'package', package: 'package', packages: 'package',
 };
+
+const KNOWN_UNITS = new Set(Object.keys(UNIT_ALIASES));
+const STOP_WORDS = new Set(['a', 'an', 'and', 'of', 'or', 'the', 'to', 'for', 'with', 'divided', 'as', 'needed']);
+export const PANTRY_STAPLES = new Set(['salt', 'water', 'ice', 'pepper', 'black pepper', 'kosher salt', 'sea salt']);
+
+const UNICODE_FRACTIONS: Record<string, number> = {
+  '¼': 0.25, '½': 0.5, '¾': 0.75, '⅓': 1 / 3, '⅔': 2 / 3, '⅛': 0.125, '⅜': 0.375, '⅝': 0.625, '⅞': 0.875,
+};
+
+const NUMBER_TOKEN = '(?:\\d+\\s+\\d+\\s*\\/\\s*\\d+|\\d+\\s*\\/\\s*\\d+|\\d+(?:\\.\\d+)?|\\.\\d+|[¼½¾⅓⅔⅛⅜⅝⅞])';
+const LEADING_QTY_RE = new RegExp(`^\\s*(${NUMBER_TOKEN})(?:\\s*[-–]\\s*${NUMBER_TOKEN})?\\s*(.*)$`);
 
 export function normalizeUnit(value: string | null | undefined): string {
   const unit = (value ?? '').trim().toLowerCase();
@@ -45,11 +59,103 @@ export function daysBetween(from: string, to: string): number {
   return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
 }
 
+/** Parse a plain number, fraction ("1/2"), mixed number ("1 1/2"), or unicode fraction. */
+export function parseNumericToken(value: string): number | null {
+  const text = value.trim();
+  if (UNICODE_FRACTIONS[text] !== undefined) return UNICODE_FRACTIONS[text];
+  const mixed = text.match(/^(\d+)\s+(\d+)\s*\/\s*(\d+)$/);
+  if (mixed && Number(mixed[3]) !== 0) return Number(mixed[1]) + Number(mixed[2]) / Number(mixed[3]);
+  const fraction = text.match(/^(\d+)\s*\/\s*(\d+)$/);
+  if (fraction && Number(fraction[2]) !== 0) return Number(fraction[1]) / Number(fraction[2]);
+  if (/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(text)) return Number(text);
+  return null;
+}
+
 /** A grocery quantity string that is just a number ("2", "1.5"), as a number. */
 export function plainNumber(value: unknown): number | null {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
   if (typeof value === 'string' && /^\s*\d+(?:\.\d+)?\s*$/.test(value)) return Number(value);
   return null;
+}
+
+/**
+ * Parse a grocery quantity string such as "2", "1/2", "500 g", or "1 dozen"
+ * into a numeric quantity and optional unit.
+ */
+export function parseQuantityAndUnit(
+  rawQuantity: unknown,
+  rawUnit?: string | null,
+): { quantity: number | null; unit: string | null } {
+  const fallbackUnit = rawUnit?.trim() ? rawUnit.trim() : null;
+  if (typeof rawQuantity === 'number' && Number.isFinite(rawQuantity) && rawQuantity >= 0) {
+    return { quantity: rawQuantity, unit: fallbackUnit };
+  }
+  if (typeof rawQuantity !== 'string' || !rawQuantity.trim()) {
+    return { quantity: null, unit: fallbackUnit };
+  }
+  const match = rawQuantity.trim().match(LEADING_QTY_RE);
+  if (!match) return { quantity: null, unit: fallbackUnit };
+  const quantity = parseNumericToken(match[1]);
+  if (quantity === null || quantity < 0) return { quantity: null, unit: fallbackUnit };
+  const rest = match[2].trim();
+  // Accept a trailing single-word unit (e.g. "dozen", "oz", "cans") if no explicit unit was provided.
+  const parsedUnit = !fallbackUnit && /^[a-zA-Z]{1,24}$/.test(rest) ? normalizeUnit(rest) : fallbackUnit;
+  if (rest && !fallbackUnit && !/^[a-zA-Z]{1,24}$/.test(rest)) {
+    return { quantity: null, unit: fallbackUnit };
+  }
+  return { quantity: Math.round(quantity * 1000) / 1000, unit: parsedUnit };
+}
+
+/** Parse a recipe ingredient line like "2 tbsp olive oil, divided" into grocery fields. */
+export function parseIngredientLine(raw: string): { name: string; quantity: string; unit: string } {
+  const trimmed = raw.trim();
+  const match = trimmed.match(LEADING_QTY_RE);
+  if (!match) return { name: trimmed, quantity: '', unit: '' };
+  const qtyText = match[1].trim();
+  let rest = match[2].trim();
+  let unit = '';
+  const unitMatch = rest.match(/^([a-zA-Z]+)\.?(?:\s+|$)(.*)$/);
+  if (unitMatch && KNOWN_UNITS.has(unitMatch[1].toLowerCase()) && unitMatch[2].trim()) {
+    unit = normalizeUnit(unitMatch[1]);
+    rest = unitMatch[2].trim();
+  }
+  // Drop leading "of " after a unit (e.g. "1 cup of broth").
+  rest = rest.replace(/^of\s+/i, '').trim();
+  if (!rest) return { name: trimmed, quantity: '', unit: '' };
+  return { name: rest, quantity: qtyText, unit };
+}
+
+function singularize(token: string): string {
+  if (token.length > 4 && token.endsWith('ies')) return `${token.slice(0, -3)}y`;
+  if (token.length > 3 && token.endsWith('s') && !token.endsWith('ss')) return token.slice(0, -1);
+  return token;
+}
+
+function ingredientTokens(value: string): string[] {
+  return normalizeName(value)
+    .split(' ')
+    .map(singularize)
+    .filter((token) => token.length > 1 && !STOP_WORDS.has(token));
+}
+
+/** Conservative match between a grocery item name and a pantry item name. */
+export function pantryNamesMatch(left: string, right: string): boolean {
+  const leftTokens = new Set(ingredientTokens(left));
+  const rightTokens = new Set(ingredientTokens(right));
+  if (!leftTokens.size || !rightTokens.size) return false;
+  const [smaller, larger] = leftTokens.size <= rightTokens.size ? [leftTokens, rightTokens] : [rightTokens, leftTokens];
+  const overlap = [...smaller].filter((token) => larger.has(token)).length;
+  return overlap === smaller.size && (smaller.size > 1 || [...smaller][0].length >= 3);
+}
+
+/** Truncate text cleanly at a word boundary without chopping a word in half. */
+export function truncateWords(text: string, maxLength: number): string {
+  const clean = text.trim();
+  if (clean.length <= maxLength) return clean;
+  const slice = clean.slice(0, maxLength - 1);
+  const lastSpace = slice.lastIndexOf(' ');
+  const cut = lastSpace >= Math.floor(maxLength * 0.5) ? slice.slice(0, lastSpace) : slice;
+  return `${cut.replace(/[.,;:\s]+$/, '')}…`;
 }
 
 /** Hex SHA-256 of a string (Web Crypto, available in Workers and Node). */
