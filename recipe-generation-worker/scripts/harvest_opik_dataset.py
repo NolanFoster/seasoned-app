@@ -242,7 +242,7 @@ def fetch_recent_traces(days: int, max_traces: int, project: str, workspace: str
     """Fetch recent traces from Opik via the Python SDK."""
     import opik
 
-    client = opik.Opik(workspace=workspace)
+    client = opik.Opik(workspace=workspace, project_name=project)
     since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
     filter_string = f'start_time >= "{since}"'
     raw_traces = client.search_traces(
@@ -267,11 +267,12 @@ def push_datasets_to_opik(
     gold: list[dict[str, Any]],
     eval_set: list[dict[str, Any]],
     workspace: str,
+    project: str = "recipe-generation",
     prefix: str = "recipe-gen",
 ) -> None:
     import opik
 
-    client = opik.Opik(workspace=workspace)
+    client = opik.Opik(workspace=workspace, project_name=project)
     for name, items in (
         (f"{prefix}-failures", failures),
         (f"{prefix}-gold", gold),
@@ -289,7 +290,7 @@ def main() -> int:
     parser.add_argument("--days", type=int, default=7, help="Lookback window in days (default: 7)")
     parser.add_argument("--max-traces", type=int, default=500, help="Maximum traces to fetch (default: 500)")
     parser.add_argument("--max-eval-items", type=int, default=80, help="Target stratified eval size (default: 80)")
-    parser.add_argument("--project", default=os.getenv("OPIK_PROJECT", "recipe-generation"))
+    parser.add_argument("--project", default=os.getenv("OPIK_PROJECT_NAME", os.getenv("OPIK_PROJECT", "recipe-generation")))
     parser.add_argument("--workspace", default=os.getenv("OPIK_WORKSPACE", "recipe-generation"))
     parser.add_argument("--input-json", help="Optional local JSON file of traces for offline runs")
     parser.add_argument("--output-json", help="Optional path to write harvested summary & datasets")
@@ -328,7 +329,13 @@ def main() -> int:
         )
 
     if args.push_to_opik and not args.dry_run:
-        push_datasets_to_opik(failures=failures, gold=gold, eval_set=eval_set, workspace=args.workspace)
+        push_datasets_to_opik(
+            failures=failures,
+            gold=gold,
+            eval_set=eval_set,
+            workspace=args.workspace,
+            project=args.project,
+        )
 
     return 0
 

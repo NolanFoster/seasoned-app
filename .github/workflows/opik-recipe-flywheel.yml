@@ -70,6 +70,7 @@ jobs:
         env:
           OPIK_API_KEY: ${{ secrets.OPIK_API_KEY }}
           OPIK_WORKSPACE: recipe-generation
+          OPIK_PROJECT_NAME: recipe-generation
         run: |
           DAYS="${{ github.event.inputs.days || '7' }}"
           FLAGS="--days ${DAYS} --output-json harvested_dataset.json"
@@ -84,6 +85,7 @@ jobs:
         env:
           OPIK_API_KEY: ${{ secrets.OPIK_API_KEY }}
           OPIK_WORKSPACE: recipe-generation
+          OPIK_PROJECT_NAME: recipe-generation
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: |
           MODE="${{ github.event.inputs.mode || 'eval' }}"

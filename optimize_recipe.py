@@ -153,7 +153,7 @@ def propose_candidate_prompt(
     return str(proposed).strip()
 
 
-def load_dataset_rows(dataset_name: str, workspace: str, local_json: str | None) -> list[dict[str, Any]]:
+def load_dataset_rows(dataset_name: str, workspace: str, project: str, local_json: str | None) -> list[dict[str, Any]]:
     if local_json:
         data = json.loads(Path(local_json).read_text(encoding="utf-8"))
         if isinstance(data, dict) and isinstance(data.get("eval_set"), list):
@@ -164,7 +164,7 @@ def load_dataset_rows(dataset_name: str, workspace: str, local_json: str | None)
 
     import opik
 
-    client = opik.Opik(workspace=workspace)
+    client = opik.Opik(workspace=workspace, project_name=project)
     ds = client.get_or_create_dataset(name=dataset_name)
     rows = list(ds.get_items())
     if not rows:
@@ -178,6 +178,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Evaluate and optimize Seasoned recipe-generation prompts with Opik.")
     parser.add_argument("--dataset", default=os.getenv("OPIK_RECIPE_DATASET", "recipe-gen-eval-v1"))
     parser.add_argument("--workspace", default=os.getenv("OPIK_WORKSPACE", "recipe-generation"))
+    parser.add_argument("--project", default=os.getenv("OPIK_PROJECT_NAME", os.getenv("OPIK_PROJECT", "recipe-generation")))
     parser.add_argument("--model", default=os.getenv("OPIK_RECIPE_MODEL", "openrouter/meta-llama/llama-4-scout"))
     parser.add_argument("--reasoning-model", default=os.getenv("OPIK_META_REASONING_MODEL", ""))
     parser.add_argument("--temperature", type=float, default=0.2)
@@ -192,12 +193,15 @@ def main() -> int:
     parser.add_argument("--summary-out", help="Write JSON evaluation summary to this path")
     args = parser.parse_args()
 
+    os.environ["OPIK_WORKSPACE"] = args.workspace
+    os.environ["OPIK_PROJECT_NAME"] = args.project
+
     baseline_prompt = (
         Path(args.baseline_file).read_text(encoding="utf-8").strip()
         if args.baseline_file
         else BASELINE_SYSTEM_PROMPT
     )
-    rows = load_dataset_rows(args.dataset, args.workspace, args.dataset_json)
+    rows = load_dataset_rows(args.dataset, args.workspace, args.project, args.dataset_json)
     train_rows, val_rows = split_train_val(rows)
 
     baseline_val_summary, train_failures = evaluate_prompt_over_rows(
@@ -252,7 +256,7 @@ def main() -> int:
         if promoted and args.push_prompt_to_opik and os.getenv("OPIK_API_KEY"):
             import opik
 
-            client = opik.Opik(workspace=args.workspace)
+            client = opik.Opik(workspace=args.workspace, project_name=args.project)
             client.create_prompt(
                 name="recipe-generation-system",
                 prompt=candidate_prompt,
