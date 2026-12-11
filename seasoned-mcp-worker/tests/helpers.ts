@@ -62,10 +62,12 @@ export async function connect(env: Env, token?: string) {
   return client;
 }
 
-/** Calls a tool and returns its concise text summary and structuredContent payload. */
+/** Calls a tool and returns its summary line, raw text, and structuredContent payload. */
 export async function callTool(client: Client, name: string, args: Record<string, unknown> = {}) {
   const result = await client.callTool({ name, arguments: args });
   const text = (result.content as Array<{ type: string; text: string }>)[0]?.text ?? '';
+  const split = text.indexOf('\n\n');
+  const summary = split >= 0 ? text.slice(0, split) : text;
   const data = result.structuredContent as any;
-  return { isError: Boolean(result.isError), summary: text, data, text };
+  return { isError: Boolean(result.isError), summary, data, text };
 }

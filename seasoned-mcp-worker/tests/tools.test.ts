@@ -253,6 +253,9 @@ describe('backend failures become actionable tool errors', () => {
     const result = await callTool(client, 'grocery_add_items', { items: [{ name: 'Eggs' }], expected_revision: 3 });
     expect(result.isError).toBe(true);
     expect(result.summary).toBe('Conflict: The grocery list changed; re-read it and retry.');
+    // Error/conflict responses include compact JSON in content[0].text so clients that ignore structuredContent on errors still get error.code and current.
+    expect(result.text).toContain('"code":"conflict"');
+    expect(result.text).toContain('"revision":9');
     expect(result.data.error.code).toBe('conflict');
     expect(result.data.current).toEqual({
       revision: 9,
@@ -601,16 +604,21 @@ describe('meal plan tools', () => {
 
 describe('recipe tools', () => {
   it('searches or browses the catalog, truncates on word boundaries, and reads a recipe', async () => {
-    const longDesc = `${'word '.repeat(70)}end`;
     const search = fakeService({
-      'GET /api/search': () => ({ results: [{ id: 'r1', properties: { title: 'Red lentil dal', description: longDesc } }, { id: 'r2', properties: {} }] }),
+      'GET /api/search': () => ({
+        results: [
+          { id: 'r1', properties: { title: 'Shakshuka (Easy &amp; Traditional)', description: `It&#x27;s good and you&#39;re ready ${'word '.repeat(70)}end` } },
+          { id: 'r2', properties: {} },
+        ],
+      }),
       'GET /api/nodes': () => ({ nodes: [{ id: 'r3', properties: { name: 'Browse Soup', description: 'Short.' } }] }),
     });
-    const recipes = fakeService({ 'GET /api/recipes/r1': () => ({ data: { name: 'Red lentil dal', ingredients: ['lentils'], instructions: [] } }) });
+    const recipes = fakeService({ 'GET /api/recipes/r1': () => ({ data: { name: 'Red &amp; Gold Dal', ingredients: ['1 cup lentils'], instructions: [] } }) });
     const client = await connect(makeEnv({ SEARCH_DB: search.binding, RECIPE_SAVE: recipes.binding }));
 
     const found = await callTool(client, 'recipes_search', { query: 'dal', limit: 5 });
-    expect(found.data.recipes[0]).toMatchObject({ id: 'r1', name: 'Red lentil dal' });
+    expect(found.data.recipes[0]).toMatchObject({ id: 'r1', name: 'Shakshuka (Easy & Traditional)' });
+    expect(found.data.recipes[0].description).toContain("It's good and you're ready");
     expect(found.data.recipes[0].description.length).toBeLessThanOrEqual(300);
     expect(found.data.recipes[0].description.endsWith('word…')).toBe(true);
     expect(found.data.recipes[1].name).toBe('Untitled');
@@ -622,7 +630,7 @@ describe('recipe tools', () => {
     expect(search.calls[1].path).toBe('/api/nodes?type=recipe&limit=50&offset=6');
 
     const recipe = await callTool(client, 'recipe_get', { id: 'r1' });
-    expect(recipe.summary).toBe('Red lentil dal: 1 ingredient(s), 0 step(s).');
+    expect(recipe.summary).toBe('Red & Gold Dal: 1 ingredient(s), 0 step(s).');
 
     const missing = await callTool(client, 'recipe_get', { id: 'missing-id' });
     expect(missing.isError).toBe(true);

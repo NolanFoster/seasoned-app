@@ -148,9 +148,41 @@ export function pantryNamesMatch(left: string, right: string): boolean {
   return overlap === smaller.size && (smaller.size > 1 || [...smaller][0].length >= 3);
 }
 
+const NAMED_ENTITIES: Record<string, string> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  nbsp: ' ',
+  ndash: '–',
+  mdash: '—',
+  rsquo: "'",
+  lsquo: "'",
+  rdquo: '"',
+  ldquo: '"',
+  hellip: '…',
+};
+
+/** Decode common HTML entities that appear in imported recipe titles/descriptions. */
+export function decodeHtmlEntities(text: string): string {
+  if (!text.includes('&')) return text;
+  return text.replace(/&(#x[0-9a-fA-F]+|#\d+|[a-zA-Z]+);/g, (match, entity: string) => {
+    if (entity.startsWith('#x') || entity.startsWith('#X')) {
+      const code = Number.parseInt(entity.slice(2), 16);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : match;
+    }
+    if (entity.startsWith('#')) {
+      const code = Number.parseInt(entity.slice(1), 10);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : match;
+    }
+    return NAMED_ENTITIES[entity.toLowerCase()] ?? match;
+  });
+}
+
 /** Truncate text cleanly at a word boundary without chopping a word in half. */
 export function truncateWords(text: string, maxLength: number): string {
-  const clean = text.trim();
+  const clean = decodeHtmlEntities(text).trim();
   if (clean.length <= maxLength) return clean;
   const slice = clean.slice(0, maxLength - 1);
   const lastSpace = slice.lastIndexOf(' ');

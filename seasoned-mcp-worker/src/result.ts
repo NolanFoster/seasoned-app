@@ -20,9 +20,11 @@ export function fail(message: string, data?: unknown, code: ErrorCode = 'invalid
     error: { code, message },
     ...(isRecord(data) ? data : data !== undefined ? { details: data } : {}),
   };
+  // Many MCP clients only surface content[0].text on isError: true responses,
+  // so include compact JSON there for error codes and 409 conflict payloads.
   return {
     isError: true,
-    content: [{ type: 'text', text: message }],
+    content: [{ type: 'text', text: `${message}\n\n${JSON.stringify(structured)}` }],
     structuredContent: structured,
   };
 }

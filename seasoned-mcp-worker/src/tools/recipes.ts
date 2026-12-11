@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { guard, isRecord, ok, ToolInputError } from '../result';
-import { truncateWords } from '../text';
+import { decodeHtmlEntities, truncateWords } from '../text';
 import { DESTRUCTIVE, IDEMPOTENT_WRITE, READ_ONLY, WRITE, type RegisterTools } from './context';
 
 /** Ingredient lines may be strings or schema.org-style objects; reduce them to text. */
@@ -12,7 +12,7 @@ function lines(value: unknown): string[] {
       if (isRecord(entry)) return String(entry.text ?? entry.name ?? '');
       return '';
     })
-    .map((line) => line.trim())
+    .map((line) => decodeHtmlEntities(line).trim())
     .filter(Boolean);
 }
 
@@ -25,8 +25,8 @@ function lines(value: unknown): string[] {
 export function normalizeRecipe(id: string, raw: Record<string, unknown>) {
   return {
     id,
-    name: String(raw.name ?? raw.title ?? 'Untitled'),
-    description: String(raw.description ?? ''),
+    name: decodeHtmlEntities(String(raw.name ?? raw.title ?? 'Untitled')),
+    description: decodeHtmlEntities(String(raw.description ?? '')),
     image: String(raw.image ?? raw.imageUrl ?? raw.image_url ?? ''),
     prep_time: (raw.prepTime ?? raw.prep_time ?? null) as string | null,
     cook_time: (raw.cookTime ?? raw.cook_time ?? null) as string | null,
@@ -56,7 +56,7 @@ export const registerRecipeTools: RegisterTools = (server, { user, recipes }) =>
       const properties = isRecord(node.properties) ? node.properties : {};
       return {
         id: String(node.id),
-        name: String(properties.title ?? properties.name ?? 'Untitled'),
+        name: decodeHtmlEntities(String(properties.title ?? properties.name ?? 'Untitled')),
         ...(properties.description ? { description: truncateWords(String(properties.description), 300) } : {}),
       };
     });
