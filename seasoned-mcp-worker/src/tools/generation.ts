@@ -4,7 +4,7 @@ import { BackendError, type MealPlanDocument, type RecipeApi, type UserApi } fro
 import { fail, fromError, guard, type GuardOptions, isRecord, ok, ToolInputError } from '../result';
 import { addDays, isoDate, sha256 } from '../text';
 import { WRITE, type RegisterTools, type ToolContext } from './context';
-import { addGroceryOps, formatMealPlanConflict, groceryOpsForRecipes, MEAL_TYPES } from './meal-plan';
+import { addGroceryOps, formatMealPlanConflict, GroceryBatchError, groceryOpsForRecipes, MEAL_TYPES } from './meal-plan';
 import { normalizeRecipe } from './recipes';
 
 /**
@@ -171,7 +171,10 @@ interface ProfileContext {
  * Saved allergens the safety gate cannot verify are refused up front: the
  * worker withholds every recipe for them, so generating would only spend budget.
  */
-async function loadProfile(ctx: ToolContext, args: { use_profile: boolean; allergens?: string[] }): Promise<ProfileContext> {
+async function loadProfile(
+  ctx: ToolContext,
+  args: { use_profile: boolean; allergens?: string[]; allowUnverifiable?: boolean },
+): Promise<ProfileContext> {
   const canRead = ctx.grantedScopes === null || ctx.grantedScopes.includes('profile:read');
   if (!canRead) {
     if (args.allergens === undefined) {
@@ -210,11 +213,13 @@ async function loadProfile(ctx: ToolContext, args: { use_profile: boolean; aller
   const { user_id: _userId, created_at: _created, updated_at: _updated, ...profile } = raw;
   const allergens = profileAllergens(profile.hard_allergens ?? profile.hardAllergens);
   const unverifiable = allergens.filter((allergen) => !(HARD_ALLERGENS as readonly string[]).includes(allergen));
-  if (unverifiable.length > 0) {
+  if (unverifiable.length > 0 && !args.allowUnverifiable) {
+    // Never suggest removing or downgrading the allergy: it would then lose
+    // the review flags the app shows on other recipes.
     throw new ToolInputError(
-      `The user's saved allergies include ${unverifiable.join(', ')}, which Seasoned's allergen safety check cannot verify, so every generated recipe would be withheld. `
-        + `Ask the user to change those saved allergies in the Seasoned app (verifiable: ${HARD_ALLERGENS.join(', ')}); foods to avoid can be saved as exclusions instead.`,
-      { unverifiable_saved_allergens: unverifiable, supported: HARD_ALLERGENS },
+      `Seasoned can't generate recipes safely for this user: their saved allergies include ${unverifiable.join(', ')}, which the allergen safety check cannot verify, so every generated recipe would be withheld. `
+        + 'Tell the user this, and do not suggest removing or changing the allergy. They can still choose catalog recipes and check the ingredients themselves.',
+      { unverifiable_saved_allergens: unverifiable, verifiable: HARD_ALLERGENS },
       'rejected',
     );
   }
@@ -325,6 +330,13 @@ function generationGuard(run: () => Promise<CallToolResult>, options?: GuardOpti
       if (error instanceof BackendError) {
         const blocked = safetyBlocked(error);
         if (blocked) return blocked;
+        if (error.service === 'recipe-generation' && error.status === 504) {
+          return fail(
+            `${error.message}. Retrying generates (and charges) again; for meal_plan_generate, retry with a smaller max_meals.`,
+            undefined,
+            'unavailable',
+          );
+        }
       }
       throw error;
     }
@@ -531,6 +543,8 @@ interface ApplyResult {
   grocery_items_added?: number;
   grocery_items_merged?: number;
   grocery_error?: string;
+  /** Whether the proposal's applied slots were stored (not returned to the agent). */
+  stored?: boolean;
 }
 
 /**
@@ -562,6 +576,7 @@ async function applyProposal(
   const toAdd = pending.filter((meal) => !occupied.includes(meal));
 
   let revision = plan.revision;
+  let stored = false;
   const added: ApplyResult['added'] = [];
   let grocery: Pick<ApplyResult, 'grocery_revision' | 'grocery_items_added' | 'grocery_items_merged' | 'grocery_error'> = {};
   if (toAdd.length > 0) {
@@ -578,7 +593,7 @@ async function applyProposal(
     // retry would look like the plan write failed. Even if this record of what
     // was applied is lost, the occupancy check stops a retry adding meals twice.
     proposal.applied_slots = [...new Set([...proposal.applied_slots, ...toAdd.map(slotKey)])];
-    await trySaveProposal(store, proposal);
+    stored = await trySaveProposal(store, proposal);
 
     if (options.add_to_grocery_list) {
       try {
@@ -586,7 +601,13 @@ async function applyProposal(
         if (patched) grocery = { grocery_revision: patched.revision, grocery_items_added: patched.added, grocery_items_merged: patched.merged };
       } catch (error) {
         const message = error instanceof Error ? error.message : 'unknown error';
-        grocery = { grocery_error: `Meals were planned, but adding their ingredients to the grocery list failed (${message}). Call grocery_build_from_plan to add them (needs grocery:write).` };
+        const partial = error instanceof GroceryBatchError && error.applied > 0;
+        grocery = {
+          grocery_error: partial
+            ? `Meals were planned, but only ${(error as GroceryBatchError).applied} of ${(error as GroceryBatchError).total} grocery items were added before the grocery list failed (${message}). `
+              + 'Call grocery_list_get and add only what is missing with grocery_add_items; grocery_build_from_plan would count the added items twice.'
+            : `Meals were planned, but adding their ingredients to the grocery list failed (${message}). Call grocery_build_from_plan to add them (needs grocery:write).`,
+        };
       }
     }
   }
@@ -597,6 +618,7 @@ async function applyProposal(
     ...(occupied.length ? { skipped_occupied: occupied.map((meal) => ({ date: meal.date, meal_type: meal.meal_type, name: meal.recipe.name })) } : {}),
     ...(alreadyApplied.length ? { already_applied: alreadyApplied.map((meal) => ({ date: meal.date, meal_type: meal.meal_type, name: meal.recipe.name })) } : {}),
     ...grocery,
+    stored,
   };
 }
 
@@ -756,7 +778,9 @@ export const registerGenerationTools: RegisterTools = (server, ctx) => {
     const explicit = canonicalAllergens(args.allergens);
     const [base, profile] = await Promise.all([
       resolveBaseRecipe(recipes, args.recipe_id, args.recipe),
-      loadProfile(ctx, args),
+      // Pairings screen sides by text match, so a custom saved allergy still
+      // excludes sides that mention it rather than blocking every pairing.
+      loadProfile(ctx, { ...args, allowUnverifiable: true }),
     ]);
 
     const budget = await chargeGenerationBudget(ctx, 1);
@@ -766,7 +790,7 @@ export const registerGenerationTools: RegisterTools = (server, ctx) => {
     const response = await recipes.pairings({
       heroRecipe: base,
       hardAllergens,
-      ...(profile.profile ? { culinaryProfile: profile.profile } : {}),
+      ...(profile.profile ? { culinaryProfile: { ...profile.profile, hard_allergens: hardAllergens } } : {}),
     });
     const sides = (Array.isArray(response.sides) ? response.sides : []).filter(isRecord).map((side) => ({
       type: String(side.type ?? 'side'),
@@ -826,7 +850,7 @@ export const registerGenerationTools: RegisterTools = (server, ctx) => {
         throw new ToolInputError('That proposal has expired or does not exist. Generate a new one (call without proposal_id).', undefined, 'not_found');
       }
       const proposal = JSON.parse(stored) as StoredProposal;
-      const result = await applyProposal(ctx, proposal, { kv, key }, args);
+      const { stored: _stored, ...result } = await applyProposal(ctx, proposal, { kv, key }, args);
       return ok(applySummary(result), { proposal_id: args.proposal_id, ...result });
     }
     if (args.slots) throw new ToolInputError('slots only applies with proposal_id.');
@@ -918,8 +942,7 @@ export const registerGenerationTools: RegisterTools = (server, ctx) => {
       // Applying writes the proposal once, afterwards: KV refuses a second
       // write to the same key within about a second.
       try {
-        const result = await applyProposal(ctx, proposal, store, args);
-        const kept = result.added.length > 0 && store !== null; // applyProposal saved it
+        const { stored: kept, ...result } = await applyProposal(ctx, proposal, store, args);
         return ok(applySummary(result) + noteSuffix, {
           ...(kept ? { proposal_id: proposalId } : {}),
           ...result,

@@ -559,6 +559,16 @@ describe('generation edge cases', () => {
     const refused = await callTool(client, 'recipe_adapt', { recipe: { name: 'Curry', ingredients: ['rice'] }, servings: 2 });
     expect(refused.data.error.code).toBe('rejected');
     expect(refused.data.unverifiable_saved_allergens).toEqual(['mustard_seed']);
+    // Never advise downgrading a real allergy to a best-effort exclusion.
+    expect(refused.summary).toContain('do not suggest removing or changing the allergy');
+    expect(refused.summary).not.toMatch(/exclusion|change those/i);
+
+    // Pairings screen by text, so a custom allergy still excludes sides that mention it.
+    const pairing = await callTool(client, 'recipe_pairings', { recipe: { name: 'Steak', ingredients: ['1 steak'] } });
+    expect(pairing.isError).toBe(false);
+    expect(gen.calls[0].body.hardAllergens).toEqual(['tree_nuts', 'mustard_seed']);
+    expect(gen.calls[0].body.culinaryProfile.hard_allergens).toEqual(['tree_nuts', 'mustard_seed']);
+    gen.calls.length = 0;
     expect(gen.calls).toHaveLength(0);
 
     // A saved alias only this server knows ("nuts") reaches /adapt canonical,
@@ -797,6 +807,51 @@ describe('review regressions', () => {
     const client = await connect(makeEnv({ USER_MGMT: user.binding, RECIPE_GEN: gen.binding }));
     const res = await callTool(client, 'recipe_generate', { recipe_name: 'Stew', use_pantry: false });
     expect(res.data.error.code).toBe('unavailable');
-    expect(res.summary).toContain('(504)');
+    expect(res.summary).toContain('longer than 50 s');
+    expect(res.summary).toContain('smaller max_meals');
+  });
+
+  it('does not hand out a proposal_id it failed to store', async () => {
+    const user = userService();
+    const gen = generationService();
+    const kv = {
+      async get() { return null; },
+      async put(key: string) { if (key.startsWith('mpgen:')) throw new Error('KV PUT failed: 429'); },
+    } as unknown as KVNamespace;
+    const client = await connect(makeEnv({ USER_MGMT: user.binding, RECIPE_GEN: gen.binding, OAUTH_KV: kv }));
+    const res = await callTool(client, 'meal_plan_generate', { from: today, days: 1, apply: true });
+    expect(res.isError).toBe(false);
+    expect(res.data.added).toHaveLength(1);
+    expect(res.data.proposal_id).toBeUndefined();
+    expect(res.data.stored).toBeUndefined();
+
+    const preview = await callTool(client, 'meal_plan_generate', { from: addDays(today, 1), days: 1 });
+    expect(preview.data.error.code).toBe('unavailable');
+    expect(preview.summary).toContain('apply: true');
+  });
+
+  it('says how far a batched grocery add got, so the agent does not double-count', async () => {
+    let groceryCalls = 0;
+    const user = userService();
+    const original = user.binding.fetch.bind(user.binding);
+    (user.binding as any).fetch = async (request: Request) => {
+      if (new URL(request.url).pathname === '/me/grocery-list' && ++groceryCalls === 2) {
+        return jsonResponse({ success: false, message: 'boom' }, 500);
+      }
+      return original(request);
+    };
+    const many = Array.from({ length: 60 }, (_, i) => `${i + 1} g spice${i}`);
+    const gen = generationService({
+      'POST /meal-plan-fill': ({ body }) => ({
+        success: true,
+        meals: body.slots.map((slot: string) => ({ slot, date: slot.split('::')[0], mealType: 'dinner', recipe: { name: 'Big', ingredients: many, instructions: ['Mix.'] } })),
+        warnings: [],
+      }),
+    });
+    const client = await connect(makeEnv({ USER_MGMT: user.binding, RECIPE_GEN: gen.binding }));
+    const res = await callTool(client, 'meal_plan_generate', { from: today, days: 2, apply: true, add_to_grocery_list: true });
+    expect(res.isError).toBe(false);
+    expect(res.data.grocery_error).toContain('only 100 of 120');
+    expect(res.data.grocery_error).toContain('would count the added items twice');
   });
 });

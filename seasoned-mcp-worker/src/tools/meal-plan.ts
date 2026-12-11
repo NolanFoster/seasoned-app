@@ -69,13 +69,29 @@ export function groceryOpsForRecipes(recipes: Array<{ name?: unknown; ingredient
 /** user-management-worker takes at most 100 ops per PATCH. */
 const MAX_OPS_PER_PATCH = 100;
 
+/** A batch of grocery ops failed after `applied` of `total` were already committed. */
+export class GroceryBatchError extends Error {
+  constructor(readonly cause: unknown, readonly applied: number, readonly total: number) {
+    super(cause instanceof Error ? cause.message : 'grocery list update failed');
+    this.name = 'GroceryBatchError';
+  }
+}
+
 /** Add grocery ops in batches; null when there was nothing to add. */
 export async function addGroceryOps(user: UserApi, ops: unknown[]): Promise<{ revision: number; added: number; merged: number } | null> {
   if (ops.length === 0) return null;
   let revision = 0;
   let merged = 0;
   for (let i = 0; i < ops.length; i += MAX_OPS_PER_PATCH) {
-    const patched = await user.patchGroceryList(ops.slice(i, i + MAX_OPS_PER_PATCH));
+    let patched;
+    try {
+      patched = await user.patchGroceryList(ops.slice(i, i + MAX_OPS_PER_PATCH));
+    } catch (error) {
+      // Earlier batches are committed: a caller that rebuilds the list from
+      // scratch would merge (double) their quantities, so say how far it got.
+      if (i === 0) throw error;
+      throw new GroceryBatchError(error, i, ops.length);
+    }
     revision = patched.document.revision;
     merged += patched.results.filter((result) => result.merged).length;
   }
