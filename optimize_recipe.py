@@ -23,6 +23,7 @@ import argparse
 import json
 import os
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -86,12 +87,35 @@ def split_train_val(items: list[dict[str, Any]], val_ratio: float = 0.3) -> tupl
     return items[:-val_count], items[-val_count:]
 
 
+def _call_with_backoff(model: Any, messages: list[dict[str, str]], max_attempts: int = 5) -> str:
+    """Call LiteLLM with exponential backoff on transient 429 / upstream overload errors."""
+    delay = 3.0
+    for attempt in range(1, max_attempts + 1):
+        try:
+            raw = model.generate_provider_response(messages=messages)
+            return (
+                raw.choices[0].message.content
+                if hasattr(raw, "choices") and raw.choices
+                else str(raw)
+            )
+        except Exception as exc:
+            msg = str(exc).lower()
+            retryable = any(token in msg for token in ("429", "rate", "overload", "timeout", "502", "503", "504"))
+            if not retryable or attempt == max_attempts:
+                raise
+            print(f"[retry {attempt}/{max_attempts - 1}] Transient provider error; sleeping {delay:.1f}s...", file=sys.stderr)
+            time.sleep(delay)
+            delay = min(delay * 2.0, 30.0)
+    return ""
+
+
 def evaluate_prompt_over_rows(
     *,
     system_prompt: str,
     rows: list[dict[str, Any]],
     model_name: str,
     temperature: float,
+    pace_seconds: float = 0.5,
 ) -> tuple[dict[str, float], list[dict[str, Any]]]:
     """Run LiteLLM completions for each row and compute deterministic + safety metrics."""
     from opik.evaluation.models import LiteLLMChatModel
@@ -99,14 +123,11 @@ def evaluate_prompt_over_rows(
     model = LiteLLMChatModel(model_name=model_name, temperature=temperature)
     per_row: list[dict[str, float]] = []
     failures: list[dict[str, Any]] = []
-    for row in rows:
+    for idx, row in enumerate(rows):
+        if idx > 0 and pace_seconds > 0:
+            time.sleep(pace_seconds)
         messages = build_messages(system_prompt, str(row.get("input_text", "")))
-        raw = model.generate_provider_response(messages=messages)
-        content = (
-            raw.choices[0].message.content
-            if hasattr(raw, "choices") and raw.choices
-            else str(raw)
-        )
+        content = _call_with_backoff(model, messages)
         scores = score_prediction(row, content)
         per_row.append(scores)
         if scores["composite"] < 0.85:
@@ -144,13 +165,7 @@ def propose_candidate_prompt(
             ),
         },
     ]
-    raw = model.generate_provider_response(messages=messages)
-    proposed = (
-        raw.choices[0].message.content
-        if hasattr(raw, "choices") and raw.choices
-        else str(raw)
-    )
-    return str(proposed).strip()
+    return _call_with_backoff(model, messages).strip()
 
 
 def load_dataset_rows(dataset_name: str, workspace: str, project: str, local_json: str | None) -> list[dict[str, Any]]:
