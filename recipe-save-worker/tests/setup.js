@@ -1,5 +1,11 @@
 // Test setup for vitest
 import { vi } from 'vitest';
+import { webcrypto } from 'node:crypto';
+
+// Workers expose Web Crypto as a global; Node 18 only has it on node:crypto.
+if (!globalThis.crypto) {
+  globalThis.crypto = webcrypto;
+}
 
 // Mock fetch globally
 global.fetch = vi.fn();
