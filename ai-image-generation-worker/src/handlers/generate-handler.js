@@ -32,20 +32,17 @@ export async function handleGenerate(request, env, _ctx) {
     // Generate a descriptive prompt from the recipe
     const prompt = generatePromptFromRecipe(recipe, style);
     
-    // Map aspect ratio to dimensions
-    const dimensions = mapAspectRatioDimensions(aspectRatio);
-    
     console.log('Generating image with prompt:', prompt);
-    console.log('Dimensions:', dimensions);
 
-    // Generate image using FLUX model
+    // Generate image using FLUX model. The model's input schema is strict
+    // (additionalProperties: false) and accepts only `prompt` and `steps`;
+    // any other field (e.g. num_steps/width/height) makes Workers AI reject
+    // the request. FLUX schnell always returns a 1024x1024 image.
     const imageResponse = await env.AI.run(
       '@cf/black-forest-labs/flux-1-schnell',
       {
-        prompt: prompt,
-        num_steps: 4, // FLUX schnell is optimized for 4 steps
-        width: dimensions.width,
-        height: dimensions.height
+        prompt: prompt.slice(0, 2048), // schema maxLength
+        steps: 4 // FLUX schnell is optimized for 4 steps (max 8)
       }
     );
 
@@ -85,7 +82,9 @@ export async function handleGenerate(request, env, _ctx) {
     });
 
   } catch (error) {
-    console.error('Image generation error:', error);
+    // Log the message explicitly: Workers Logs only keeps the stack for Error
+    // objects, which hides the actual Workers AI error text.
+    console.error('Image generation error:', error?.message || String(error));
     
     return new Response(JSON.stringify({
       success: false,
@@ -99,21 +98,6 @@ export async function handleGenerate(request, env, _ctx) {
       }
     });
   }
-}
-
-/**
- * Map aspect ratio string to dimensions
- */
-function mapAspectRatioDimensions(aspectRatio) {
-  const dimensionMap = {
-    '1:1': { width: 1024, height: 1024 },
-    '16:9': { width: 1024, height: 576 },
-    '9:16': { width: 576, height: 1024 },
-    '4:3': { width: 1024, height: 768 },
-    '3:4': { width: 768, height: 1024 }
-  };
-  
-  return dimensionMap[aspectRatio] || dimensionMap['1:1'];
 }
 
 /**
