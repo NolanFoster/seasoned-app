@@ -802,7 +802,7 @@ export default function RecipeCardDisplay({
             const costInfo = estimateRecipeCost(recipe)
             return (
               <span
-                className="recipe-meta-pill"
+                className="recipe-meta-pill recipe-meta-pill--cost"
                 title={costInfo.disclaimer}
                 style={{ cursor: 'help' }}
               >

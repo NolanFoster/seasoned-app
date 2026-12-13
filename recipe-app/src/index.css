@@ -7177,7 +7177,19 @@ button.generation-composer-check[aria-pressed="true"] {
   .recipe-card .recipe-checks,
   .recipe-card .recipe-image,
   .recipe-card .recipe-image *,
-  .recipe-card .recipe-source-badge {
+  .recipe-card .recipe-image-unavailable,
+  .recipe-card .recipe-source-badge,
+  .recipe-card .recipe-meta-pill--cost,
+  /* Print the recipe only: no remix suggestions, pairings, or
+     verification / safety review messaging. */
+  .recipe-card .recipe-allergen-notice,
+  .recipe-card .recipe-process-notice,
+  .recipe-card .recipe-uncertainty-banner,
+  .recipe-card .ingredient-entity-evidence,
+  .recipe-card .ingredient-entity-line-details,
+  .recipe-card .complete-meal-section,
+  .recipe-card .leftover-cascade-section,
+  .recipe-card .side-recipe-modal-overlay {
     display: none !important;
     visibility: hidden !important;
   }
