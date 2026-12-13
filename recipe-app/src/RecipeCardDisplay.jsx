@@ -51,6 +51,24 @@ function allergenLabel(value) {
 }
 
 /**
+ * An allergen check only needs the cook's verification when there is a saved
+ * hard allergen to verify against. The generation worker attaches an
+ * allergen summary to every recipe, and opaque terms such as "chicken stock"
+ * set `needs_review` even when the cook has no hard allergens; with nothing
+ * to check those terms against, that is information, not a verification
+ * demand, so it must not pin a "Needs verification" card.
+ */
+export function allergenNeedsReview(summary, hardAllergens = []) {
+  if (!summary || hardAllergens.length === 0) return false
+  const blocked = summary.blocked || []
+  return Boolean(
+    summary.needs_review
+      || (summary.safe === false && blocked.length === 0)
+      || summary.ingredient_data_available === false
+  )
+}
+
+/**
  * Classify an allergen check for layout/placement decisions without duplicating
  * the rendering logic in <AllergenSafetyNotice>. Keep these branches in sync
  * with that component. Returns 'blocked' | 'review' | 'info' | null.
@@ -58,11 +76,7 @@ function allergenLabel(value) {
 export function allergenNoticeSeverity(summary, hardAllergens = []) {
   if (!summary && hardAllergens.length === 0) return null
   const blocked = summary?.blocked || []
-  const needsReview = Boolean(
-    summary?.needs_review
-      || (summary && summary.safe === false && blocked.length === 0)
-      || (hardAllergens.length > 0 && summary?.ingredient_data_available === false)
-  )
+  const needsReview = allergenNeedsReview(summary, hardAllergens)
   if (blocked.length > 0) return 'blocked'
   if (needsReview) return 'review'
   return 'info'
@@ -95,11 +109,7 @@ export function AllergenSafetyNotice({ summary, hardAllergens = [], className = 
   const blocked = summary?.blocked || []
   const contains = summary?.contains || []
   const uncertain = summary?.may_contain_uncertain || []
-  const needsReview = Boolean(
-    summary?.needs_review
-      || (summary && summary.safe === false && blocked.length === 0)
-      || (hardAllergens.length > 0 && summary?.ingredient_data_available === false)
-  )
+  const needsReview = allergenNeedsReview(summary, hardAllergens)
   const noticeClass = [
     'recipe-allergen-notice',
     blocked.length > 0 ? 'recipe-allergen-notice--blocked' : '',
@@ -121,7 +131,9 @@ export function AllergenSafetyNotice({ summary, hardAllergens = [], className = 
           ? `This recipe includes ${blocked.map(allergenLabel).join(', ')}. Do not use it for those saved hard allergens.`
           : needsReview
             ? 'The recipe could not be fully verified from its available ingredient information.'
-            : 'No mapped conflict was found for the saved hard allergens.'}
+            : hardAllergens.length > 0
+              ? 'No mapped conflict was found for the saved hard allergens.'
+              : 'No hard allergens are saved, so this recipe was not checked against an allergy profile.'}
       </p>
       {contains.length > 0 && (
         <p>Detected allergens: {contains.map(allergenLabel).join(', ')}.</p>

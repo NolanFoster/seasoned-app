@@ -84,7 +84,11 @@ export const UNCERTAINTY_GOLD_FIXTURES = Object.freeze([
   fixture('ai-authenticity', { source: 'ai_generated' }, 'authenticity', 'medium'),
   fixture('clipped-authenticity', {}, 'authenticity', 'high'),
   fixture('resolved-product', { ingredients: ['1 package pasta sauce'], productId: 'product-1' }, 'product_identity', 'medium'),
-  fixture('unresolved-product', { ingredients: ['1 package pasta sauce'] }, 'product_identity', 'low'),
+  fixture('unresolved-product', {
+    ingredients: ['1 package pasta sauce'],
+    appliedConstraints: { hardAllergens: ['milk'] },
+  }, 'product_identity', 'low'),
+  fixture('unresolved-product-no-hard-allergens', { ingredients: ['1 package pasta sauce'] }, 'product_identity', 'medium'),
   fixture('quality-review', { qualityBar: { status: 'needs_review' } }, 'technique', 'medium'),
   fixture('quality-blocked', { qualityBar: { status: 'blocked' } }, 'general', 'abstain'),
   fixture('hard-allergen-block', {

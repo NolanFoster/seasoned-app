@@ -219,8 +219,13 @@ function assessNutrition(recipe) {
   if (nutrition.source === 'labeled' || nutrition.provenance === 'labeled') {
     return dimension('high', 0.94, [], ['package_label'])
   }
+  const groundingProvenance = recipe.nutritionProvenance || recipe.nutrition_provenance
   const coverage = Number(
-    nutrition.coverage ?? nutrition.coveragePercent ?? recipe.nutritionCoverage ?? recipe.provenance?.nutritionCoverage,
+    nutrition.coverage
+      ?? nutrition.coveragePercent
+      ?? groundingProvenance?.coverage_pct
+      ?? recipe.nutritionCoverage
+      ?? recipe.provenance?.nutritionCoverage,
   )
   if (!Number.isFinite(coverage)) return dimension('medium', 0.55, ['nutrition_coverage_unknown'])
   if (coverage < 60) return dimension('abstain', 0, ['nutrition_coverage_insufficient'])
@@ -240,14 +245,21 @@ function assessTiming(recipe) {
     : dimension('medium', 0.55, ['timing_consistency_uncertain'])
 }
 
-function assessProductIdentity(recipe) {
+function assessProductIdentity(recipe, hardAllergens = []) {
   const lines = recipeLines(recipe)
   const opaque = lines.filter((line) => OPAQUE_PRODUCT_TERMS.some((pattern) => pattern.test(line)))
   if (opaque.length === 0) return dimension('high', 0.9)
   const hasProductEvidence = Boolean(recipe.productIdentity || recipe.product_id || recipe.productId)
-  return hasProductEvidence
-    ? dimension('medium', 0.65, ['packaged_product_components_need_label_review'])
-    : dimension('low', 0.3, ['packaged_product_identity_missing'])
+  if (hasProductEvidence) {
+    return dimension('medium', 0.65, ['packaged_product_components_need_label_review'])
+  }
+  // A recipe names a generic "chicken stock", never a specific product, so
+  // the identity can only be missing. That is a real gap when the cook has
+  // hard allergens to check the label against; without them it is a label
+  // review note, not a verification demand.
+  return hardAllergens.length > 0
+    ? dimension('low', 0.3, ['packaged_product_identity_missing'])
+    : dimension('medium', 0.6, ['packaged_product_identity_missing'])
 }
 
 /**
@@ -287,8 +299,25 @@ export function buildRecipeUncertainty(recipe = {}, {
     authenticity,
     technique,
     timing: assessTiming(recipe),
-    product_identity: lines.length > 0 ? assessProductIdentity(recipe) : dimension('medium', 0.55, ['ingredient_data_unavailable']),
+    product_identity: lines.length > 0
+      ? assessProductIdentity(recipe, normalizedHardAllergens)
+      : dimension('medium', 0.55, ['ingredient_data_unavailable']),
     general,
+  }, { generatedAt })
+}
+
+/**
+ * Re-assess only the nutrition dimension of an existing summary, keeping every
+ * other dimension as it was. Nutrition is calculated after generation (on
+ * save), by code that does not hold the allergen and process context the rest
+ * of the summary was built from, so a full rebuild there would lose it.
+ * Returns the summary unchanged when there is none to refresh.
+ */
+export function refreshUncertaintyNutrition(summary, recipe = {}, { generatedAt = new Date().toISOString() } = {}) {
+  if (!summary || summary.checked !== true || !summary.dimensions) return summary
+  return buildUncertaintySummary({
+    ...summary.dimensions,
+    nutrition: assessNutrition(recipe),
   }, { generatedAt })
 }
 

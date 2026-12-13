@@ -9,6 +9,7 @@ import {
   isUncertainLevel,
   isUncertaintyGuardsEnabled,
   normalizeUncertaintyDimension,
+  refreshUncertaintyNutrition,
   UNCERTAINTY_DIMENSIONS,
   UNCERTAINTY_GUARDS_FLAG,
   worstUncertaintyLevel,
@@ -146,7 +147,7 @@ describe('buildRecipeUncertainty', () => {
       },
     })
     expect(summary.dimensions.allergen_coverage.level).toBe('medium')
-    expect(summary.dimensions.product_identity.level).toBe('low')
+    expect(summary.dimensions.product_identity.level).toBe('medium')
   })
 
   it('distinguishes labeled nutrition from estimated nutrition', () => {
@@ -177,5 +178,53 @@ describe('uncertainty gold fixtures', () => {
   it.each(UNCERTAINTY_GOLD_FIXTURES)('keeps $id conservative for $dimension', ({ recipe, dimension, expected }) => {
     const summary = buildRecipeUncertainty(recipe)
     expect(summary.dimensions[dimension].level).toBe(expected)
+  })
+
+  it('rates a generic packaged ingredient as needing verification only when hard allergens are saved', () => {
+    const recipe = {
+      source: 'elevated',
+      ingredients: ['8 cups low-sodium chicken stock', '2 carrots'],
+      instructions: ['Simmer the carrots in the chicken stock.'],
+    }
+    expect(buildRecipeUncertainty(recipe).dimensions.product_identity).toMatchObject({
+      level: 'medium',
+      reasons: ['packaged_product_identity_missing'],
+    })
+    expect(buildRecipeUncertainty(recipe, { hardAllergens: ['milk'] }).dimensions.product_identity)
+      .toMatchObject({ level: 'low', reasons: ['packaged_product_identity_missing'] })
+  })
+
+  it('reads nutrition coverage from grounding provenance', () => {
+    const summary = buildRecipeUncertainty({
+      ingredients: ['rice'],
+      instructions: ['Cook rice.'],
+      nutrition: { calories: 200 },
+      nutritionProvenance: { coverage_pct: 95 },
+    })
+    expect(summary.dimensions.nutrition).toMatchObject({ level: 'medium', reasons: ['nutrition_is_estimated'] })
+  })
+
+  it('refreshes a stale nutrition dimension once nutrition exists, keeping the rest', () => {
+    const recipe = {
+      source: 'elevated',
+      ingredients: ['rice'],
+      instructions: ['Cook rice.'],
+      prep_time: '5 minutes',
+      cook_time: '20 minutes',
+    }
+    const stale = buildRecipeUncertainty(recipe, { hardAllergens: ['peanut'] })
+    expect(stale.dimensions.nutrition.level).toBe('abstain')
+    expect(stale.level).toBe('abstain')
+
+    const refreshed = refreshUncertaintyNutrition(stale, {
+      ...recipe,
+      nutrition: { calories: 300, coveragePercent: 92 },
+    }, { generatedAt: '2026-12-13T00:00:00.000Z' })
+    expect(refreshed.dimensions.nutrition).toMatchObject({ level: 'medium', reasons: ['nutrition_is_estimated'] })
+    expect(refreshed.level).toBe('medium')
+    expect(refreshed.reasons).not.toContain('nutrition_not_calculated')
+    expect(refreshed.dimensions.authenticity).toEqual(stale.dimensions.authenticity)
+    expect(refreshed.dimensions.timing).toEqual(stale.dimensions.timing)
+    expect(refreshUncertaintyNutrition(null, recipe)).toBeNull()
   })
 })

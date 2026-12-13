@@ -3,6 +3,7 @@
 
 import { compressData, generateRecipeId, decompressData } from '../../shared/kv-storage.js';
 import { calculateNutritionalFacts, extractServingsFromYield } from '../../shared/nutrition-calculator.js';
+import { refreshUncertaintyNutrition } from '../../shared/uncertainty.js';
 import {
   getIngredientEntityMode,
   prepareGroundingIngredients,
@@ -217,6 +218,21 @@ export function parseIngredientsForNutrition(ingredients) {
   }).filter(ing => ing.name && ing.quantity > 0); // Filter out invalid ingredients
 }
 
+// The client stores the uncertainty summary it was shown, which was built
+// before nutrition was calculated here. Re-assess its nutrition dimension so
+// the stored record does not keep reporting "nutrition not calculated".
+function withFreshNutritionUncertainty(recipe) {
+  if (!recipe?.uncertaintySummary || !recipe.nutrition) return recipe;
+  try {
+    return {
+      ...recipe,
+      uncertaintySummary: refreshUncertaintyNutrition(recipe.uncertaintySummary, recipe)
+    };
+  } catch {
+    return recipe;
+  }
+}
+
 // Durable Object class for handling atomic recipe saves
 export class RecipeSaver {
   constructor(state, env) {
@@ -354,7 +370,9 @@ export class RecipeSaver {
 
           // Calculate nutrition if missing
           log('info', 'Checking for nutrition information', { requestId, recipeId });
-          const recipeWithNutrition = await this.calculateAndAddNutrition(processedRecipe, requestId);
+          const recipeWithNutrition = withFreshNutritionUncertainty(
+            await this.calculateAndAddNutrition(processedRecipe, requestId)
+          );
 
           // Create recipe record with metadata
           const recipeRecord = {
@@ -538,7 +556,9 @@ export class RecipeSaver {
           if (!updatedRecipe.nutrition || 
               (updates.ingredients && JSON.stringify(updates.ingredients) !== JSON.stringify(existingRecipe.ingredients))) {
             log('info', 'Recalculating nutrition due to missing data or ingredient changes', { requestId, recipeId });
-            updatedRecipe = await this.calculateAndAddNutrition(updatedRecipe, requestId);
+            updatedRecipe = withFreshNutritionUncertainty(
+              await this.calculateAndAddNutrition(updatedRecipe, requestId)
+            );
           } else {
             const feature = withIngredientEntityFeature(updatedRecipe, this.env, {
               requestedDietary: updatedRecipe.dietaryComparison?.requestedDietary ?? updatedRecipe.requestedDietary ?? null,
