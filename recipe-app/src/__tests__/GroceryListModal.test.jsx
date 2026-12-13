@@ -575,6 +575,16 @@ describe('grocery modal a11y', () => {
   });
 
 
+  it('renders the export button with its own always-visible style, not the hover-only delete style', () => {
+    renderModal();
+    const exportBtn = screen.getByRole('button', { name: /export grocery list/i });
+    expect(exportBtn).toHaveClass('grocery-modal-export-btn');
+    expect(exportBtn).not.toHaveClass('grocery-item__delete-btn');
+    expect(exportBtn).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(exportBtn);
+    expect(exportBtn).toHaveAttribute('aria-expanded', 'true');
+  });
+
   it('opens the export menu with tokenized elevation and dropdown z-index', () => {
     renderModal();
     const exportBtn = screen.getByRole('button', { name: /export grocery list/i });

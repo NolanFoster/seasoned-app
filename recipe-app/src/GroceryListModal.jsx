@@ -446,9 +446,10 @@ export default function GroceryListModal({
               <div style={{ position: 'relative' }}>
                 <button
                   type="button"
-                  className="grocery-item__delete-btn"
-                  style={{ width: 'auto', padding: '4px 8px', fontSize: '13px', border: '1px solid #ddd', borderRadius: '4px' }}
+                  className="grocery-modal-export-btn"
                   aria-label="Export grocery list"
+                  aria-haspopup="true"
+                  aria-expanded={showExportMenu}
                   onClick={() => setShowExportMenu((v) => !v)}
                 >
                   Export ↗
