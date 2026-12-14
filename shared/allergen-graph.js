@@ -79,6 +79,10 @@ const ALLERGEN_TERMS = Object.freeze({
     'wheat', 'gluten', 'flour', 'bread', 'pasta', 'semolina', 'couscous',
     'seitan', 'panko', 'breadcrumb', 'breadcrumbs', 'malt', 'farina',
     'udon', 'orzo', 'bulgur', 'spelt', 'farro', 'soy sauce', 'teriyaki', 'hoisin',
+    // Wheat-dough wrappers. Rice-paper spring roll wrappers are not listed.
+    'wonton', 'wontons', 'gyoza wrapper', 'gyoza wrappers', 'dumpling wrapper',
+    'dumpling wrappers', 'potsticker wrapper', 'potsticker wrappers',
+    'egg roll wrapper', 'egg roll wrappers',
   ],
   soy: [
     'soy', 'soya', 'soybean', 'soybeans', 'tofu', 'tempeh', 'edamame', 'miso',
@@ -115,7 +119,8 @@ export function describeHardAllergensForPrompt(hardAllergens = []) {
   if (list.length === 0) return ''
   const named = list.map((allergen) => PROMPT_EXAMPLES[allergen] || allergen.replace(/_/g, ' '))
   return `must not contain these hard allergens, including hidden sources: ${named.join('; ')}. `
-    + 'Do not use stock, broth, bouillon, spice or seasoning blends, natural flavors or protein powder, '
+    + 'Do not use stock, broth, bouillon, spice or seasoning blends, natural flavors, protein powder, '
+    + 'chili oil or chili crisp, or store-bought wonton, gyoza or dumpling wrappers, '
     + 'because they cannot be verified and the recipe will be rejected; use water and individual spices instead. '
     + 'Name substitutes by what they are (for example "coconut cream", not "dairy-free cream")'
 }
@@ -132,6 +137,10 @@ const UNCERTAIN_TERMS = Object.freeze([
   /\b(?:chicken|beef|vegetable) stock\b/i,
   /\b(?:chicken|beef|vegetable) broth\b/i,
   /\bprotein powder\b/i,
+  // Recipes vary: chili oil and chili crisp often carry soy, sesame or peanuts,
+  // and store-bought dumpling wrappers often carry egg.
+  /\bchil(?:i|li|e)\s+(?:oil|crisp)\b/i,
+  /\b(?:wonton|gyoza|dumpling|potsticker|egg roll)\s+(?:wrappers?|skins?)\b/i,
 ])
 
 const KNOWN_ALLERGENS = new Set(HARD_ALLERGENS)

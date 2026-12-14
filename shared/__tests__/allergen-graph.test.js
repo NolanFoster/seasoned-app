@@ -182,3 +182,59 @@ describe('describeHardAllergensForPrompt', () => {
     expect(describeHardAllergensForPrompt([])).toBe('')
   })
 })
+
+describe('allergen graph: chili oil and dumpling wrappers', () => {
+  // Production's Scout recipe for "dumplings, no sesame or soy" on 2026-12-14
+  // used both, and the check passed it.
+  const dumplings = {
+    ingredients: [
+      '1 package round wonton wrappers (about 20-24 wrappers)',
+      '1/2 pound ground pork',
+      '1 tablespoon chili oil (or substitute with olive oil and 1/4 teaspoon red pepper flakes)',
+    ],
+  }
+
+  it('needs a label check for chili oil and store-bought wrappers', () => {
+    const summary = analyzeRecipeAllergens(dumplings, ['sesame', 'soy'])
+    expect(summary.safe).toBe(false)
+    expect(summary.blocked).toEqual([])
+    expect(summary.review_reasons).toContain('opaque_or_precautionary_ingredient_terms')
+    expect(summary.may_contain_uncertain).toEqual([
+      '1 package round wonton wrappers (about 20-24 wrappers)',
+      '1 tablespoon chili oil (or substitute with olive oil and 1/4 teaspoon red pepper flakes)',
+    ])
+  })
+
+  it.each([
+    ['1 tbsp chili crisp'],
+    ['2 tsp chilli oil'],
+    ['24 gyoza skins'],
+    ['12 egg roll wrappers'],
+  ])('flags %s for a label check', (line) => {
+    expect(analyzeRecipeAllergens({ ingredients: [line] }, ['peanuts']).may_contain_uncertain).toEqual([line])
+  })
+
+  it('treats wheat-dough wrappers as wheat', () => {
+    expect(analyzeRecipeAllergens(dumplings, ['gluten']).blocked).toContain('wheat')
+    expect(analyzeRecipeAllergens({ ingredients: ['20 gyoza wrappers'] }, ['wheat']).blocked).toContain('wheat')
+  })
+
+  it('leaves rice-paper wrappers and plain chilies alone', () => {
+    const summary = analyzeRecipeAllergens({
+      ingredients: ['8 rice paper wrappers', '1 red chili, sliced', '1 tbsp olive oil'],
+    }, ['gluten', 'soy'])
+    expect(summary.blocked).toEqual([])
+    expect(summary.may_contain_uncertain).toEqual([])
+  })
+
+  it('no longer passes the production dumpling recipe for users with allergens', () => {
+    expect(isRecipeSafe(dumplings, ['sesame', 'soy'])).toBe(false)
+    expect(isRecipeSafe(dumplings, [])).toBe(true)
+  })
+
+  it('asks the model to avoid them', () => {
+    const text = describeHardAllergensForPrompt(['soy'])
+    expect(text).toContain('chili oil')
+    expect(text).toContain('wonton')
+  })
+})

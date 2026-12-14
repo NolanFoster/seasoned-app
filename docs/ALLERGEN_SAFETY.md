@@ -45,7 +45,8 @@ endpoint responds with HTTP `422` and a payload like:
 }
 ```
 
-Opaque terms such as broth, seasoning blends, natural flavors, and shared
+Opaque terms such as broth, seasoning blends, natural flavors, chili oil or chili
+crisp, store-bought wonton, gyoza or egg roll wrappers, and shared
 facility statements are reported in `may_contain_uncertain`. When a user has
 any hard allergen configured, uncertainty also fails closed so it cannot be
 silently mistaken for an allergen-free result. Custom hard-allergen tags that
