@@ -18,3 +18,19 @@ export function getRecipeModel(env) {
   }
   return DEFAULT_RECIPE_MODEL;
 }
+
+/**
+ * Workers AI returns schema-constrained output as an object for some models
+ * and as a JSON string (sometimes fenced) for others. Return an object when
+ * the value is JSON text; otherwise return the value unchanged so callers'
+ * own type checks still apply.
+ */
+export function parseModelJson(value) {
+  if (typeof value !== 'string') return value;
+  const trimmed = value.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    return value;
+  }
+}
