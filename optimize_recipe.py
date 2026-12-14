@@ -37,6 +37,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 from recipe_opik_helpers import (  # noqa: E402
     BASELINE_SYSTEM_PROMPT,
     allergen_safety_score,
+    allergen_violations,
     build_model_comparison,
     format_validity_score,
     ingredient_coverage_score,
@@ -47,6 +48,22 @@ from recipe_opik_helpers import (  # noqa: E402
     starter_recipe_dataset_items,
     timing_and_structure_score,
 )
+
+
+MAX_SAVED_OUTPUT_CHARS = 8000
+
+
+def flagged_rows(rows: list[dict[str, Any]], threshold: float = 0.85) -> list[dict[str, Any]]:
+    """Short list of rows below `threshold`, for the run log: request, score and allergen hits."""
+    return [
+        {
+            "input_text": row.get("input_text"),
+            "composite": row["scores"].get("composite"),
+            "allergen_violations": row.get("allergen_violations") or [],
+        }
+        for row in rows
+        if row["scores"].get("composite", 0.0) < threshold
+    ]
 
 
 def build_messages(system_prompt: str, input_text: str) -> list[dict[str, str]]:
@@ -119,8 +136,14 @@ def evaluate_prompt_over_rows(
     model_name: str,
     temperature: float,
     pace_seconds: float = 0.5,
+    details: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, float], list[dict[str, Any]]]:
-    """Run LiteLLM completions for each row and compute deterministic + safety metrics."""
+    """
+    Run LiteLLM completions for each row and compute deterministic + safety metrics.
+
+    When `details` is a list, one entry per row is appended with the model's output,
+    its scores and any allergen words that failed the gate, so failures can be read.
+    """
     from opik.evaluation.models import LiteLLMChatModel
 
     model = LiteLLMChatModel(model_name=model_name, temperature=temperature)
@@ -133,6 +156,17 @@ def evaluate_prompt_over_rows(
         content = _call_with_backoff(model, messages)
         scores = score_prediction(row, content)
         per_row.append(scores)
+        if details is not None:
+            details.append(
+                {
+                    "slice": row.get("slice"),
+                    "input_text": row.get("input_text"),
+                    "hard_allergens": row.get("hard_allergens") or [],
+                    "scores": scores,
+                    "allergen_violations": allergen_violations(content, row.get("hard_allergens")),
+                    "output": content[:MAX_SAVED_OUTPUT_CHARS] if isinstance(content, str) else content,
+                }
+            )
         if scores["composite"] < 0.85:
             failures.append({"input_text": row.get("input_text"), "scores": scores})
     return summarize_scores(per_row), failures
@@ -196,12 +230,15 @@ def run_model_comparison(args: argparse.Namespace, system_prompt: str, rows: lis
     """Score --model and --compare-model on identical rows and prompt; never promotes anything."""
     summaries: dict[str, dict[str, float]] = {}
     failure_counts: dict[str, int] = {}
+    details: dict[str, list[dict[str, Any]]] = {}
     for model_name in (args.model, args.compare_model):
+        details[model_name] = []
         summary, failures = evaluate_prompt_over_rows(
             system_prompt=system_prompt,
             rows=rows,
             model_name=model_name,
             temperature=args.temperature,
+            details=details[model_name],
         )
         summaries[model_name] = summary
         failure_counts[model_name] = len(failures)
@@ -219,9 +256,11 @@ def run_model_comparison(args: argparse.Namespace, system_prompt: str, rows: lis
         "rows_total": len(rows),
         "rows_below_0_85": failure_counts,
         **comparison,
+        "flagged_rows": {model: flagged_rows(rows_out) for model, rows_out in details.items()},
     }
     print(json.dumps(report, indent=2))
     if args.summary_out:
+        report["rows"] = details
         Path(args.summary_out).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return 0
 
@@ -267,11 +306,13 @@ def main() -> int:
 
     train_rows, val_rows = split_train_val(rows)
 
+    baseline_details: list[dict[str, Any]] = []
     baseline_val_summary, train_failures = evaluate_prompt_over_rows(
         system_prompt=baseline_prompt,
         rows=val_rows if args.meta_optimize else rows,
         model_name=args.model,
         temperature=args.temperature,
+        details=baseline_details,
     )
     report: dict[str, Any] = {
         "dataset": args.dataset,
@@ -280,6 +321,7 @@ def main() -> int:
         "baseline": baseline_val_summary,
         "promoted": False,
         "decision": "Baseline evaluation only",
+        "flagged_rows": flagged_rows(baseline_details),
     }
 
     candidate_prompt: str | None = None
@@ -332,6 +374,7 @@ def main() -> int:
 
     print(json.dumps(report, indent=2))
     if args.summary_out:
+        report["baseline_rows"] = baseline_details
         Path(args.summary_out).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
     active_summary = report.get("candidate") if report["promoted"] else baseline_val_summary

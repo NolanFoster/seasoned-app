@@ -275,6 +275,10 @@ The model that writes recipes (generation, elevation, adapt, remediation) is set
 
 The offline comparison calls models through OpenRouter, with the JSON contract in the prompt rather than Workers AI's schema-constrained output, so treat it as a ranking signal and confirm in staging.
 
+**Reading a report.** The run log prints the averages plus `flagged_rows`: each request that scored below 0.85, with any allergen words that failed the gate. `eval_summary.json` in the run's artifact also holds `rows` (or `baseline_rows` in eval mode): every request with the model's full output and per-metric scores.
+
+**Allergen gate.** `allergen_safety_score` in `scripts/recipe_opik_helpers.py` flags a requested allergen anywhere in the name, ingredients or instructions, except where the text excludes it: `<allergen>-free <food>` ("dairy-free cheese"), plant-based stand-ins ("vegan butter"), safe compounds checked per allergen ("coconut milk" passes dairy, while "almond milk" still fails tree nuts), and negations ("instead of soy sauce"). Exclusions stop at "and", "with" and similar words, so "dairy-free cheese and parmesan" still fails. It is a scoring heuristic for offline evals; production uses `shared/allergen-graph.js`.
+
 ## Grocery Prompt Optimization Workflow
 
 You can now run a Python-based Opik prompt evaluation flow for grocery list generation.

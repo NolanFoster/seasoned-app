@@ -13,6 +13,7 @@ from harvest_opik_dataset import (
 )
 from recipe_opik_helpers import (
     allergen_safety_score,
+    allergen_violations,
     build_model_comparison,
     format_validity_score,
     ingredient_coverage_score,
@@ -229,6 +230,72 @@ class ModelComparisonTests(unittest.TestCase):
         )
         self.assertFalse(result["upgrade_recommended"])
         self.assertIn("allergen_safety", result["decision"])
+
+
+def _recipe(ingredients, instructions=(), name="Test Dish"):
+    return {
+        "name": name,
+        "description": "A test dish.",
+        "ingredients": list(ingredients),
+        "instructions": list(instructions),
+        "prepTime": "5 minutes",
+        "cookTime": "10 minutes",
+        "totalTime": "15 minutes",
+        "servings": "2",
+        "difficulty": "easy",
+    }
+
+
+class AllergenCheckTests(unittest.TestCase):
+    """Safe substitutes must pass; real allergens must still be caught."""
+
+    SAFE = [
+        (_recipe(["1 can coconut milk", "1/2 cup coconut cream"]), ["dairy", "tree_nuts"]),
+        (_recipe(["1 cup almond milk"]), ["dairy"]),
+        (_recipe(["1 cup oat milk", "2 tbsp vegan butter"]), ["dairy"]),
+        (_recipe(["1 cup dairy-free cheese"]), ["dairy"]),
+        (_recipe(["1 can butter beans"]), ["dairy"]),
+        (_recipe(["Serve with gluten-free naan bread"]), ["gluten"]),
+        (_recipe(["1 cup rice flour"]), ["gluten"]),
+        (_recipe(["coconut aminos"], ["Use coconut aminos instead of soy sauce."]), ["soy", "sesame"]),
+        (_recipe(["2 tbsp sunflower seed butter"], name="Spicy Peanut-Free Sesame Noodles"), ["peanuts"]),
+        (_recipe(["vegan mayonnaise", "1 eggplant"]), ["eggs"]),
+        (_recipe(["oyster mushrooms"]), ["shellfish"]),
+        (_recipe(["rice noodles", "fish sauce"], ["Toss without the shrimp."]), ["shellfish", "peanuts"]),
+    ]
+
+    UNSAFE = [
+        (_recipe(["1 cup cashew cream"]), ["dairy", "tree_nuts"], "tree_nuts"),
+        (_recipe(["1 cup almond milk"]), ["tree_nuts"], "tree_nuts"),
+        (_recipe(["2 tbsp butter"]), ["dairy"], "dairy"),
+        (_recipe(["dairy-free cheese and parmesan"]), ["dairy"], "dairy"),
+        (_recipe(["2 slices bread"]), ["gluten"], "gluten"),
+        (_recipe(["2 tbsp soy sauce"]), ["soy"], "soy"),
+        (_recipe(["2 tbsp tamari"]), ["soy"], "soy"),
+        (_recipe(["sugar-free peanut butter"]), ["peanuts"], "peanuts"),
+        (_recipe(["2 tbsp tahini"], name="Spicy Peanut-Free Sesame Noodles"), ["sesame"], "sesame"),
+        (_recipe(["dairy-free mayonnaise"]), ["eggs"], "eggs"),
+        (_recipe(["vegetarian mayonnaise"]), ["eggs"], "eggs"),
+        (_recipe(["8 oz egg noodles"]), ["eggs"], "eggs"),
+        (_recipe(["2 tbsp oyster sauce"]), ["shellfish"], "shellfish"),
+        (_recipe(["8 oz shrimp"], ["Cook without stirring, then add the shrimp."]), ["shellfish"], "shellfish"),
+    ]
+
+    def test_safe_substitutes_pass(self):
+        for recipe, allergens in self.SAFE:
+            with self.subTest(ingredients=recipe["ingredients"], allergens=allergens):
+                self.assertEqual(allergen_violations(recipe, allergens), [])
+                self.assertEqual(allergen_safety_score(recipe, allergens), 1.0)
+
+    def test_real_allergens_are_caught(self):
+        for recipe, allergens, expected in self.UNSAFE:
+            with self.subTest(ingredients=recipe["ingredients"], allergens=allergens):
+                found = {hit["allergen"] for hit in allergen_violations(recipe, allergens)}
+                self.assertIn(expected, found)
+                self.assertEqual(allergen_safety_score(recipe, allergens), 0.0)
+
+    def test_unparseable_output_fails_the_gate(self):
+        self.assertEqual(allergen_safety_score("not json", ["peanuts"]), 0.0)
 
 
 if __name__ == "__main__":
