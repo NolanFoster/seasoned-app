@@ -34,3 +34,59 @@ export function parseModelJson(value) {
     return value;
   }
 }
+
+/**
+ * Output budget for a full recipe. 2048 cut some Mistral recipes off
+ * mid-JSON (about 34s of output, then an unparseable string).
+ */
+export const RECIPE_MAX_TOKENS = 3072;
+
+/** One retry: a malformed reply is usually not repeated on the next sample. */
+export const RECIPE_MODEL_ATTEMPTS = 2;
+
+const RAW_SAMPLE_CHARS = 400;
+
+/** The model replied, but never with a JSON object; carries a sample for tracing. */
+export class RecipeModelOutputError extends Error {
+  constructor({ model, attempts, raw }) {
+    super(`AI returned invalid response type: ${typeof raw}. Expected object.`);
+    this.name = 'RecipeModelOutputError';
+    const text = typeof raw === 'string' ? raw : JSON.stringify(raw ?? null);
+    this.model = model;
+    this.attempts = attempts;
+    this.rawLength = text.length;
+    this.rawSample = {
+      head: text.slice(0, RAW_SAMPLE_CHARS),
+      tail: text.length > RAW_SAMPLE_CHARS ? text.slice(-RAW_SAMPLE_CHARS) : ''
+    };
+  }
+}
+
+/**
+ * Run a recipe model call that must return a JSON object.
+ *
+ * Returns `{ response, raw, attempts }`; `response` is the parsed object, or
+ * null when the model returned nothing (callers keep their own error for that).
+ * A reply that is not a JSON object is retried once, then raises
+ * RecipeModelOutputError with the reply's length and head/tail for tracing.
+ */
+export async function runRecipeModelJson(ai, model, params, { attempts = RECIPE_MODEL_ATTEMPTS } = {}) {
+  let raw;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    const result = await ai.run(model, params);
+    raw = result?.response;
+    if (raw === undefined || raw === null || raw === '') {
+      return { response: null, raw, attempts: attempt };
+    }
+    const parsed = parseModelJson(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return { response: parsed, raw, attempts: attempt };
+    }
+    console.warn('Recipe model returned unusable JSON', JSON.stringify({
+      model,
+      attempt,
+      rawLength: typeof raw === 'string' ? raw.length : null
+    }));
+  }
+  throw new RecipeModelOutputError({ model, attempts, raw });
+}

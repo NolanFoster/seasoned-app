@@ -74,10 +74,33 @@ manufacturer or a qualified professional.
 
 Add a lowercase term to `ALLERGEN_TERMS` in `shared/allergen-graph.js`, then add
 a focused test demonstrating the ingredient phrase and expected canonical ID.
-Prefer specific phrases over broad terms to reduce false positives. Plant-based
-milk exceptions are intentionally handled separately because coconut, oat,
-rice, hemp, pea, and cashew milk should not be classified as dairy milk (their
-own allergen mappings still apply where appropriate).
+Prefer specific phrases over broad terms to reduce false positives. Sauces that
+are made from an allergen (hoisin, teriyaki, ponzu, pesto, dashi) are listed
+under every allergen they contain, so a swap such as "soy sauce" to "hoisin"
+is still caught.
+
+### Text that says an allergen is absent
+
+Before matching, each line is cleaned per allergen (`withoutExclusions`):
+
+- `<allergen>-free <food>` and `free of <allergen>` ("soy-free sauce",
+  "dairy-free cream", "almond-free"), using the allergen's own terms plus
+  generic words such as "dairy" and "nut". The phrase stops at "and", "or",
+  "with", "use", "add" and punctuation, so "dairy-free cheese and parmesan"
+  still blocks. "Lactose-free milk" is still milk.
+- `non-dairy <food>` for milk.
+- Plant compounds for milk only: coconut, oat, soy, almond, cashew and similar
+  milks, creams, yogurts and butters; nut and seed butters; butter beans;
+  cream of tartar. "Almond milk" still blocks tree nuts.
+
+Typographic hyphens (U+2010 to U+2015, U+2212) count as "-". Negations such as
+"instead of" or "without" are deliberately not cleared: a misread there would
+pass a real allergen. Packaged stand-ins such as "vegan mozzarella" still block,
+because their labels need checking.
+
+Generation prompts describe hard allergens with `describeHardAllergensForPrompt`:
+plain names with hidden sources ("tree nuts (almonds, cashews, ...)"), and a
+request to avoid the opaque ingredients above, which would fail closed.
 
 ## Validation checklist
 

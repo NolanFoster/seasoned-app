@@ -153,7 +153,7 @@ describe('elevateRecipe', () => {
             })
           }
         },
-        max_tokens: 2048,
+        max_tokens: 3072,
         temperature: 0.7
       });
 

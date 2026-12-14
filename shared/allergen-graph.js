@@ -48,13 +48,16 @@ const ALLERGEN_TERMS = Object.freeze({
     'milk', 'dairy', 'butter', 'ghee', 'cheese', 'cream', 'whey', 'casein',
     'lactose', 'buttermilk', 'yogurt', 'yoghurt', 'curd', 'kefir',
     'mozzarella', 'parmesan', 'ricotta', 'cheddar', 'brie', 'mascarpone',
-    'sour cream', 'half-and-half', 'ice cream',
+    'sour cream', 'half-and-half', 'ice cream', 'paneer', 'queso', 'custard', 'pesto',
   ],
-  eggs: ['egg', 'eggs', 'albumin', 'ovalbumin', 'mayonnaise', 'meringue'],
+  eggs: [
+    'egg', 'eggs', 'albumin', 'ovalbumin', 'mayonnaise', 'meringue', 'aioli',
+    'hollandaise', 'custard',
+  ],
   fish: [
     'fish', 'salmon', 'tuna', 'cod', 'anchovy', 'anchovies', 'sardine',
     'sardines', 'tilapia', 'trout', 'haddock', 'pollock', 'fish sauce',
-    'worcestershire sauce',
+    'worcestershire sauce', 'bonito', 'dashi',
   ],
   shellfish: [
     'shellfish', 'shrimp', 'prawn', 'prawns', 'crab', 'lobster', 'crawfish',
@@ -65,18 +68,57 @@ const ALLERGEN_TERMS = Object.freeze({
     'almond', 'almonds', 'walnut', 'walnuts', 'pecan', 'pecans', 'cashew',
     'cashews', 'pistachio', 'pistachios', 'hazelnut', 'hazelnuts', 'macadamia',
     'brazil nut', 'pine nut', 'pine nuts', 'nut butter', 'marzipan', 'praline',
+    'pesto', 'nougat', 'frangipane', 'gianduja',
   ],
-  peanuts: ['peanut', 'peanuts', 'groundnut', 'groundnuts', 'arachis', 'peanut butter'],
+  peanuts: [
+    'peanut', 'peanuts', 'groundnut', 'groundnuts', 'arachis', 'peanut butter', 'satay',
+  ],
+  // Sauces made from wheat, soy or sesame are listed under each, so a recipe
+  // that swaps "soy sauce" for hoisin or teriyaki is still caught.
   wheat: [
     'wheat', 'gluten', 'flour', 'bread', 'pasta', 'semolina', 'couscous',
     'seitan', 'panko', 'breadcrumb', 'breadcrumbs', 'malt', 'farina',
+    'udon', 'orzo', 'bulgur', 'spelt', 'farro', 'soy sauce', 'teriyaki', 'hoisin',
   ],
   soy: [
     'soy', 'soya', 'soybean', 'soybeans', 'tofu', 'tempeh', 'edamame', 'miso',
-    'tamari', 'soy sauce', 'lecithin',
+    'tamari', 'soy sauce', 'lecithin', 'hoisin', 'teriyaki', 'ponzu', 'shoyu', 'natto',
   ],
-  sesame: ['sesame', 'tahini', 'benne', 'gomasio', 'sesame oil', 'sesame seed', 'sesame seeds'],
+  sesame: [
+    'sesame', 'tahini', 'benne', 'gomasio', 'gomashio', 'sesame oil', 'sesame seed',
+    'sesame seeds', 'hoisin', 'furikake', 'zaatar', "za'atar",
+  ],
 })
+
+/**
+ * Plain-language allergen names with common hidden sources, for model prompts.
+ * A model told only "tree_nuts" will happily make cashew cream.
+ */
+const PROMPT_EXAMPLES = Object.freeze({
+  milk: 'milk/dairy (milk, butter, cream, cheese, yogurt, whey, ghee)',
+  eggs: 'eggs (eggs, mayonnaise, aioli, meringue, custard)',
+  fish: 'fish (all fish, fish sauce, anchovies, Worcestershire sauce, dashi)',
+  shellfish: 'shellfish (shrimp, prawns, crab, lobster, scallops, mussels, clams, oysters, oyster sauce)',
+  tree_nuts: 'tree nuts (almonds, cashews, walnuts, pecans, pistachios, hazelnuts, macadamias, pine nuts, pesto, marzipan, nut milks and nut creams)',
+  peanuts: 'peanuts (peanuts, peanut butter, peanut oil, satay)',
+  wheat: 'wheat/gluten (flour, bread, pasta, couscous, panko, soy sauce, teriyaki, hoisin)',
+  soy: 'soy (soy sauce, tofu, tempeh, edamame, miso, tamari, hoisin, teriyaki)',
+  sesame: 'sesame (sesame seeds, sesame oil, tahini, hoisin, furikake, za\'atar)',
+})
+
+/**
+ * Describe hard allergens for a model prompt: plain names, hidden sources, and
+ * the ingredient types the safety gate cannot verify and will reject.
+ */
+export function describeHardAllergensForPrompt(hardAllergens = []) {
+  const list = normalizeAllergenList(hardAllergens)
+  if (list.length === 0) return ''
+  const named = list.map((allergen) => PROMPT_EXAMPLES[allergen] || allergen.replace(/_/g, ' '))
+  return `must not contain these hard allergens, including hidden sources: ${named.join('; ')}. `
+    + 'Do not use stock, broth, bouillon, spice or seasoning blends, natural flavors or protein powder, '
+    + 'because they cannot be verified and the recipe will be rejected; use water and individual spices instead. '
+    + 'Name substitutes by what they are (for example "coconut cream", not "dairy-free cream")'
+}
 
 const UNCERTAIN_TERMS = Object.freeze([
   /\bmay contain\b/i,
@@ -184,15 +226,75 @@ const TERM_PATTERNS = Object.freeze(Object.fromEntries(
   ]),
 ))
 
-function isPlantMilkException(line, term, allergen) {
-  if (allergen !== 'milk') return false
-  if (term === 'milk') {
-    return /\b(?:almond|coconut|oat|rice|hemp|pea|cashew)\s+milk\b/i.test(line)
+// Words that end a "<allergen>-free ..." phrase, so "dairy-free cheese and
+// parmesan" clears "cheese" but still flags "parmesan".
+const QUALIFIER_STOP = '(?:and|or|with|plus|then|but|to|into|until|over|on|in|use|add)'
+const QUALIFIER_WINDOW = `(?:\\s+(?!${QUALIFIER_STOP}\\b)[a-z][a-z'-]*){1,3}`
+
+// Generic words that make "<word>-free" mean "free of this allergen", on top of
+// the allergen's own terms ("almond-free", "soy-free").
+const FREE_TOKENS = Object.freeze({
+  milk: ['dairy', 'milk', 'casein'],
+  eggs: ['egg'],
+  fish: ['fish'],
+  shellfish: ['shellfish'],
+  tree_nuts: ['nut', 'tree nut'],
+  peanuts: ['peanut', 'nut'],
+  wheat: ['wheat', 'gluten'],
+  soy: ['soy'],
+  sesame: ['sesame'],
+})
+
+// "Lactose-free milk" is still milk.
+const NEVER_FREE = new Set(['lactose'])
+
+// Plant-based compounds that contain a dairy word but are not dairy. Only
+// applied to the milk check: "almond milk" still flags tree nuts. "Vegan
+// cheese" and similar stay flagged; they are packaged products to verify.
+const MILK_SAFE_COMPOUNDS = Object.freeze([
+  /\b(?:almond|coconut|oat|rice|soy|soya|hemp|pea|cashew|flax|hazelnut|macadamia|quinoa|potato|banana)[\s-]+(?:milk|cream|yogurt|yoghurt|butter)\b/g,
+  /\bmilk[\s-]+(?:alternative|substitute|replacer)s?\b/g,
+  /\b(?:peanut|almond|cashew|sunflower(?:\s+seed)?|seed|cocoa|shea|apple)[\s-]+butter\b/g,
+  /\bbutter[\s-]+(?:beans?|lettuce)\b/g,
+  /\bcream\s+of\s+(?:tartar|coconut)\b/g,
+])
+
+const DASHES = /[\u2010-\u2015\u2212]/g
+
+function escapeRegex(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+')
+}
+
+const EXCLUSION_PATTERNS = Object.freeze(Object.fromEntries(
+  Object.entries(ALLERGEN_TERMS).map(([allergen, terms]) => {
+    const tokens = [...new Set([...(FREE_TOKENS[allergen] || []), ...terms])]
+      .filter((token) => !NEVER_FREE.has(token))
+      .sort((left, right) => right.length - left.length)
+      .map(escapeRegex)
+      .join('|')
+    const patterns = [
+      new RegExp(`\\b(?:${tokens})s?[\\s-]*free\\b(?:${QUALIFIER_WINDOW})?`, 'g'),
+      new RegExp(`\\bfree\\s+(?:of|from)\\s+(?:${tokens})s?\\b`, 'g'),
+    ]
+    if (allergen === 'milk') {
+      patterns.push(new RegExp(`\\bnon[\\s-]?dairy\\b(?:${QUALIFIER_WINDOW})?`, 'g'))
+      patterns.push(...MILK_SAFE_COMPOUNDS)
+    }
+    return [allergen, patterns]
+  }),
+))
+
+/**
+ * Remove text that names an allergen only to say it is absent ("soy-free
+ * sauce", "non-dairy milk", "free of nuts") or a plant compound that is not
+ * the allergen ("coconut cream" for milk). Matching runs on what is left.
+ */
+function withoutExclusions(line, allergen) {
+  let text = line.toLowerCase().replace(DASHES, '-')
+  for (const pattern of EXCLUSION_PATTERNS[allergen] || []) {
+    text = text.replace(pattern, ' ')
   }
-  if (term === 'butter') {
-    return /\b(?:peanut|almond|cashew|sunflower|seed)\s+butter\b/i.test(line)
-  }
-  return false
+  return text
 }
 
 /**
@@ -205,8 +307,9 @@ export function detectAllergens(recipeOrIngredients) {
 
   for (const [allergen, terms] of Object.entries(TERM_PATTERNS)) {
     for (const line of lines) {
+      const text = withoutExclusions(line, allergen)
       for (const { term, pattern } of terms) {
-        if (!pattern.test(line) || isPlantMilkException(line, term, allergen)) continue
+        if (!pattern.test(text)) continue
         matches.push({
           allergen,
           label: ALLERGEN_LABELS[allergen],
