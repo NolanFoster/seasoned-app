@@ -969,6 +969,28 @@ describe('Generation feedback on save', () => {
     });
   });
 
+  test('re-assesses nutrition uncertainty from the nutrition the save worker calculated', async () => {
+    await generateRecipe({
+      ...GENERATE_RESPONSE,
+      recipe: { ...GENERATE_RESPONSE.recipe, totalTime: '10 minutes' },
+    });
+    expect(screen.getByText(/Macros were not calculated/i)).toBeInTheDocument();
+
+    // The save worker answers with the stored record, not `data`.
+    await saveOpenRecipe({
+      success: true,
+      id: 'saved-789',
+      recipe: { id: 'saved-789', nutrition: { calories: 320, coveragePercent: 95 } },
+    });
+
+    expect(JSON.parse(findCall(SAVE_URL)[1].body).recipe.totalTime).toBe('10 minutes');
+    await waitFor(() =>
+      expect(screen.queryByText(/Macros were not calculated/i)).not.toBeInTheDocument()
+    );
+    expect(screen.getByText(/Macros are estimates rather than a verified package label/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Preparation or cooking timing is incomplete/i)).not.toBeInTheDocument();
+  });
+
   test('does not report feedback when a clipped recipe is saved', async () => {
     mockFetchOk(CLIP_RESPONSE);
     renderApp();

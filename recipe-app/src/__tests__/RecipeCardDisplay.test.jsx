@@ -1,6 +1,6 @@
 import React from 'react'
 import { render, screen, fireEvent } from '@testing-library/react'
-import RecipeCardDisplay, { parseDuration, RecipeImage } from '../RecipeCardDisplay'
+import RecipeCardDisplay, { allergenNoticeSeverity, parseDuration, RecipeImage } from '../RecipeCardDisplay'
 
 describe('parseDuration', () => {
   test('returns null for empty/falsy values', () => {
@@ -94,6 +94,22 @@ describe('RecipeCardDisplay', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Peanuts')
     expect(screen.getByRole('alert')).toHaveTextContent('Review these ingredients')
     expect(screen.getByRole('alert')).toHaveTextContent('AI can miss allergens and cross-contact')
+  })
+
+  test('does not pin a "Needs verification" card for opaque terms when no hard allergens are saved', () => {
+    const allergenSummary = {
+      checked: true,
+      safe: true,
+      blocked: [],
+      contains: [],
+      needs_review: true,
+      may_contain_uncertain: ['8 cups low-sodium chicken stock'],
+    }
+    expect(allergenNoticeSeverity(allergenSummary, [])).toBe('info')
+    expect(allergenNoticeSeverity(allergenSummary, ['milk'])).toBe('review')
+
+    render(<RecipeCardDisplay recipe={{ ...baseRecipe, source: 'elevated', allergenSummary }} />)
+    expect(screen.queryByText('Needs verification')).not.toBeInTheDocument()
   })
 
   test('does not render an allergen notice without a check or saved allergens', () => {

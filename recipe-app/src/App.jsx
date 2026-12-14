@@ -24,7 +24,7 @@ import { useRecipeNotes } from './useRecipeNotes.js'
 import { withAllergenSummary } from '../../shared/allergen-graph.js'
 import { analyzeProcessSafety } from '../../shared/food-process-safety.js'
 import { getExpiringPantryItems, isPantryItemExpired } from '../../shared/pantry-planning.js'
-import { buildRecipeUncertainty } from '../../shared/uncertainty.js'
+import { buildRecipeUncertainty, refreshUncertaintyNutrition } from '../../shared/uncertainty.js'
 import { cacheRecipe, cacheRecipes, collectPlannedRecipes, searchCachedRecipes } from './utils/offlineRecipeCache.js'
 
 const SEARCH_DB_URL = import.meta.env.VITE_SEARCH_DB_URL
@@ -500,12 +500,17 @@ export default function App() {
               image: d.image || d.imageUrl || d.image_url || '',
               prep_time: d.prepTime || d.prep_time || null,
               cook_time: d.cookTime || d.cook_time || null,
+              total_time: d.totalTime || d.total_time || null,
               recipe_yield: d.servings || d.recipeYield || d.recipe_yield || null,
               ingredients: d.ingredients || d.recipeIngredient || [],
               instructions: d.instructions || d.recipeInstructions || [],
               source_url: d.url || d.source_url || '',
               allergenSummary: d.allergenSummary || null,
               uncertaintySummary: d.uncertaintySummary || null,
+              // The save worker calculates nutrition, so the uncertainty
+              // summary rebuilt below must see it or it reports none.
+              nutrition: d.nutrition || null,
+              nutritionProvenance: d.nutritionProvenance || d.nutrition_provenance || null,
             }
             return annotateRecipeForProfile(searchRecipe, culinaryProfile.profile, uncertaintyGuardsEnabled)
           } catch {
@@ -779,6 +784,7 @@ export default function App() {
         imageGenerationError: r.imageGenerationError || null,
         prep_time: r.prepTime || null,
         cook_time: r.cookTime || null,
+        total_time: r.totalTime || null,
         recipe_yield: r.servings || null,
         ingredients: r.ingredients || [],
         instructions: r.instructions || [],
@@ -846,6 +852,7 @@ export default function App() {
         image: r.image_url || r.image || baseRecipe.image || '',
         prep_time: r.prepTime || r.prep_time || baseRecipe.prep_time || null,
         cook_time: r.cookTime || r.cook_time || baseRecipe.cook_time || null,
+        total_time: r.totalTime || r.total_time || baseRecipe.total_time || null,
         recipe_yield: r.servings || r.recipe_yield || baseRecipe.recipe_yield || null,
         ingredients: r.ingredients || baseRecipe.ingredients || [],
         instructions: r.instructions || baseRecipe.instructions || [],
@@ -1066,6 +1073,7 @@ export default function App() {
             imageUrl: r.image || '',
             prepTime: r.prep_time || null,
             cookTime: r.cook_time || null,
+            totalTime: r.total_time || null,
             servings: r.recipe_yield || null,
             ingredients: r.ingredients || [],
             instructions: r.instructions || [],
@@ -1108,6 +1116,23 @@ export default function App() {
           image: data.data.imageUrl || data.data.image || activeRecipe.image,
           generationTraceId: activeRecipe?.generationTraceId || r.generationTraceId || null,
         })
+      } else if (data.recipe) {
+        // The save worker answers with the stored record, which now carries
+        // the nutrition it calculated. The uncertainty summary was built
+        // before that existed, so re-assess its nutrition dimension; left
+        // stale, it keeps reporting "not calculated" for good.
+        const stored = data.recipe
+        const nutrition = stored.nutrition || r.nutrition || null
+        const nutritionProvenance = stored.nutritionProvenance || r.nutritionProvenance || null
+        if (nutrition) {
+          const withNutrition = { ...r, nutrition, nutritionProvenance }
+          const refreshed = {
+            ...withNutrition,
+            uncertaintySummary: refreshUncertaintyNutrition(r.uncertaintySummary, withNutrition),
+          }
+          setActiveRecipe(refreshed)
+          addRecentRecipe(refreshed)
+        }
       }
       setSaveState('saved')
       void culinaryEvents.recordEvent('recipe_saved', r)
