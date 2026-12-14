@@ -261,6 +261,8 @@ class AllergenCheckTests(unittest.TestCase):
         (_recipe(["2 tbsp sunflower seed butter"], name="Spicy Peanut-Free Sesame Noodles"), ["peanuts"]),
         (_recipe(["vegan mayonnaise", "1 eggplant"]), ["eggs"]),
         (_recipe(["oyster mushrooms"]), ["shellfish"]),
+        (_recipe(["1 cup soy milk"], name="Pad Thai (Peanut\u2011Free, Shellfish\u2011Free)"), ["peanuts", "shellfish"]),
+        (_recipe(["1 head cauliflower"], ["Pour the cauliflower\u2011cream sauce over the pasta."]), ["dairy"]),
         (_recipe(["rice noodles", "fish sauce"], ["Toss without the shrimp."]), ["shellfish", "peanuts"]),
     ]
 
@@ -278,6 +280,7 @@ class AllergenCheckTests(unittest.TestCase):
         (_recipe(["vegetarian mayonnaise"]), ["eggs"], "eggs"),
         (_recipe(["8 oz egg noodles"]), ["eggs"], "eggs"),
         (_recipe(["2 tbsp oyster sauce"]), ["shellfish"], "shellfish"),
+        (_recipe(["1/4 cup roasted cashews"], name="Pad Thai (Nut\u2011Free)"), ["tree_nuts"], "tree_nuts"),
         (_recipe(["8 oz shrimp"], ["Cook without stirring, then add the shrimp."]), ["shellfish"], "shellfish"),
     ]
 

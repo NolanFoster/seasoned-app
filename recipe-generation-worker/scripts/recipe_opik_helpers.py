@@ -226,8 +226,8 @@ _NEGATION = (
 # when checking the named allergen, so "almond milk" is safe for dairy but still flags tree nuts.
 _SAFE_COMPOUNDS: dict[str, tuple[str, ...]] = {
     "dairy": (
-        r"(?:coconut|oat|rice|soy|almond|cashew|hemp|pea|flax|hazelnut|macadamia|quinoa|potato|banana)"
-        r"\s+(?:milk|cream|yogurt|yoghurt|butter|cheese)",
+        r"(?:coconut|oat|rice|soy|almond|cashew|hemp|pea|flax|hazelnut|macadamia|quinoa|potato|banana|"
+        r"cauliflower|tofu|avocado|bean|vegetable)[\s-]+(?:milk|cream|yogurt|yoghurt|butter|cheese)",
         r"cream\s+of\s+(?:tartar|coconut)",
         r"(?:cocoa|shea|apple|peanut|nut|almond|cashew|sunflower(?:\s+seed)?|seed|pumpkin\s+seed|sesame)\s+butter",
         r"butter\s+(?:beans?|lettuce)",
@@ -242,6 +242,10 @@ _SAFE_COMPOUNDS: dict[str, tuple[str, ...]] = {
 }
 
 
+# Typographic hyphens and dashes models emit ("Peanut‑Free" with U+2011) read as "-".
+_HYPHENS = re.compile("[\u2010\u2011\u2012\u2013\u2014\u2015\u2212\u00ad]")
+
+
 def _allergen_corpus(recipe: dict[str, Any]) -> str:
     # Join with sentence breaks so qualifier and negation windows never span two lines.
     parts = [
@@ -249,7 +253,7 @@ def _allergen_corpus(recipe: dict[str, Any]) -> str:
         *_as_lines(recipe.get("ingredients")),
         *_as_lines(recipe.get("instructions")),
     ]
-    return " . ".join(part for part in parts if part).lower()
+    return _HYPHENS.sub("-", " . ".join(part for part in parts if part).lower())
 
 
 def _clear_safe_mentions(corpus: str, allergen: str) -> str:
@@ -258,7 +262,7 @@ def _clear_safe_mentions(corpus: str, allergen: str) -> str:
         text = re.sub(rf"\b{pattern}\b", " ", text)
     tokens = "|".join(re.escape(token) for token in _FREE_TOKENS.get(allergen, ()))
     if tokens:
-        text = re.sub(rf"\b(?:{tokens})[\s-]+free{_WINDOW}", " ", text)
+        text = re.sub(rf"\b(?:{tokens})[\s-]+free(?:{_WINDOW})?", " ", text)
         text = re.sub(rf"\bfree\s+of\s+(?:{tokens})s?\b", " ", text)
     qualifiers = _PLANT_QUALIFIERS.get(allergen)
     if qualifiers:
@@ -277,7 +281,8 @@ def allergen_violations(output: Any, hard_allergens: Any = None) -> list[dict[st
     for allergen in _normalize_allergens(hard_allergens):
         text = _clear_safe_mentions(corpus, allergen)
         for term in ALLERGEN_TERMS.get(allergen, ()):
-            if re.search(rf"\b{re.escape(term)}\b", text):
+            # Allow plurals: "cashews", "clams", "almonds".
+            if re.search(rf"\b{re.escape(term)}(?:e?s)?\b", text):
                 found.append({"allergen": allergen, "term": term})
                 break
     return found

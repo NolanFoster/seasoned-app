@@ -162,6 +162,7 @@ def evaluate_prompt_over_rows(
                     "slice": row.get("slice"),
                     "input_text": row.get("input_text"),
                     "hard_allergens": row.get("hard_allergens") or [],
+                    "pantry_ingredients": row.get("pantry_ingredients") or [],
                     "scores": scores,
                     "allergen_violations": allergen_violations(content, row.get("hard_allergens")),
                     "output": content[:MAX_SAVED_OUTPUT_CHARS] if isinstance(content, str) else content,
