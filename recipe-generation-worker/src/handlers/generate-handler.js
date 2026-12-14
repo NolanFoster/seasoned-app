@@ -1,4 +1,4 @@
-import { DEFAULT_RECIPE_MODEL, getRecipeModel } from '../recipe-model.js';
+import { DEFAULT_RECIPE_MODEL, getRecipeModel, parseModelJson } from '../recipe-model.js';
 import { OpikClient } from '../opik-client.js';
 import { getRecipeFromKV } from '../../../shared/kv-storage.js';
 import { withIngredientEntityFeature } from '../../../shared/ingredient-entity.js';
@@ -1128,7 +1128,7 @@ async function generateRecipeWithLLaMA(requestData, similarRecipes, aiBinding, o
   // Debug: Print raw LLM response
 
   // Parse the JSON response and flatten any nested structure
-  let structuredRecipe = response.response;
+  let structuredRecipe = parseModelJson(response.response);
 
   // Validate that the response is an object
   if (!structuredRecipe || typeof structuredRecipe !== 'object') {
@@ -1745,7 +1745,7 @@ Please provide the elevated version following the same JSON structure, with enha
   }
 
   // Parse the JSON response
-  let elevatedRecipe = response.response;
+  let elevatedRecipe = parseModelJson(response.response);
 
   // Validate that the response is an object
   if (!elevatedRecipe || typeof elevatedRecipe !== 'object') {

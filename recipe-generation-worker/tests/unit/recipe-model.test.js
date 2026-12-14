@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { DEFAULT_RECIPE_MODEL, getRecipeModel } from '../../src/recipe-model.js';
+import { DEFAULT_RECIPE_MODEL, getRecipeModel, parseModelJson } from '../../src/recipe-model.js';
 import { handleAdapt } from '../../src/handlers/adapt-handler.js';
 import { createPostRequest } from '../setup.js';
 
@@ -55,5 +55,34 @@ describe('recipe model selection', () => {
     expect(run.mock.calls[0][0]).toBe('@cf/example/candidate');
     const data = await response.json();
     expect(data.recipe.provenance.model).toBe('@cf/example/candidate');
+  });
+});
+
+describe('parseModelJson', () => {
+  it('passes objects through unchanged', () => {
+    const value = { name: 'Dish' };
+    expect(parseModelJson(value)).toBe(value);
+  });
+
+  it('parses JSON text, with or without a code fence', () => {
+    expect(parseModelJson('{"name":"Dish"}')).toEqual({ name: 'Dish' });
+    expect(parseModelJson('```json\n{"name":"Dish"}\n```')).toEqual({ name: 'Dish' });
+  });
+
+  it('returns non-JSON text unchanged so callers can reject it', () => {
+    expect(parseModelJson('not json')).toBe('not json');
+  });
+});
+
+describe('staging model trial config', () => {
+  it('pins Mistral Small 3.1 in staging only', async () => {
+    const { readFileSync } = await import('node:fs');
+    const toml = readFileSync(new URL('../../wrangler.toml', import.meta.url), 'utf8');
+    const sections = toml.split(/^\[/m);
+    const varsFor = (name) => sections.find((section) => section.startsWith(`${name}]`)) || '';
+    expect(varsFor('env.staging.vars')).toMatch(/^RECIPE_MODEL = "@cf\/mistralai\/mistral-small-3\.1-24b-instruct"$/m);
+    for (const name of ['vars', 'env.preview.vars', 'env.production.vars', 'env.development.vars']) {
+      expect(varsFor(name)).not.toMatch(/RECIPE_MODEL/);
+    }
   });
 });

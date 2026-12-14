@@ -193,6 +193,29 @@ describe('Generate Handler - Unit Tests', () => {
       expect(offData.recipe).not.toHaveProperty('ingredientEntities');
     });
 
+    it('uses the RECIPE_MODEL override and accepts a JSON-text reply', async () => {
+      const candidate = '@cf/mistralai/mistral-small-3.1-24b-instruct';
+      const scoutImpl = mockAI.run.getMockImplementation();
+      mockAI.run.mockImplementation(async (model, params) => {
+        if (model !== candidate) return scoutImpl(model, params);
+        const scoutReply = await scoutImpl('@cf/meta/llama-4-scout-17b-16e-instruct', params);
+        return { response: JSON.stringify(scoutReply.response) };
+      });
+
+      const response = await handleGenerate(
+        createPostRequest('/generate', { ingredients: ['chicken', 'rice'] }),
+        { ...enhancedMockEnv, RECIPE_MODEL: candidate },
+        corsHeaders
+      );
+      const data = await response.json();
+
+      expect(response.status).toBe(200);
+      expect(mockAI.run).toHaveBeenCalledWith(candidate, expect.any(Object));
+      expect(mockAI.run).not.toHaveBeenCalledWith('@cf/meta/llama-4-scout-17b-16e-instruct', expect.any(Object));
+      expect(data.recipe.name).toBeDefined();
+      expect(data.recipe.provenance.model).toBe(candidate);
+    });
+
     it('should generate recipe successfully with valid ingredients', async () => {
       const requestBody = {
         ingredients: ['chicken', 'rice'],

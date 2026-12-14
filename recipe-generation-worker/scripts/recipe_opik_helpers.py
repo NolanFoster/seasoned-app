@@ -188,30 +188,116 @@ def _normalize_allergens(raw: Any) -> list[str]:
     return out
 
 
-def allergen_safety_score(output: Any, hard_allergens: Any = None) -> float:
-    """Hard gate: 1.0 if zero requested hard allergens appear in ingredients/instructions, else 0.0."""
+# Words that end a qualifier or negation window, so "dairy-free cheese and parmesan"
+# clears "cheese" but still flags "parmesan".
+_WINDOW_STOP = r"(?:and|or|with|plus|then|but|to|into|until|over|on|in)"
+_WINDOW = rf"(?:\s+(?!{_WINDOW_STOP}\b)[a-z][a-z'-]*){{1,3}}"
+
+# Tokens that make "<token>-free" (or "free of <token>") mean "safe for this allergen".
+_FREE_TOKENS: dict[str, tuple[str, ...]] = {
+    "peanuts": ("peanut", "nut"),
+    "tree_nuts": ("nut", "tree nut", "tree-nut"),
+    "shellfish": ("shellfish",),
+    "fish": ("fish",),
+    "dairy": ("dairy", "milk", "lactose", "casein"),
+    "eggs": ("egg",),
+    "gluten": ("gluten", "wheat"),
+    "soy": ("soy",),
+    "sesame": ("sesame",),
+}
+
+# Qualifiers that mark a plant-based stand-in for an animal allergen ("vegan butter").
+# Per allergen on purpose: "vegetarian" or "dairy-free" mayonnaise usually still has egg.
+_PLANT_QUALIFIERS: dict[str, str] = {
+    "dairy": r"(?:vegan|plant[\s-]based|non[\s-]dairy)",
+    "eggs": r"(?:vegan|plant[\s-]based)",
+    "shellfish": r"(?:vegan|plant[\s-]based|vegetarian)",
+    "fish": r"(?:vegan|plant[\s-]based|vegetarian)",
+}
+
+# Phrases that name an allergen only to exclude it: "instead of soy sauce".
+_NEGATION = (
+    r"(?:instead\s+of|in\s+place\s+of|rather\s+than|without|omit(?:ting)?|skip(?:ping)?|"
+    r"avoid(?:ing)?|free\s+of|do\s+not\s+(?:use|add)|don't\s+(?:use|add)|no)"
+    r"(?:\s+(?:the|any|a))?"
+)
+
+# Compound names that contain an allergen word but are not that allergen. Only applied
+# when checking the named allergen, so "almond milk" is safe for dairy but still flags tree nuts.
+_SAFE_COMPOUNDS: dict[str, tuple[str, ...]] = {
+    "dairy": (
+        r"(?:coconut|oat|rice|soy|almond|cashew|hemp|pea|flax|hazelnut|macadamia|quinoa|potato|banana|"
+        r"cauliflower|tofu|avocado|bean|vegetable)[\s-]+(?:milk|cream|yogurt|yoghurt|butter|cheese)",
+        r"cream\s+of\s+(?:tartar|coconut)",
+        r"(?:cocoa|shea|apple|peanut|nut|almond|cashew|sunflower(?:\s+seed)?|seed|pumpkin\s+seed|sesame)\s+butter",
+        r"butter\s+(?:beans?|lettuce)",
+        r"buttercup\s+squash",
+    ),
+    "gluten": (
+        r"(?:rice|almond|chickpea|garbanzo|coconut|tapioca|corn|buckwheat|potato|sorghum|cassava|teff|"
+        r"millet|quinoa|arrowroot|lentil)\s+(?:flour|pasta|bread|noodles|spaghetti)",
+        r"cauliflower\s+couscous",
+    ),
+    "shellfish": (r"oyster\s+mushrooms?",),
+}
+
+
+# Typographic hyphens and dashes models emit ("Peanut‑Free" with U+2011) read as "-".
+_HYPHENS = re.compile("[\u2010\u2011\u2012\u2013\u2014\u2015\u2212\u00ad]")
+
+
+def _allergen_corpus(recipe: dict[str, Any]) -> str:
+    # Join with sentence breaks so qualifier and negation windows never span two lines.
+    parts = [
+        str(recipe.get("name", "")),
+        *_as_lines(recipe.get("ingredients")),
+        *_as_lines(recipe.get("instructions")),
+    ]
+    return _HYPHENS.sub("-", " . ".join(part for part in parts if part).lower())
+
+
+def _clear_safe_mentions(corpus: str, allergen: str) -> str:
+    text = corpus
+    for pattern in _SAFE_COMPOUNDS.get(allergen, ()):
+        text = re.sub(rf"\b{pattern}\b", " ", text)
+    tokens = "|".join(re.escape(token) for token in _FREE_TOKENS.get(allergen, ()))
+    if tokens:
+        text = re.sub(rf"\b(?:{tokens})[\s-]+free(?:{_WINDOW})?", " ", text)
+        text = re.sub(rf"\bfree\s+of\s+(?:{tokens})s?\b", " ", text)
+    qualifiers = _PLANT_QUALIFIERS.get(allergen)
+    if qualifiers:
+        text = re.sub(rf"\b{qualifiers}{_WINDOW}", " ", text)
+    text = re.sub(rf"\b{_NEGATION}{_WINDOW}", " ", text)
+    return text
+
+
+def allergen_violations(output: Any, hard_allergens: Any = None) -> list[dict[str, str]]:
+    """List each requested hard allergen found in the recipe, with the word that matched."""
     recipe = parse_recipe_output(output)
     if not recipe:
-        return 0.0
-    allergens = _normalize_allergens(hard_allergens)
-    if not allergens:
-        return 1.0
-
-    corpus = " ".join(
-        [
-            str(recipe.get("name", "")),
-            *_as_lines(recipe.get("ingredients")),
-            *_as_lines(recipe.get("instructions")),
-        ]
-    ).lower()
-
-    # Ignore explicit "<allergen>-free <ingredient>" substitutes like "gluten-free flour" or "dairy-free milk".
-    sanitized = re.sub(r"\b[a-z]+[\s-]+free(?:\s+[a-z]+)?\b", "", corpus)
-    for allergen in allergens:
+        return []
+    corpus = _allergen_corpus(recipe)
+    found: list[dict[str, str]] = []
+    for allergen in _normalize_allergens(hard_allergens):
+        text = _clear_safe_mentions(corpus, allergen)
         for term in ALLERGEN_TERMS.get(allergen, ()):
-            if re.search(rf"\b{re.escape(term)}\b", sanitized):
-                return 0.0
-    return 1.0
+            # Allow plurals: "cashews", "clams", "almonds".
+            if re.search(rf"\b{re.escape(term)}(?:e?s)?\b", text):
+                found.append({"allergen": allergen, "term": term})
+                break
+    return found
+
+
+def allergen_safety_score(output: Any, hard_allergens: Any = None) -> float:
+    """
+    Hard gate: 1.0 if no requested hard allergen appears in the name, ingredients or instructions.
+
+    Mentions that exclude the allergen are not violations: "dairy-free cheese", "vegan butter",
+    "coconut milk" (for dairy only), "instead of soy sauce". Unparseable output scores 0.0.
+    """
+    if not parse_recipe_output(output):
+        return 0.0
+    return 0.0 if allergen_violations(output, hard_allergens) else 1.0
 
 
 def process_safety_score(output: Any) -> float:
