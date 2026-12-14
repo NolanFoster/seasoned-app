@@ -360,6 +360,38 @@ def should_promote_candidate(
     return True, f"Promotable: composite improved {base_comp:.4f} -> {cand_comp:.4f} ({delta:+.4f}) with 100% safety gates"
 
 
+def build_model_comparison(
+    baseline_model: str,
+    baseline_summary: dict[str, float],
+    candidate_model: str,
+    candidate_summary: dict[str, float],
+    *,
+    min_gain: float = 0.02,
+) -> dict[str, Any]:
+    """
+    Compare two models run with the same system prompt on the same rows.
+
+    Reuses the prompt promotion gate, so a candidate model must hold both
+    safety gates at 1.0, keep format validity, and beat the composite score
+    by `min_gain` before it is worth trialling in staging.
+    """
+    upgrade, decision = should_promote_candidate(baseline_summary, candidate_summary, min_gain=min_gain)
+    keys = sorted(set(baseline_summary) | set(candidate_summary))
+    deltas = {
+        key: round(candidate_summary.get(key, 0.0) - baseline_summary.get(key, 0.0), 4)
+        for key in keys
+    }
+    return {
+        "baseline_model": baseline_model,
+        "candidate_model": candidate_model,
+        "baseline": baseline_summary,
+        "candidate": candidate_summary,
+        "deltas": deltas,
+        "upgrade_recommended": upgrade,
+        "decision": decision.replace("promotion", "upgrade").replace("Promotable", "Upgrade recommended"),
+    }
+
+
 def starter_recipe_dataset_items() -> list[dict[str, Any]]:
     """Balanced starter evaluation rows across constraints, allergens, pantry, and cuisines."""
     return [

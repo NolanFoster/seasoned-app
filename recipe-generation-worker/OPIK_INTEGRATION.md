@@ -260,6 +260,21 @@ In addition to grocery prompt optimization, recipe generation now has a full clo
 5. **Automation (`.github/workflows/opik-recipe-flywheel.yml`):**
    Runs Python flywheel unit tests on PRs and executes a weekly harvest + evaluation job (set `OPIK_API_KEY` and `OPENROUTER_API_KEY` in GitHub Actions repository secrets to enable automated runs).
 
+### Comparing a candidate recipe model
+
+The model that writes recipes (generation, elevation, adapt, remediation) is set in one place, `src/recipe-model.js`. A `RECIPE_MODEL` var overrides it per environment; it must be a Workers AI id (`@cf/...`) that supports `response_format: json_schema`. Pairings and grocery lists keep their own models.
+
+1. **Offline comparison.** Run the same prompt and harvested rows through the current model and a candidate:
+   ```bash
+   python3 optimize_recipe.py --dataset-json harvested_dataset.json \
+     --compare-model openrouter/<candidate> --summary-out model_comparison.json
+   ```
+   Or run the flywheel workflow by hand with `mode: compare` and `compare_model: openrouter/<candidate>`; the report is in the `opik-recipe-flywheel-report` artifact. The candidate is recommended only if it holds both safety gates at 1.0, keeps format validity, and gains at least `--min-gain` (0.02) composite. Nothing is promoted automatically.
+2. **Staging trial.** Set `RECIPE_MODEL` in `[env.staging.vars]` to the Workers AI id of the winner and compare `remediation_triggered`, abstain (422) rate, latency and user outcomes by `metadata.model` in Opik.
+3. **Production.** Set `RECIPE_MODEL` in `[env.production.vars]`, or change `DEFAULT_RECIPE_MODEL`. Removing the var rolls back.
+
+The offline comparison calls models through OpenRouter, with the JSON contract in the prompt rather than Workers AI's schema-constrained output, so treat it as a ranking signal and confirm in staging.
+
 ## Grocery Prompt Optimization Workflow
 
 You can now run a Python-based Opik prompt evaluation flow for grocery list generation.

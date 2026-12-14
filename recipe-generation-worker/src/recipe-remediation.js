@@ -1,3 +1,4 @@
+import { getRecipeModel } from './recipe-model.js';
 import {
   applyGraphMove,
   collectViolations,
@@ -11,7 +12,6 @@ import { enforceRecipeSafety } from './process-safety.js';
 import { isProcessSafetyEnabled } from '../../shared/food-process-safety.js';
 import { assertRecipeQuality, RecipeQualityError } from './quality-bar.js';
 
-const REMEDIATION_MODEL = '@cf/meta/llama-4-scout-17b-16e-instruct';
 const INSTRUCTION_FIELDS = new Set(['instructions', 'steps', 'directions', 'recipeInstructions']);
 const ARRAY_FIELDS = new Set([
   'ingredients', 'sourceIngredients', 'recipeIngredient',
@@ -138,7 +138,7 @@ async function reviseCitedLines(recipe, violations, env) {
     }));
   if (allowedLines.length === 0) return null;
 
-  const response = await env.AI.run(REMEDIATION_MODEL, {
+  const response = await env.AI.run(getRecipeModel(env), {
     messages: [
       {
         role: 'system',

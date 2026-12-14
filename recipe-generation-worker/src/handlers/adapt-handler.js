@@ -1,3 +1,4 @@
+import { getRecipeModel } from '../recipe-model.js';
 import { buildGenerationConstraints, normalizeCulinaryProfile } from '../../../shared/culinary-profile.js';
 import { withIngredientEntityFeature } from '../../../shared/ingredient-entity.js';
 import { withCookProgramFeature } from '../../../shared/cook-program.js';
@@ -312,7 +313,7 @@ ${servingsInstruction(baseRecipe, constraints)}
 Hard allergens to exclude: ${(constraints.hardAllergens || []).join(', ') || 'none'}.
 Return substitutions as objects with from, to, and reason fields. Return adaptationNotes as concise strings.`;
 
-  const response = await env.AI.run('@cf/meta/llama-4-scout-17b-16e-instruct', {
+  const response = await env.AI.run(getRecipeModel(env), {
     messages: [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userPrompt }
@@ -426,7 +427,7 @@ export async function handleAdapt(request, env, corsHeaders) {
     const qualityOptions = {
       source: 'adapted',
       generationMethod: adaptationMethod,
-      model: env.AI ? '@cf/meta/llama-4-scout-17b-16e-instruct' : null,
+      model: env.AI ? getRecipeModel(env) : null,
       hardAllergens: constraints.hardAllergens,
       appliedConstraints: constraints,
       similarRecipeIds: []
