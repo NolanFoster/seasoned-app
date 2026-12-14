@@ -18,7 +18,7 @@ export async function handleRoot(request, env) {
         body: {
           recipe: 'Recipe object with title, description, ingredients, etc.',
           style: 'Optional: Image style (realistic, artistic, etc.)',
-          aspectRatio: 'Optional: Aspect ratio (1:1, 16:9, etc.)'
+          aspectRatio: 'Optional: Aspect ratio label (1:1, 16:9, etc.), echoed in metadata; images are always 1024x1024'
         },
         response: {
           success: 'boolean',
