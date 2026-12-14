@@ -1,5 +1,11 @@
 import { describe, it, expect, vi } from 'vitest';
-import { DEFAULT_RECIPE_MODEL, getRecipeModel, parseModelJson } from '../../src/recipe-model.js';
+import {
+  DEFAULT_RECIPE_MODEL,
+  RecipeModelOutputError,
+  getRecipeModel,
+  parseModelJson,
+  runRecipeModelJson
+} from '../../src/recipe-model.js';
 import { handleAdapt } from '../../src/handlers/adapt-handler.js';
 import { createPostRequest } from '../setup.js';
 
@@ -84,5 +90,45 @@ describe('staging model trial config', () => {
     for (const name of ['vars', 'env.preview.vars', 'env.production.vars', 'env.development.vars']) {
       expect(varsFor(name)).not.toMatch(/RECIPE_MODEL/);
     }
+  });
+});
+
+describe('runRecipeModelJson', () => {
+  const truncated = '{"name":"Dumplings","ingredients":["2 cups flour","1 cup cabb';
+
+  it('retries once when the first reply is cut off, and returns the parsed second reply', async () => {
+    const run = vi.fn()
+      .mockResolvedValueOnce({ response: truncated })
+      .mockResolvedValueOnce({ response: '{"name":"Dumplings"}' });
+
+    const result = await runRecipeModelJson({ run }, '@cf/example/model', { messages: [] });
+
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(result).toMatchObject({ response: { name: 'Dumplings' }, attempts: 2 });
+  });
+
+  it('does not retry a good first reply', async () => {
+    const run = vi.fn().mockResolvedValue({ response: { name: 'Shakshuka' } });
+    const result = await runRecipeModelJson({ run }, 'm', {});
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(result.response).toEqual({ name: 'Shakshuka' });
+  });
+
+  it('raises with a sample of the reply after two unusable replies', async () => {
+    const run = vi.fn().mockResolvedValue({ response: truncated });
+    const error = await runRecipeModelJson({ run }, '@cf/example/model', {}).catch((caught) => caught);
+
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(error).toBeInstanceOf(RecipeModelOutputError);
+    expect(error.message).toBe('AI returned invalid response type: string. Expected object.');
+    expect(error).toMatchObject({ model: '@cf/example/model', attempts: 2, rawLength: truncated.length });
+    expect(error.rawSample.head).toBe(truncated);
+  });
+
+  it('returns a null response for an empty reply so callers keep their own error', async () => {
+    const run = vi.fn().mockResolvedValue({ response: '' });
+    const result = await runRecipeModelJson({ run }, 'm', {});
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(result.response).toBeNull();
   });
 });

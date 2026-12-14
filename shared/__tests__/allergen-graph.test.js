@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   analyzeRecipeAllergens,
   buildAllergenGraph,
+  describeHardAllergensForPrompt,
   detectAllergens,
   enforceAllergenSafety,
   isRecipeSafe,
@@ -115,5 +116,68 @@ describe('allergen graph', () => {
 
   it('supports nested KV recipe data', () => {
     expect(isRecipeSafe({ data: { ingredients: ['1 cup milk'] } }, ['milk'])).toBe(false)
+  })
+})
+
+describe('allergen graph: "free" wording and hidden sources', () => {
+  const blockedFor = (lines, hard) => analyzeRecipeAllergens({ ingredients: lines }, hard).blocked
+
+  it.each([
+    // Lines production refused on 2026-12-14 although the recipes avoided the allergen.
+    [['1/2 cup (120ml) non-dairy milk (e.g., soy milk, almond-free milk alternative)'], ['dairy', 'tree_nuts']],
+    [['1/4 cup (60g) nutritional yeast (dairy-free alternative)'], ['dairy']],
+    [['Whisk together the water and non-dairy milk.'], ['dairy']],
+    [['1/2 cup (120ml) dairy-free cream (such as soy or coconut cream)'], ['dairy']],
+    [['Garnish with scallions and sesame-free garnish.'], ['sesame']],
+    [['Pad Thai (Peanut‑Free, Shellfish‑Free)'], ['peanuts', 'shellfish']],
+    [['1 cup egg-free mayonnaise'], ['eggs']],
+    [['2 tbsp gluten-free soy sauce'], ['gluten']],
+    [['1 cup coconut yogurt', '2 tbsp oat cream', '1 can butter beans'], ['dairy']],
+    [['Serve free of nuts.'], ['tree_nuts', 'peanuts']],
+  ])('passes %j when avoiding %j', (lines, hard) => {
+    expect(blockedFor(lines, hard)).toEqual([])
+  })
+
+  it.each([
+    // Real allergens must still be blocked.
+    [['2 tablespoons soy-free stir-fry sauce (or make your own using hoisin sauce, rice vinegar, and honey)'], ['soy'], 'soy'],
+    [['1 tbsp hoisin sauce'], ['sesame'], 'sesame'],
+    [['2 tbsp teriyaki sauce'], ['soy'], 'soy'],
+    [['1 tbsp ponzu'], ['soy'], 'soy'],
+    [['2 tbsp soy sauce'], ['gluten'], 'wheat'],
+    [['1 cup raw cashews, soaked'], ['tree_nuts'], 'tree_nuts'],
+    [['1/4 cup basil pesto'], ['tree_nuts'], 'tree_nuts'],
+    [['1 cup lactose-free milk'], ['dairy'], 'milk'],
+    [['1 cup dairy-free cheese and parmesan'], ['dairy'], 'milk'],
+    [['1 cup vegan mozzarella'], ['dairy'], 'milk'],
+    [['sugar-free peanut butter'], ['peanuts'], 'peanuts'],
+    [['1 cup almond milk'], ['tree_nuts'], 'tree_nuts'],
+    [['2 tbsp butter'], ['dairy'], 'milk'],
+    [['1 cup whole milk', '1 cup almond milk'], ['dairy'], 'milk'],
+    [['2 cups dashi'], ['fish'], 'fish'],
+    [['1 tbsp aioli'], ['eggs'], 'eggs'],
+  ])('blocks %j when avoiding %j', (lines, hard, expected) => {
+    expect(blockedFor(lines, hard)).toContain(expected)
+  })
+
+  it('reports the original line, not the cleaned text', () => {
+    const [match] = detectAllergens(['2 tbsp soy-free sauce made with hoisin'])
+      .filter((item) => item.allergen === 'soy')
+    expect(match).toMatchObject({ ingredient: '2 tbsp soy-free sauce made with hoisin', matchedTerm: 'hoisin' })
+  })
+})
+
+describe('describeHardAllergensForPrompt', () => {
+  it('names hidden sources and the ingredients the gate rejects', () => {
+    const text = describeHardAllergensForPrompt(['dairy', 'tree_nuts'])
+    expect(text).toContain('cashews')
+    expect(text).toContain('milk/dairy')
+    expect(text).not.toContain('tree_nuts')
+    expect(text).toMatch(/broth/)
+  })
+
+  it('passes custom allergens through and returns nothing for an empty list', () => {
+    expect(describeHardAllergensForPrompt(['celery'])).toContain('celery')
+    expect(describeHardAllergensForPrompt([])).toBe('')
   })
 })

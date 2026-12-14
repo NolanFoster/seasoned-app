@@ -216,6 +216,42 @@ describe('Generate Handler - Unit Tests', () => {
       expect(data.recipe.provenance.model).toBe(candidate);
     });
 
+    it('retries a cut-off model reply and still returns the recipe', async () => {
+      const scoutImpl = mockAI.run.getMockImplementation();
+      let recipeCalls = 0;
+      mockAI.run.mockImplementation(async (model, params) => {
+        if (model !== '@cf/meta/llama-4-scout-17b-16e-instruct') return scoutImpl(model, params);
+        recipeCalls += 1;
+        if (recipeCalls === 1) return { response: '{"name":"Half a recipe","ingredients":["1 cup ri' };
+        return scoutImpl(model, params);
+      });
+
+      const response = await handleGenerate(
+        createPostRequest('/generate', { ingredients: ['chicken', 'rice'] }),
+        enhancedMockEnv,
+        corsHeaders
+      );
+
+      expect(response.status).toBe(200);
+      expect(recipeCalls).toBe(2);
+      const data = await response.json();
+      expect(data.recipe.name).toBeDefined();
+    });
+
+    it('spells out hidden allergen sources and unverifiable ingredients in the prompt', async () => {
+      await handleGenerate(
+        createPostRequest('/generate', { recipeName: 'Creamy pasta', hardAllergens: ['dairy', 'tree_nuts'] }),
+        enhancedMockEnv,
+        corsHeaders
+      );
+      const call = mockAI.run.mock.calls.find(([model]) => model === '@cf/meta/llama-4-scout-17b-16e-instruct');
+      const prompt = call[1].messages.find(({ role }) => role === 'user').content;
+      expect(prompt).toContain('cashews');
+      expect(prompt).toContain('milk/dairy');
+      expect(prompt).not.toMatch(/tree_nuts/);
+      expect(prompt).toMatch(/broth/);
+    });
+
     it('should generate recipe successfully with valid ingredients', async () => {
       const requestBody = {
         ingredients: ['chicken', 'rice'],
@@ -310,7 +346,7 @@ describe('Generate Handler - Unit Tests', () => {
       expect(prompt).toContain('italian cuisine');
       expect(prompt).toContain('total cooking time under 25 minutes');
       expect(prompt).toContain('using only available equipment: oven');
-      expect(prompt).toContain('must not contain these hard allergens: peanuts');
+      expect(prompt).toContain('must not contain these hard allergens, including hidden sources: peanuts (peanuts, peanut butter, peanut oil, satay)');
 
       const data = await response.json();
       expect(data.appliedConstraints).toMatchObject({
@@ -350,7 +386,7 @@ describe('Generate Handler - Unit Tests', () => {
 
       expect(prompt).toContain('using stovetop cooking method');
       expect(prompt).toContain('using only available equipment: stovetop');
-      expect(prompt).toContain('must not contain these hard allergens: peanuts');
+      expect(prompt).toContain('must not contain these hard allergens, including hidden sources: peanuts (peanuts, peanut butter, peanut oil, satay)');
       expect(prompt).toContain('avoid these ingredients or flavors when possible: cilantro');
       expect(prompt).toContain('do not use: mushrooms');
       expect(prompt).toContain('must use these ingredients: tofu');

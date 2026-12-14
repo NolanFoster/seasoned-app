@@ -1,4 +1,5 @@
-import { getRecipeModel } from '../recipe-model.js';
+import { getRecipeModel, runRecipeModelJson } from '../recipe-model.js';
+import { describeHardAllergensForPrompt } from '../../../shared/allergen-graph.js';
 import { buildGenerationConstraints, normalizeCulinaryProfile } from '../../../shared/culinary-profile.js';
 import { withIngredientEntityFeature } from '../../../shared/ingredient-entity.js';
 import { withCookProgramFeature } from '../../../shared/cook-program.js';
@@ -310,10 +311,10 @@ ${JSON.stringify(constraints)}
 
 Preserve these aspects where possible: flavor profile, cuisine, core protein, recognizable name, and overall recipe structure.
 ${servingsInstruction(baseRecipe, constraints)}
-Hard allergens to exclude: ${(constraints.hardAllergens || []).join(', ') || 'none'}.
+Hard allergens to exclude: ${describeHardAllergensForPrompt(constraints.hardAllergens || []) || 'none'}.
 Return substitutions as objects with from, to, and reason fields. Return adaptationNotes as concise strings.`;
 
-  const response = await env.AI.run(getRecipeModel(env), {
+  const response = await runRecipeModelJson(env.AI, getRecipeModel(env), {
     messages: [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userPrompt }
@@ -358,7 +359,7 @@ Return substitutions as objects with from, to, and reason fields. Return adaptat
     temperature: 0.35
   });
 
-  if (!response || response.response === undefined) {
+  if (!response || response.response === null || response.response === undefined) {
     throw new Error('Invalid response from LLaMA model for recipe adaptation');
   }
   return applyRequestedServings(normalizeAdaptedRecipe(response.response, baseRecipe), baseRecipe, constraints);

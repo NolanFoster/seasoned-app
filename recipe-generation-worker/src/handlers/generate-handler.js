@@ -1,4 +1,10 @@
-import { DEFAULT_RECIPE_MODEL, getRecipeModel, parseModelJson } from '../recipe-model.js';
+import {
+  DEFAULT_RECIPE_MODEL,
+  RECIPE_MAX_TOKENS,
+  getRecipeModel,
+  runRecipeModelJson
+} from '../recipe-model.js';
+import { describeHardAllergensForPrompt } from '../../../shared/allergen-graph.js';
 import { OpikClient } from '../opik-client.js';
 import { getRecipeFromKV } from '../../../shared/kv-storage.js';
 import { withIngredientEntityFeature } from '../../../shared/ingredient-entity.js';
@@ -820,7 +826,10 @@ async function generateRecipeWithAI(requestData, env) {
     if (env.OPIK_API_KEY && opikClient.isHealthy()) {
       const errorTrace = opikClient.createTrace('Recipe Generation Error',
         { requestData: requestData },
-        { error: error.message },
+        {
+          error: error.message,
+          ...(error.rawSample ? { model: error.model, attempts: error.attempts, rawLength: error.rawLength, rawSample: error.rawSample } : {})
+        },
         {
           errorType: error.name || 'Error',
           timestamp: new Date().toISOString()
@@ -1096,7 +1105,7 @@ async function generateRecipeWithLLaMA(requestData, similarRecipes, aiBinding, o
 
   // Generate recipe using LLaMA with structured JSON output
   const resolvedSystemPrompt = systemPrompt || (await resolveRecipeSystemPrompt({})).systemPrompt;
-  const response = await aiBinding.run(model, {
+  const { response: parsedResponse, raw: rawResponse } = await runRecipeModelJson(aiBinding, model, {
     messages: [
       {
         role: 'system',
@@ -1114,21 +1123,19 @@ async function generateRecipeWithLLaMA(requestData, similarRecipes, aiBinding, o
         schema: recipeSchema
       }
     },
-    max_tokens: 2048,
+    max_tokens: RECIPE_MAX_TOKENS,
     temperature: 0.65
   });
 
-  if (!response || !response.response) {
+  if (!parsedResponse) {
     throw new Error('Invalid response from LLaMA model');
   }
 
   // Store LLM response for tracing
-  operationData.llmResponse = response.response;
+  operationData.llmResponse = typeof rawResponse === 'string' ? rawResponse : JSON.stringify(rawResponse);
 
-  // Debug: Print raw LLM response
-
-  // Parse the JSON response and flatten any nested structure
-  let structuredRecipe = parseModelJson(response.response);
+  // Flatten any nested structure below
+  let structuredRecipe = parsedResponse;
 
   // Validate that the response is an object
   if (!structuredRecipe || typeof structuredRecipe !== 'object') {
@@ -1357,7 +1364,7 @@ function buildLLaMAPrompt(requestData, contexts, { emitProcessGraph = false } = 
     requirements.push(`using only available equipment: ${requestData.equipment.join(', ')}`);
   }
   if (requestData.hardAllergens && requestData.hardAllergens.length > 0) {
-    requirements.push(`must not contain these hard allergens: ${requestData.hardAllergens.join(', ')}`);
+    requirements.push(describeHardAllergensForPrompt(requestData.hardAllergens) || `must not contain these hard allergens: ${requestData.hardAllergens.join(', ')}`);
   }
   if (requestData.softAvoids && requestData.softAvoids.length > 0) {
     requirements.push(`avoid these ingredients or flavors when possible: ${requestData.softAvoids.join(', ')}`);
@@ -1599,7 +1606,7 @@ Remember: Your goal is to transform a good recipe into an exceptional one while 
 
   // Create the user prompt with the recipe to elevate
   const safetyInstruction = hardAllergens.length > 0
-    ? `\n\nHARD SAFETY REQUIREMENT: do not add or retain these allergens: ${hardAllergens.join(', ')}. If a substitution is needed, choose an ingredient that is verifiably free of them.`
+    ? `\n\nHARD SAFETY REQUIREMENT: the recipe ${describeHardAllergensForPrompt(hardAllergens) || `must not contain these allergens: ${hardAllergens.join(', ')}`}. Do not add or retain them. If a substitution is needed, choose an ingredient that is verifiably free of them.`
     : '';
 
   const userPrompt = `Please elevate this recipe with your professional culinary expertise:
@@ -1711,7 +1718,7 @@ Please provide the elevated version following the same JSON structure, with enha
   let response;
   try {
     console.log('Making AI call for recipe elevation...');
-    response = await env.AI.run(getRecipeModel(env), {
+    response = await runRecipeModelJson(env.AI, getRecipeModel(env), {
       messages: [
         {
           role: 'system',
@@ -1729,7 +1736,7 @@ Please provide the elevated version following the same JSON structure, with enha
           schema: recipeSchema
         }
       },
-      max_tokens: 2048,
+      max_tokens: RECIPE_MAX_TOKENS,
       temperature: 0.7
     });
     console.log('AI elevation call completed successfully');
@@ -1744,8 +1751,8 @@ Please provide the elevated version following the same JSON structure, with enha
     throw new Error('Invalid response from LLaMA model for recipe elevation');
   }
 
-  // Parse the JSON response
-  let elevatedRecipe = parseModelJson(response.response);
+  // Already parsed into an object by runRecipeModelJson
+  let elevatedRecipe = response.response;
 
   // Validate that the response is an object
   if (!elevatedRecipe || typeof elevatedRecipe !== 'object') {
