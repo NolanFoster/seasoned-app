@@ -8,6 +8,9 @@ compatibility_flags = ["nodejs_compat"]
 # Default configuration
 [vars]
 ENVIRONMENT = "development"
+# THROWAWAY BRANCH ONLY - never merge. Puts Mistral on this branch's Cloudflare
+# preview URL, which builds from the top-level config.
+RECIPE_MODEL = "@cf/mistralai/mistral-small-3.1-24b-instruct"
 RECIPE_PROCESS_GRAPH_V1 = "false"
 UNCERTAINTY_GUARDS_V1 = "false"
 # Food-process safety gates (issue #367). On everywhere; may only be
