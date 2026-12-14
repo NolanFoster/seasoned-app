@@ -270,8 +270,10 @@ The model that writes recipes (generation, elevation, adapt, remediation) is set
      --compare-model openrouter/<candidate> --summary-out model_comparison.json
    ```
    Or run the flywheel workflow by hand with `mode: compare` and `compare_model: openrouter/<candidate>`; the report is in the `opik-recipe-flywheel-report` artifact. The candidate is recommended only if it holds both safety gates at 1.0, keeps format validity, and gains at least `--min-gain` (0.02) composite. Nothing is promoted automatically.
-2. **Staging trial.** Set `RECIPE_MODEL` in `[env.staging.vars]` to the Workers AI id of the winner and compare `remediation_triggered`, abstain (422) rate, latency and user outcomes by `metadata.model` in Opik. Staging deploys only when the `staging` branch is pushed, so merge `main` into `staging` to start a trial. Current trial: `@cf/mistralai/mistral-small-3.1-24b-instruct`.
-3. **Production.** Set `RECIPE_MODEL` in `[env.production.vars]`, or change `DEFAULT_RECIPE_MODEL`. Removing the var rolls back.
+2. **Staging trial.** Set `RECIPE_MODEL` in `[env.staging.vars]` to the Workers AI id of the winner and compare `remediation_triggered`, abstain (422) rate, latency and user outcomes by `metadata.model` in Opik. Staging deploys only when the `staging` branch is pushed, so merge `main` into `staging` to start a trial. Cloudflare also builds every branch from the top-level config, so a throwaway branch that sets `RECIPE_MODEL` in `[vars]` gives a live preview URL without touching staging.
+3. **Production.** Change `DEFAULT_RECIPE_MODEL`. Production builds from the top-level config, so setting `RECIPE_MODEL` in `[vars]` overrides it without a code change, which is the fastest rollback. Update `optimize_recipe.py`'s default `--model` to the OpenRouter equivalent so prompt evals test the production model.
+
+Current model: `@cf/mistralai/mistral-small-3.1-24b-instruct` (since 2026-12-14; previously `@cf/meta/llama-4-scout-17b-16e-instruct`).
 
 The offline comparison calls models through OpenRouter, with the JSON contract in the prompt rather than Workers AI's schema-constrained output, so treat it as a ranking signal and confirm in staging.
 

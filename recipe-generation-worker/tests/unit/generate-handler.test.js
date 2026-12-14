@@ -58,7 +58,7 @@ describe('Generate Handler - Unit Tests', () => {
         return Promise.resolve({
           data: [[0.1, 0.2, 0.3, 0.4, 0.5]] // Mock embedding
         });
-      } else if (model === '@cf/meta/llama-4-scout-17b-16e-instruct') {
+      } else if (model === '@cf/mistralai/mistral-small-3.1-24b-instruct') {
         // Extract request info from the user prompt to make dynamic responses
         const userMessage = params.messages?.find(m => m.role === 'user')?.content || '';
 
@@ -194,12 +194,12 @@ describe('Generate Handler - Unit Tests', () => {
     });
 
     it('uses the RECIPE_MODEL override and accepts a JSON-text reply', async () => {
-      const candidate = '@cf/mistralai/mistral-small-3.1-24b-instruct';
-      const scoutImpl = mockAI.run.getMockImplementation();
+      const candidate = '@cf/example/candidate';
+      const defaultImpl = mockAI.run.getMockImplementation();
       mockAI.run.mockImplementation(async (model, params) => {
-        if (model !== candidate) return scoutImpl(model, params);
-        const scoutReply = await scoutImpl('@cf/meta/llama-4-scout-17b-16e-instruct', params);
-        return { response: JSON.stringify(scoutReply.response) };
+        if (model !== candidate) return defaultImpl(model, params);
+        const defaultReply = await defaultImpl('@cf/mistralai/mistral-small-3.1-24b-instruct', params);
+        return { response: JSON.stringify(defaultReply.response) };
       });
 
       const response = await handleGenerate(
@@ -211,19 +211,19 @@ describe('Generate Handler - Unit Tests', () => {
 
       expect(response.status).toBe(200);
       expect(mockAI.run).toHaveBeenCalledWith(candidate, expect.any(Object));
-      expect(mockAI.run).not.toHaveBeenCalledWith('@cf/meta/llama-4-scout-17b-16e-instruct', expect.any(Object));
+      expect(mockAI.run).not.toHaveBeenCalledWith('@cf/mistralai/mistral-small-3.1-24b-instruct', expect.any(Object));
       expect(data.recipe.name).toBeDefined();
       expect(data.recipe.provenance.model).toBe(candidate);
     });
 
     it('retries a cut-off model reply and still returns the recipe', async () => {
-      const scoutImpl = mockAI.run.getMockImplementation();
+      const defaultImpl = mockAI.run.getMockImplementation();
       let recipeCalls = 0;
       mockAI.run.mockImplementation(async (model, params) => {
-        if (model !== '@cf/meta/llama-4-scout-17b-16e-instruct') return scoutImpl(model, params);
+        if (model !== '@cf/mistralai/mistral-small-3.1-24b-instruct') return defaultImpl(model, params);
         recipeCalls += 1;
         if (recipeCalls === 1) return { response: '{"name":"Half a recipe","ingredients":["1 cup ri' };
-        return scoutImpl(model, params);
+        return defaultImpl(model, params);
       });
 
       const response = await handleGenerate(
@@ -244,7 +244,7 @@ describe('Generate Handler - Unit Tests', () => {
         enhancedMockEnv,
         corsHeaders
       );
-      const call = mockAI.run.mock.calls.find(([model]) => model === '@cf/meta/llama-4-scout-17b-16e-instruct');
+      const call = mockAI.run.mock.calls.find(([model]) => model === '@cf/mistralai/mistral-small-3.1-24b-instruct');
       const prompt = call[1].messages.find(({ role }) => role === 'user').content;
       expect(prompt).toContain('cashews');
       expect(prompt).toContain('milk/dairy');
@@ -284,7 +284,7 @@ describe('Generate Handler - Unit Tests', () => {
 
       // Verify AI calls were made
       expect(mockAI.run).toHaveBeenCalledWith('@cf/baai/bge-small-en-v1.5', expect.any(Object));
-      expect(mockAI.run).toHaveBeenCalledWith('@cf/meta/llama-4-scout-17b-16e-instruct', expect.any(Object));
+      expect(mockAI.run).toHaveBeenCalledWith('@cf/mistralai/mistral-small-3.1-24b-instruct', expect.any(Object));
       expect(mockVectors.query).toHaveBeenCalled();
     });
 
@@ -302,7 +302,7 @@ describe('Generate Handler - Unit Tests', () => {
       const response = await handleGenerate(request, enhancedMockEnv, corsHeaders);
 
       expect(response.status).toBe(200);
-      const llamaCall = mockAI.run.mock.calls.find(([model]) => model === '@cf/meta/llama-4-scout-17b-16e-instruct');
+      const llamaCall = mockAI.run.mock.calls.find(([model]) => model === '@cf/mistralai/mistral-small-3.1-24b-instruct');
       const prompt = llamaCall[1].messages.find(({ role }) => role === 'user').content;
       expect(prompt).toContain('prioritize using these ingredients already in the user\'s pantry');
       expect(prompt).toContain('chickpeas, spinach');
@@ -329,7 +329,7 @@ describe('Generate Handler - Unit Tests', () => {
 
       expect(response.status).toBe(200);
       expect(mockAI.run).toHaveBeenCalledWith(
-        '@cf/meta/llama-4-scout-17b-16e-instruct',
+        '@cf/mistralai/mistral-small-3.1-24b-instruct',
         expect.objectContaining({
           messages: expect.arrayContaining([
             expect.objectContaining({
@@ -340,7 +340,7 @@ describe('Generate Handler - Unit Tests', () => {
         })
       );
 
-      const llamaCall = mockAI.run.mock.calls.find(([model]) => model === '@cf/meta/llama-4-scout-17b-16e-instruct');
+      const llamaCall = mockAI.run.mock.calls.find(([model]) => model === '@cf/mistralai/mistral-small-3.1-24b-instruct');
       const prompt = llamaCall[1].messages.find(({ role }) => role === 'user').content;
       expect(prompt).toContain('serves 6 people');
       expect(prompt).toContain('italian cuisine');
@@ -381,7 +381,7 @@ describe('Generate Handler - Unit Tests', () => {
 
       const response = await handleGenerate(createPostRequest('/generate', requestBody), enhancedMockEnv, corsHeaders);
       const data = await response.json();
-      const llamaCall = mockAI.run.mock.calls.find(([model]) => model === '@cf/meta/llama-4-scout-17b-16e-instruct');
+      const llamaCall = mockAI.run.mock.calls.find(([model]) => model === '@cf/mistralai/mistral-small-3.1-24b-instruct');
       const prompt = llamaCall[1].messages.find(({ role }) => role === 'user').content;
 
       expect(prompt).toContain('using stovetop cooking method');
@@ -1155,7 +1155,7 @@ describe('Generate Handler - Unit Tests', () => {
               return Promise.resolve({
                 data: [[0.1, 0.2, 0.3, 0.4, 0.5]] // Mock embedding
               });
-            } else if (model === '@cf/meta/llama-4-scout-17b-16e-instruct') {
+            } else if (model === '@cf/mistralai/mistral-small-3.1-24b-instruct') {
               // Check if this is an elevation call by looking for the culinary expert prompt
               const systemMessage = _params.messages?.find(m => m.role === 'system')?.content || '';
               if (systemMessage.includes('expert culinary teacher')) {
@@ -1268,7 +1268,7 @@ describe('Generate Handler - Unit Tests', () => {
               return Promise.resolve({
                 data: [[0.1, 0.2, 0.3, 0.4, 0.5]]
               });
-            } else if (model === '@cf/meta/llama-4-scout-17b-16e-instruct') {
+            } else if (model === '@cf/mistralai/mistral-small-3.1-24b-instruct') {
               return Promise.resolve({
                 response: {
                   name: 'Test Recipe',
@@ -1317,7 +1317,7 @@ describe('Generate Handler - Unit Tests', () => {
               return Promise.resolve({
                 data: [[0.1, 0.2, 0.3, 0.4, 0.5]]
               });
-            } else if (model === '@cf/meta/llama-4-scout-17b-16e-instruct') {
+            } else if (model === '@cf/mistralai/mistral-small-3.1-24b-instruct') {
               return Promise.resolve({
                 response: {
                   name: 'Test Recipe 2',
@@ -1366,7 +1366,7 @@ describe('Generate Handler - Unit Tests', () => {
               return Promise.resolve({
                 data: [[0.1, 0.2, 0.3, 0.4, 0.5]]
               });
-            } else if (model === '@cf/meta/llama-4-scout-17b-16e-instruct') {
+            } else if (model === '@cf/mistralai/mistral-small-3.1-24b-instruct') {
               return Promise.resolve({
                 response: {
                   name: 'Test Recipe 3',
@@ -1415,7 +1415,7 @@ describe('Generate Handler - Unit Tests', () => {
               return Promise.resolve({
                 data: [[0.1, 0.2, 0.3, 0.4, 0.5]]
               });
-            } else if (model === '@cf/meta/llama-4-scout-17b-16e-instruct') {
+            } else if (model === '@cf/mistralai/mistral-small-3.1-24b-instruct') {
               return Promise.resolve({
                 response: {
                   name: 'Test Recipe 4',
@@ -1554,7 +1554,7 @@ describe('Generate Handler - Unit Tests', () => {
               return Promise.resolve({
                 data: [[0.1, 0.2, 0.3, 0.4, 0.5]]
               });
-            } else if (model === '@cf/meta/llama-4-scout-17b-16e-instruct') {
+            } else if (model === '@cf/mistralai/mistral-small-3.1-24b-instruct') {
               return Promise.resolve({
                 response: {
                   name: 'Complex Test Recipe',
@@ -2574,7 +2574,7 @@ describe('Food-process safety enforcement', () => {
     }), processEnv, processCorsHeaders);
 
     expect(response.status).toBe(200);
-    const lastCall = processMockAI.run.mock.calls.find((call) => call[0] === '@cf/meta/llama-4-scout-17b-16e-instruct');
+    const lastCall = processMockAI.run.mock.calls.find((call) => call[0] === '@cf/mistralai/mistral-small-3.1-24b-instruct');
     expect(lastCall).toBeDefined();
     const promptText = lastCall[1].messages[1].content;
     expect(promptText).toContain('align with nutrition focus: high protein');
@@ -2684,7 +2684,7 @@ describe('Food-process safety enforcement', () => {
     }), processEnv, processCorsHeaders);
 
     expect(response.status).toBe(200);
-    const lastCall = processMockAI.run.mock.calls.find((call) => call[0] === '@cf/meta/llama-4-scout-17b-16e-instruct');
+    const lastCall = processMockAI.run.mock.calls.find((call) => call[0] === '@cf/mistralai/mistral-small-3.1-24b-instruct');
     expect(lastCall).toBeDefined();
     const promptText = lastCall[1].messages[1].content;
     expect(promptText).toContain('inferred taste preferences (soft guidance');

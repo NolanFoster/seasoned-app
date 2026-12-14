@@ -128,7 +128,7 @@ describe('RecipeAdapt handler', () => {
     expect(response.status).toBe(200);
     expect(data.recipe.name).toBe('Adapted Pasta');
     expect(data.recipe.substitutions[0].to).toBe('rice noodles');
-    expect(run).toHaveBeenCalledWith('@cf/meta/llama-4-scout-17b-16e-instruct', expect.objectContaining({
+    expect(run).toHaveBeenCalledWith('@cf/mistralai/mistral-small-3.1-24b-instruct', expect.objectContaining({
       response_format: expect.objectContaining({
         json_schema: expect.objectContaining({ name: 'recipe_adaptation' })
       })

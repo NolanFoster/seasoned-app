@@ -50,7 +50,7 @@ describe('enforceRecipeSafetyWithRemediation', () => {
     });
 
     expect(run).toHaveBeenCalledTimes(1);
-    expect(run).toHaveBeenCalledWith('@cf/meta/llama-4-scout-17b-16e-instruct', expect.objectContaining({
+    expect(run).toHaveBeenCalledWith('@cf/mistralai/mistral-small-3.1-24b-instruct', expect.objectContaining({
       messages: expect.arrayContaining([expect.objectContaining({ role: 'user' })])
     }));
     expect(result.recipe.ingredients[0]).toBe('1 tablespoon olive oil');

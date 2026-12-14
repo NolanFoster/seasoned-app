@@ -10,8 +10,8 @@ import { handleAdapt } from '../../src/handlers/adapt-handler.js';
 import { createPostRequest } from '../setup.js';
 
 describe('recipe model selection', () => {
-  it('defaults to Llama 4 Scout', () => {
-    expect(DEFAULT_RECIPE_MODEL).toBe('@cf/meta/llama-4-scout-17b-16e-instruct');
+  it('defaults to Mistral Small 3.1', () => {
+    expect(DEFAULT_RECIPE_MODEL).toBe('@cf/mistralai/mistral-small-3.1-24b-instruct');
     expect(getRecipeModel(undefined)).toBe(DEFAULT_RECIPE_MODEL);
     expect(getRecipeModel({})).toBe(DEFAULT_RECIPE_MODEL);
   });
@@ -80,16 +80,11 @@ describe('parseModelJson', () => {
   });
 });
 
-describe('staging model trial config', () => {
-  it('pins Mistral Small 3.1 in staging only', async () => {
+describe('recipe model config', () => {
+  it('sets no RECIPE_MODEL override, so every environment uses the default', async () => {
     const { readFileSync } = await import('node:fs');
     const toml = readFileSync(new URL('../../wrangler.toml', import.meta.url), 'utf8');
-    const sections = toml.split(/^\[/m);
-    const varsFor = (name) => sections.find((section) => section.startsWith(`${name}]`)) || '';
-    expect(varsFor('env.staging.vars')).toMatch(/^RECIPE_MODEL = "@cf\/mistralai\/mistral-small-3\.1-24b-instruct"$/m);
-    for (const name of ['vars', 'env.preview.vars', 'env.production.vars', 'env.development.vars']) {
-      expect(varsFor(name)).not.toMatch(/RECIPE_MODEL/);
-    }
+    expect(toml).not.toMatch(/^RECIPE_MODEL\s*=/m);
   });
 });
 

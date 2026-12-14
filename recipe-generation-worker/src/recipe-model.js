@@ -3,13 +3,17 @@
  * generation, elevation, adaptation and remediation.
  *
  * Override it per environment with the RECIPE_MODEL var (wrangler.toml
- * [vars] or the dashboard) to trial a candidate in staging without a code
+ * [vars] or the dashboard) to trial a candidate, or roll back, without a code
  * change. The candidate must support `response_format: json_schema` on
  * Workers AI; the generation and adapt calls depend on it.
  *
  * Pairings and grocery lists keep their own, cheaper models on purpose.
  */
-export const DEFAULT_RECIPE_MODEL = '@cf/meta/llama-4-scout-17b-16e-instruct';
+// Mistral Small 3.1 replaced Llama 4 Scout on 2026-12-14: 8 of 8 live requests
+// succeeded against Scout's 6 of 8, in about 19s against 27s. To roll back without a
+// code change, set RECIPE_MODEL = "@cf/meta/llama-4-scout-17b-16e-instruct" in the
+// [vars] of wrangler.toml (production builds from the top-level config).
+export const DEFAULT_RECIPE_MODEL = '@cf/mistralai/mistral-small-3.1-24b-instruct';
 
 export function getRecipeModel(env) {
   const override = env?.RECIPE_MODEL;

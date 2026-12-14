@@ -12,7 +12,7 @@ Environment variables:
   OPIK_API_KEY               Required for Opik dataset/experiment logging.
   OPIK_WORKSPACE             Optional, defaults to "recipe-generation".
   OPIK_RECIPE_DATASET        Optional, defaults to "recipe-gen-eval-v1".
-  OPIK_RECIPE_MODEL          Optional LiteLLM model (default: "openrouter/meta-llama/llama-4-scout").
+  OPIK_RECIPE_MODEL          Optional LiteLLM model (default: "openrouter/mistralai/mistral-small-3.1-24b-instruct", matching production).
   OPIK_META_REASONING_MODEL  Optional model for candidate prompt synthesis (defaults to eval model).
   OPIK_COMPARE_MODEL         Optional second model; when set, runs a model-vs-model comparison
                              (same prompt, same rows) instead of a prompt evaluation.
@@ -271,7 +271,7 @@ def main() -> int:
     parser.add_argument("--dataset", default=os.getenv("OPIK_RECIPE_DATASET", "recipe-gen-eval-v1"))
     parser.add_argument("--workspace", default=os.getenv("OPIK_WORKSPACE", "recipe-generation"))
     parser.add_argument("--project", default=os.getenv("OPIK_PROJECT_NAME", os.getenv("OPIK_PROJECT", "recipe-generation")))
-    parser.add_argument("--model", default=os.getenv("OPIK_RECIPE_MODEL", "openrouter/meta-llama/llama-4-scout"))
+    parser.add_argument("--model", default=os.getenv("OPIK_RECIPE_MODEL", "openrouter/mistralai/mistral-small-3.1-24b-instruct"))
     parser.add_argument("--reasoning-model", default=os.getenv("OPIK_META_REASONING_MODEL", ""))
     parser.add_argument(
         "--compare-model",

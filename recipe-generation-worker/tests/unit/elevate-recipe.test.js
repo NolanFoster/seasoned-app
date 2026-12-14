@@ -128,7 +128,7 @@ describe('elevateRecipe', () => {
 
       const result = await elevateRecipe(mockRecipe, mockEnv);
 
-      expect(mockEnv.AI.run).toHaveBeenCalledWith('@cf/meta/llama-4-scout-17b-16e-instruct', {
+      expect(mockEnv.AI.run).toHaveBeenCalledWith('@cf/mistralai/mistral-small-3.1-24b-instruct', {
         messages: [
           {
             role: 'system',

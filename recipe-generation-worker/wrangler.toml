@@ -66,10 +66,6 @@ service = "ai-image-generation-worker-preview"
 name = "recipe-generation-worker-staging"
 [env.staging.vars]
 ENVIRONMENT = "staging"
-# Recipe model trial (see src/recipe-model.js). Mistral Small 3.1 beat Llama 4
-# Scout on the offline comparison; production stays on the default. Remove this
-# line to roll staging back.
-RECIPE_MODEL = "@cf/mistralai/mistral-small-3.1-24b-instruct"
 RECIPE_PROCESS_GRAPH_V1 = "false"
 UNCERTAINTY_GUARDS_V1 = "false"
 # Food-process safety gates (issue #367). On everywhere; may only be
