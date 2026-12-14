@@ -1,3 +1,4 @@
+import { DEFAULT_RECIPE_MODEL, getRecipeModel } from '../recipe-model.js';
 import { OpikClient } from '../opik-client.js';
 import { getRecipeFromKV } from '../../../shared/kv-storage.js';
 import { withIngredientEntityFeature } from '../../../shared/ingredient-entity.js';
@@ -431,7 +432,7 @@ export async function handleGenerate(request, env, corsHeaders) {
       generationMethod: requestBody.elevate === true
         ? (finalRecipe.elevationMethod || 'llama-ai-elevate')
         : (finalRecipe.generationMethod || 'llama-ai'),
-      model: env.AI ? '@cf/meta/llama-4-scout-17b-16e-instruct' : null,
+      model: env.AI ? getRecipeModel(env) : null,
       hardAllergens: appliedConstraints.hardAllergens,
       appliedConstraints,
       similarRecipeIds: finalRecipe.similarRecipeIds || []
@@ -646,7 +647,7 @@ async function generateRecipeWithAI(requestData, env) {
       similarRecipes,
       env.AI,
       operationData,
-      { emitProcessGraph: isRecipeProcessGraphEnabled(env), systemPrompt: resolvedPrompt.systemPrompt }
+      { emitProcessGraph: isRecipeProcessGraphEnabled(env), systemPrompt: resolvedPrompt.systemPrompt, model: getRecipeModel(env) }
     );
     operationData.llmEndTime = new Date().toISOString();
 
@@ -704,7 +705,7 @@ async function generateRecipeWithAI(requestData, env) {
           qualityBar,
           promptVersion: resolvedPrompt.version,
           promptSource: resolvedPrompt.source,
-          model: '@cf/meta/llama-4-scout-17b-16e-instruct',
+          model: getRecipeModel(env),
           surface: requestData.surface === 'mcp' ? 'mcp' : 'web',
           hasPantry: Array.isArray(requestData.pantryIngredients) && requestData.pantryIngredients.length > 0,
           hasDietary: Array.isArray(requestData.dietary) && requestData.dietary.length > 0,
@@ -782,7 +783,7 @@ async function generateRecipeWithAI(requestData, env) {
             { prompt: operationData.prompt },
             { response: operationData.llmResponse, structuredRecipe: generatedRecipe },
             {
-              model: '@cf/meta/llama-4-scout-17b-16e-instruct',
+              model: getRecipeModel(env),
               provider: 'cloudflare',
               metadata: {
                 similarRecipesCount: similarRecipes.length,
@@ -966,7 +967,7 @@ async function findSimilarRecipes(queryEmbedding, vectorStorage, env) {
  * Generate recipe using LLaMA model with context from similar recipes
  */
 
-async function generateRecipeWithLLaMA(requestData, similarRecipes, aiBinding, operationData, { emitProcessGraph = false, systemPrompt = null } = {}) {
+async function generateRecipeWithLLaMA(requestData, similarRecipes, aiBinding, operationData, { emitProcessGraph = false, systemPrompt = null, model = DEFAULT_RECIPE_MODEL } = {}) {
   // Build context from similar recipes
   const contexts = similarRecipes.length > 0
     ? buildRecipeContext(similarRecipes)
@@ -1095,7 +1096,7 @@ async function generateRecipeWithLLaMA(requestData, similarRecipes, aiBinding, o
 
   // Generate recipe using LLaMA with structured JSON output
   const resolvedSystemPrompt = systemPrompt || (await resolveRecipeSystemPrompt({})).systemPrompt;
-  const response = await aiBinding.run('@cf/meta/llama-4-scout-17b-16e-instruct', {
+  const response = await aiBinding.run(model, {
     messages: [
       {
         role: 'system',
@@ -1710,7 +1711,7 @@ Please provide the elevated version following the same JSON structure, with enha
   let response;
   try {
     console.log('Making AI call for recipe elevation...');
-    response = await env.AI.run('@cf/meta/llama-4-scout-17b-16e-instruct', {
+    response = await env.AI.run(getRecipeModel(env), {
       messages: [
         {
           role: 'system',

@@ -17,9 +17,13 @@ on:
         required: false
         default: '7'
       mode:
-        description: 'Run mode: harvest | eval | optimize'
+        description: 'Run mode: harvest | eval | optimize | compare'
         required: false
         default: 'eval'
+      compare_model:
+        description: 'compare mode only: LiteLLM model to test against the current one (e.g. openrouter/openai/gpt-oss-120b)'
+        required: false
+        default: ''
       dry_run:
         description: 'Dry run (do not push datasets/prompts to Opik)'
         required: false
@@ -87,10 +91,21 @@ jobs:
           OPIK_WORKSPACE: recipe-generation
           OPIK_PROJECT_NAME: recipe-generation
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          COMPARE_MODEL: ${{ github.event.inputs.compare_model }}
         run: |
           MODE="${{ github.event.inputs.mode || 'eval' }}"
           EXTRA=""
-          if [ "${MODE}" = "optimize" ]; then
+          if [ "${MODE}" = "compare" ]; then
+            if [ -z "${COMPARE_MODEL}" ]; then
+              echo "::error::compare mode needs the compare_model input"
+              exit 1
+            fi
+            if ! [[ "${COMPARE_MODEL}" =~ ^[A-Za-z0-9._:/-]+$ ]]; then
+              echo "::error::compare_model has unexpected characters"
+              exit 1
+            fi
+            EXTRA="--compare-model ${COMPARE_MODEL}"
+          elif [ "${MODE}" = "optimize" ]; then
             EXTRA="--meta-optimize --write-candidate candidate_prompt.txt"
             if [ "${{ github.event.inputs.dry_run }}" != "true" ]; then
               EXTRA="${EXTRA} --push-prompt-to-opik"

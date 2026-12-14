@@ -13,6 +13,7 @@ from harvest_opik_dataset import (
 )
 from recipe_opik_helpers import (
     allergen_safety_score,
+    build_model_comparison,
     format_validity_score,
     ingredient_coverage_score,
     pantry_utilization_score,
@@ -192,6 +193,42 @@ class TestTraceHarvester(unittest.TestCase):
         eval_set = build_stratified_eval_set(deduped, max_items=15)
         self.assertGreaterEqual(len(eval_set), 10)
         self.assertTrue(any(r["source_trace_id"] == "tr-2" for r in eval_set if "source_trace_id" in r))
+
+SAFE_SUMMARY = {
+    "allergen_safety": 1.0,
+    "process_safety": 1.0,
+    "format_validity": 1.0,
+    "composite": 0.80,
+}
+
+
+class ModelComparisonTests(unittest.TestCase):
+    def test_recommends_upgrade_when_candidate_is_safe_and_better(self):
+        result = build_model_comparison(
+            "current", SAFE_SUMMARY, "candidate", {**SAFE_SUMMARY, "composite": 0.86}
+        )
+        self.assertTrue(result["upgrade_recommended"])
+        self.assertEqual(result["deltas"]["composite"], 0.06)
+        self.assertIn("Upgrade recommended", result["decision"])
+        self.assertEqual(result["baseline_model"], "current")
+        self.assertEqual(result["candidate_model"], "candidate")
+
+    def test_no_upgrade_when_gain_is_below_threshold(self):
+        result = build_model_comparison(
+            "current", SAFE_SUMMARY, "candidate", {**SAFE_SUMMARY, "composite": 0.81}
+        )
+        self.assertFalse(result["upgrade_recommended"])
+        self.assertIn("No upgrade", result["decision"])
+
+    def test_safety_regression_disqualifies_a_better_scoring_model(self):
+        result = build_model_comparison(
+            "current",
+            SAFE_SUMMARY,
+            "candidate",
+            {**SAFE_SUMMARY, "allergen_safety": 0.9, "composite": 0.95},
+        )
+        self.assertFalse(result["upgrade_recommended"])
+        self.assertIn("allergen_safety", result["decision"])
 
 
 if __name__ == "__main__":

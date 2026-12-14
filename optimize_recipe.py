@@ -14,6 +14,8 @@ Environment variables:
   OPIK_RECIPE_DATASET        Optional, defaults to "recipe-gen-eval-v1".
   OPIK_RECIPE_MODEL          Optional LiteLLM model (default: "openrouter/meta-llama/llama-4-scout").
   OPIK_META_REASONING_MODEL  Optional model for candidate prompt synthesis (defaults to eval model).
+  OPIK_COMPARE_MODEL         Optional second model; when set, runs a model-vs-model comparison
+                             (same prompt, same rows) instead of a prompt evaluation.
   OPENROUTER_API_KEY         Required when using an "openrouter/" model.
 """
 
@@ -35,6 +37,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 from recipe_opik_helpers import (  # noqa: E402
     BASELINE_SYSTEM_PROMPT,
     allergen_safety_score,
+    build_model_comparison,
     format_validity_score,
     ingredient_coverage_score,
     pantry_utilization_score,
@@ -189,6 +192,40 @@ def load_dataset_rows(dataset_name: str, workspace: str, project: str, local_jso
     return rows
 
 
+def run_model_comparison(args: argparse.Namespace, system_prompt: str, rows: list[dict[str, Any]]) -> int:
+    """Score --model and --compare-model on identical rows and prompt; never promotes anything."""
+    summaries: dict[str, dict[str, float]] = {}
+    failure_counts: dict[str, int] = {}
+    for model_name in (args.model, args.compare_model):
+        summary, failures = evaluate_prompt_over_rows(
+            system_prompt=system_prompt,
+            rows=rows,
+            model_name=model_name,
+            temperature=args.temperature,
+        )
+        summaries[model_name] = summary
+        failure_counts[model_name] = len(failures)
+
+    comparison = build_model_comparison(
+        args.model,
+        summaries[args.model],
+        args.compare_model,
+        summaries[args.compare_model],
+        min_gain=args.min_gain,
+    )
+    report: dict[str, Any] = {
+        "mode": "model_comparison",
+        "dataset": args.dataset,
+        "rows_total": len(rows),
+        "rows_below_0_85": failure_counts,
+        **comparison,
+    }
+    print(json.dumps(report, indent=2))
+    if args.summary_out:
+        Path(args.summary_out).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Evaluate and optimize Seasoned recipe-generation prompts with Opik.")
     parser.add_argument("--dataset", default=os.getenv("OPIK_RECIPE_DATASET", "recipe-gen-eval-v1"))
@@ -196,6 +233,11 @@ def main() -> int:
     parser.add_argument("--project", default=os.getenv("OPIK_PROJECT_NAME", os.getenv("OPIK_PROJECT", "recipe-generation")))
     parser.add_argument("--model", default=os.getenv("OPIK_RECIPE_MODEL", "openrouter/meta-llama/llama-4-scout"))
     parser.add_argument("--reasoning-model", default=os.getenv("OPIK_META_REASONING_MODEL", ""))
+    parser.add_argument(
+        "--compare-model",
+        default=os.getenv("OPIK_COMPARE_MODEL", ""),
+        help="Evaluate this model against --model with the same prompt and rows, and report whether to upgrade",
+    )
     parser.add_argument("--temperature", type=float, default=0.2)
     parser.add_argument("--dataset-json", help="Optional local harvested JSON file instead of querying Opik")
     parser.add_argument("--baseline-file", help="Path to baseline system prompt text")
@@ -217,6 +259,12 @@ def main() -> int:
         else BASELINE_SYSTEM_PROMPT
     )
     rows = load_dataset_rows(args.dataset, args.workspace, args.project, args.dataset_json)
+
+    if args.compare_model:
+        if args.meta_optimize or args.candidate_file:
+            parser.error("--compare-model cannot be combined with --meta-optimize or --candidate-file")
+        return run_model_comparison(args, baseline_prompt, rows)
+
     train_rows, val_rows = split_train_val(rows)
 
     baseline_val_summary, train_failures = evaluate_prompt_over_rows(
