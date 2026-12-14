@@ -153,7 +153,8 @@ describe('allergen graph: "free" wording and hidden sources', () => {
     [['sugar-free peanut butter'], ['peanuts'], 'peanuts'],
     [['1 cup almond milk'], ['tree_nuts'], 'tree_nuts'],
     [['2 tbsp butter'], ['dairy'], 'milk'],
-    [['1 cup whole milk', '1 cup almond milk'], ['dairy'], 'milk'],
+    // The old line-level plant-milk exception let this whole line through.
+    [['1 cup whole milk and 1 cup almond milk'], ['dairy'], 'milk'],
     [['2 cups dashi'], ['fish'], 'fish'],
     [['1 tbsp aioli'], ['eggs'], 'eggs'],
   ])('blocks %j when avoiding %j', (lines, hard, expected) => {
