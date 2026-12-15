@@ -23,24 +23,30 @@ describe('Expanded curated flavor pack', () => {
 });
 
 describe('D1 Culinary Knowledge Store', () => {
-  it('extracts normalized 1-gram and 2-gram candidate anchor terms and strips units/prep words', () => {
+  it('extracts both exact and singularized 1-gram and 2-gram anchor terms and strips units/prep words', () => {
     const terms = extractCandidateAnchorTerms({
-      name: 'Roasted Butternut Squash & Strawberry Tart',
+      name: 'Roasted Butternut Squash & Strawberry Tart with Asparagus & Oats',
       ingredients: [
         '2 cups fresh strawberries, sliced',
         '1 lb peeled butternut squash (diced)',
+        '1 bunch asparagus spears',
+        '1 cup rolled oats and couscous',
+        '8 oz green beans, trimmed',
         '3 cloves garlic, minced',
-        '1 tbsp extra virgin olive oil',
         null
       ]
     });
 
     expect(terms).toContain('butternut squash');
     expect(terms).toContain('strawberry');
-    expect(terms).toContain('tart');
+    expect(terms).toContain('asparagus');
+    expect(terms).toContain('oats');
+    expect(terms).toContain('couscous');
+    expect(terms).toContain('green beans');
+    expect(terms).toContain('green bean');
     expect(terms).not.toContain('cups');
     expect(terms).not.toContain('sliced');
-    expect(terms.length).toBeLessThanOrEqual(20);
+    expect(terms.length).toBeLessThanOrEqual(30);
   });
 
   it('loads FlavorGraph food-science pairings from D1 and falls back gracefully on errors', async () => {

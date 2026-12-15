@@ -7,6 +7,8 @@
  * cleanly with bundled culinary knowledge.
  */
 
+const MAX_CANDIDATE_TERMS = 30;
+
 const UNIT_AND_PREP_WORDS = new Set([
   'cup', 'cups', 'tbsp', 'tablespoon', 'tablespoons', 'tsp', 'teaspoon', 'teaspoons',
   'oz', 'ounce', 'ounces', 'lb', 'lbs', 'pound', 'pounds', 'g', 'gram', 'grams',
@@ -42,15 +44,17 @@ function singularizeWord(word) {
   if (word.length > 4 && word.endsWith('es') && !/(?:ses|ches|shes|xes|zes)$/.test(word)) {
     return word.slice(0, -1);
   }
-  if (word.length > 3 && word.endsWith('s') && !word.endsWith('ss')) {
+  if (word.length > 3 && word.endsWith('s') && !/(?:ss|us|is)$/.test(word)) {
     return word.slice(0, -1);
   }
   return word;
 }
 
 /**
- * Extract up to 20 normalized 1-gram and 2-gram candidate ingredient terms from
+ * Extract up to 30 normalized 1-gram and 2-gram candidate ingredient terms from
  * a recipe title and ingredient lines for a single fast D1 `IN (...)` query.
+ * Emits both exact and singularized forms so singular and plural FlavorGraph
+ * anchors (`strawberry`, `oats`, `asparagus`, `green beans`) all match.
  */
 export function extractCandidateAnchorTerms(recipe) {
   const lines = [
@@ -62,6 +66,7 @@ export function extractCandidateAnchorTerms(recipe) {
   const seen = new Set();
 
   const addTerm = (term) => {
+    if (terms.length >= MAX_CANDIDATE_TERMS) return;
     const clean = term.trim();
     if (!clean || clean.length < 3 || seen.has(clean)) return;
     seen.add(clean);
@@ -78,19 +83,37 @@ export function extractCandidateAnchorTerms(recipe) {
 
     const tokens = stripped
       .split(/\s+/)
-      .map((t) => singularizeWord(t.trim()))
-      .filter((t) => t.length >= 3 && !UNIT_AND_PREP_WORDS.has(t));
+      .map((t) => {
+        const exact = t.trim();
+        return { exact, singular: singularizeWord(exact) };
+      })
+      .filter(
+        ({ exact, singular }) =>
+          exact.length >= 3 &&
+          !UNIT_AND_PREP_WORDS.has(exact) &&
+          !UNIT_AND_PREP_WORDS.has(singular)
+      );
 
     for (let i = 0; i < tokens.length; i += 1) {
-      addTerm(tokens[i]);
-      if (i + 1 < tokens.length) {
-        addTerm(`${tokens[i]} ${tokens[i + 1]}`);
+      const curr = tokens[i];
+      addTerm(curr.exact);
+      if (curr.singular !== curr.exact) {
+        addTerm(curr.singular);
       }
-      if (terms.length >= 20) return terms;
+      if (i + 1 < tokens.length) {
+        const next = tokens[i + 1];
+        const exactBigram = `${curr.exact} ${next.exact}`;
+        const singularBigram = `${curr.singular} ${next.singular}`;
+        addTerm(exactBigram);
+        if (singularBigram !== exactBigram) {
+          addTerm(singularBigram);
+        }
+      }
+      if (terms.length >= MAX_CANDIDATE_TERMS) return terms;
     }
   }
 
-  return terms.slice(0, 20);
+  return terms.slice(0, MAX_CANDIDATE_TERMS);
 }
 
 function safeJsonParse(raw, fallback) {
@@ -109,7 +132,7 @@ function safeJsonParse(raw, fallback) {
 export async function loadFoodSciencePairingsFromD1(db, candidateTerms, { limit = 60 } = {}) {
   if (!db || typeof db.prepare !== 'function') return [];
   const terms = Array.isArray(candidateTerms)
-    ? candidateTerms.filter((t) => typeof t === 'string' && t.trim().length > 0).slice(0, 20)
+    ? candidateTerms.filter((t) => typeof t === 'string' && t.trim().length > 0).slice(0, MAX_CANDIDATE_TERMS)
     : [];
   if (terms.length === 0) return [];
 

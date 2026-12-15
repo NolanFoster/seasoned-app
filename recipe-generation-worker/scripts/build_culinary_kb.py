@@ -47,53 +47,66 @@ GENERIC_STOP_EXACT = frozenset({
 
 ALLERGEN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("milk", re.compile(
-        r"\b(?:milk|buttermilk|butter|ghee|yogurt|yoghurt|cheese|cream|creme|"
-        r"crème|whey|casein|ricotta|mascarpone|parmesan|parmigiano|pecorino|"
-        r"mozzarella|cheddar|feta|ricotta|cotija|burrata|tzatziki|kefir|paneer|"
-        r"labneh|sour_cream|half_and_half)\b",
+        r"\b(?:milk|dairy|buttermilk|butter|ghee|yogurt|yoghurt|cheese|cream|creme|"
+        r"crème|whey|casein|lactose|curd|ricotta|mascarpone|parmesan|parmigiano|"
+        r"pecorino|mozzarella|cheddar|brie|feta|cotija|burrata|tzatziki|kefir|"
+        r"paneer|labneh|queso|sour_cream|half_and_half|ice_cream|custard|pesto|"
+        r"hollandaise)\b",
+        re.IGNORECASE,
+    )),
+    ("eggs", re.compile(
+        r"\b(?:egg|eggs|egg_yolk|egg_white|albumin|ovalbumin|mayonnaise|"
+        r"aioli|meringue|custard|hollandaise)\b",
+        re.IGNORECASE,
+    )),
+    ("fish", re.compile(
+        r"\b(?:anchov(?:y|ies)|salmon|tuna|cod|trout|halibut|bass|haddock|"
+        r"pollock|sardine|sardines|mackerel|herring|tilapia|bluefish|snapper|"
+        r"fish|caviar|roe|bonito|katsuobushi|dashi|worcestershire|"
+        r"worcestershire_sauce|fish_sauce|nam_pla)\b",
+        re.IGNORECASE,
+    )),
+    ("shellfish", re.compile(
+        r"\b(?:shellfish|shrimp|prawn|prawns|crab|lobster|scallop|scallops|"
+        r"clam|clams|mussel|mussels|oysters?(?!\s+mushrooms?)(?!_mushrooms?)|"
+        r"crawfish|crayfish|langoustine|abalone|squid|calamari|octopus)\b",
         re.IGNORECASE,
     )),
     ("tree_nuts", re.compile(
         r"\b(?:almond|almonds|walnut|walnuts|pecan|pecans|hazelnut|hazelnuts|"
         r"pistachio|pistachios|cashew|cashews|pine_nut|pine_nuts|macadamia|"
-        r"brazil_nut|(?<!water\s)(?<!water_)chestnuts?|marzipan|praline|filbert|"
-        r"hickory_nut|nut_butter)\b",
-        re.IGNORECASE,
-    )),
-    ("fish", re.compile(
-        r"\b(?:anchov(?:y|ies)|salmon|tuna|cod|trout|halibut|bass|sardine|"
-        r"sardines|mackerel|herring|tilapia|bluefish|snapper|fish|caviar|roe|"
-        r"bonito|katsuobushi|dashi|worcestershire|fish_sauce|nam_pla)\b",
-        re.IGNORECASE,
-    )),
-    ("shellfish", re.compile(
-        r"\b(?:shrimp|prawn|prawns|crab|lobster|scallop|scallops|clam|clams|"
-        r"mussel|mussels|oysters?(?!\s+mushrooms?)(?!_mushrooms?)|crawfish|"
-        r"crayfish|langoustine|abalone|squid|calamari|octopus)\b",
-        re.IGNORECASE,
-    )),
-    ("soy", re.compile(
-        r"\b(?:soy|soya|soybean|soy_sauce|tamari|miso|tofu|tempeh|edamame|"
-        r"shoyu|natto|yuba)\b",
-        re.IGNORECASE,
-    )),
-    ("sesame", re.compile(
-        r"\b(?:sesame|tahini|zaatar|za'atar|gomasio|benne)\b",
+        r"brazil_nut|(?<!water\s)(?<!water_)chestnuts?|marzipan|praline|"
+        r"nougat|frangipane|gianduja|pesto|filbert|hickory_nut|nut_butter)\b",
         re.IGNORECASE,
     )),
     ("peanuts", re.compile(
-        r"\b(?:peanut|peanuts|peanut_butter|peanut_oil|groundnut)\b",
+        r"\b(?:peanut|peanuts|peanut_butter|peanut_oil|groundnut|groundnuts|"
+        r"arachis|satay)\b",
         re.IGNORECASE,
     )),
+    # Align hidden sauce sources with shared/allergen-graph.js
+    # (soy sauce / teriyaki / hoisin contain wheat & soy; hoisin also sesame).
     ("wheat", re.compile(
-        r"\b(?:wheat|gluten|bread|breadcrumb|breadcrumbs|panko|pangrattato|"
-        r"pasta|spaghetti|penne|rigatoni|noodle|noodles|udon|ramen|soba|"
-        r"couscous|barley|farro|bulgur|ravioli|gnocchi|seitan|crouton|"
-        r"croutons|cracker|bagel|biscuit|flour_tortilla|phyllo|puff_pastry)\b",
+        r"\b(?:wheat|gluten|flour|bread|breadcrumb|breadcrumbs|panko|"
+        r"pangrattato|pasta|semolina|spaghetti|penne|rigatoni|noodle|noodles|"
+        r"udon|ramen|soba|orzo|couscous|barley|farro|bulgur|spelt|malt|"
+        r"farina|ravioli|gnocchi|seitan|crouton|croutons|cracker|bagel|"
+        r"biscuit|flour_tortilla|phyllo|puff_pastry|soy_sauce|soy\s+sauce|"
+        r"teriyaki|teriyaki_sauce|teriyaki\s+sauce|hoisin|hoisin_sauce|"
+        r"hoisin\s+sauce|wonton|wontons|wonton_skin|wonton\s+skin|gyoza|"
+        r"dumpling_wrapper|potsticker|egg_roll)\b",
         re.IGNORECASE,
     )),
-    ("eggs", re.compile(
-        r"\b(?:egg|eggs|egg_yolk|egg_white|mayonnaise|aioli|meringue|custard)\b",
+    ("soy", re.compile(
+        r"\b(?:soy|soya|soybean|soybeans|soy_sauce|soy\s+sauce|tamari|miso|"
+        r"tofu|tempeh|edamame|lecithin|hoisin|hoisin_sauce|hoisin\s+sauce|"
+        r"teriyaki|teriyaki_sauce|teriyaki\s+sauce|ponzu|shoyu|natto|yuba)\b",
+        re.IGNORECASE,
+    )),
+    ("sesame", re.compile(
+        r"\b(?:sesame|sesame_oil|sesame_seed|sesame_seeds|tahini|zaatar|"
+        r"za'atar|gomasio|gomashio|benne|hoisin|hoisin_sauce|hoisin\s+sauce|"
+        r"furikake)\b",
         re.IGNORECASE,
     )),
 )

@@ -25,6 +25,10 @@ class BuildCulinaryKbTests(unittest.TestCase):
         self.assertEqual(detect_allergens("scallop"), ["shellfish"])
         self.assertEqual(detect_allergens("oyster mushroom"), [])
         self.assertEqual(detect_allergens("water chestnut"), [])
+        self.assertEqual(detect_allergens("soy sauce"), ["wheat", "soy"])
+        self.assertEqual(detect_allergens("teriyaki sauce"), ["wheat", "soy"])
+        self.assertEqual(detect_allergens("hoisin sauce"), ["wheat", "soy", "sesame"])
+        self.assertEqual(detect_allergens("pesto"), ["milk", "tree_nuts"])
         self.assertEqual(detect_allergens("fresh thyme"), [])
 
     def test_clean_ingredient_and_compound_names(self):
