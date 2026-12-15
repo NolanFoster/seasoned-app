@@ -188,6 +188,10 @@ export class RecipeApi {
     return this.generation('/adapt', payload);
   }
 
+  elevate(payload: Json): Promise<Json> {
+    return this.generation('/elevate', payload);
+  }
+
   pairings(payload: Json): Promise<Json> {
     return this.generation('/pairings', payload);
   }
