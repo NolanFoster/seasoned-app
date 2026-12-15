@@ -146,10 +146,41 @@ export function generateRecipeHTML(recipe) {
       var currentStep = 0;
       var cnTimers = {};
       var cnSoundIntervals = {};
+      var cnSoundTimeouts = {};
+      var cnAudioCtx = null;
+      var originalTitle = document.title;
+
+      function getOrUnlockAudioContext() {
+        try {
+          var AudioCtx = window.AudioContext || window.webkitAudioContext;
+          if (!AudioCtx) return null;
+          if (!cnAudioCtx || cnAudioCtx.state === 'closed') {
+            cnAudioCtx = new AudioCtx();
+          }
+          if (cnAudioCtx.state === 'suspended' && typeof cnAudioCtx.resume === 'function') {
+            var res = cnAudioCtx.resume();
+            if (res && typeof res.catch === 'function') res.catch(function() {});
+          }
+          return cnAudioCtx;
+        } catch(e) {
+          return null;
+        }
+      }
+
+      function closeAudioContext() {
+        if (cnAudioCtx && cnAudioCtx.state !== 'closed' && typeof cnAudioCtx.close === 'function') {
+          try {
+            var res = cnAudioCtx.close();
+            if (res && typeof res.catch === 'function') res.catch(function() {});
+          } catch(e) {}
+        }
+        cnAudioCtx = null;
+      }
 
       function playBeep() {
         try {
-          var ctx = new (window.AudioContext || window.webkitAudioContext)();
+          var ctx = getOrUnlockAudioContext();
+          if (!ctx) return;
           var osc = ctx.createOscillator();
           var gain = ctx.createGain();
           osc.connect(gain);
@@ -165,17 +196,52 @@ export function generateRecipeHTML(recipe) {
 
       function startRepeatingSound(id) {
         clearInterval(cnSoundIntervals[id]);
+        clearTimeout(cnSoundTimeouts[id]);
         playBeep();
         cnSoundIntervals[id] = setInterval(playBeep, 2000);
-        setTimeout(function() {
+        cnSoundTimeouts[id] = setTimeout(function() {
           clearInterval(cnSoundIntervals[id]);
           delete cnSoundIntervals[id];
+          delete cnSoundTimeouts[id];
         }, 120000);
       }
 
       function stopSound(id) {
         clearInterval(cnSoundIntervals[id]);
         delete cnSoundIntervals[id];
+        clearTimeout(cnSoundTimeouts[id]);
+        delete cnSoundTimeouts[id];
+      }
+
+      function syncDocumentTitle() {
+        var ids = Object.keys(cnTimers);
+        if (!ids.length) {
+          document.title = originalTitle;
+          return;
+        }
+        var doneTimer = null;
+        var runningFeatured = null;
+        var fallbackTimer = null;
+        ids.forEach(function(id) {
+          var t = cnTimers[id];
+          if (!t) return;
+          if (!fallbackTimer) fallbackTimer = t;
+          if (t.isDone && !doneTimer) doneTimer = t;
+          if (!t.isDone && !t.isPaused) {
+            if (!runningFeatured || t.remainingSeconds < runningFeatured.remainingSeconds) {
+              runningFeatured = t;
+            }
+          }
+        });
+        if (doneTimer) {
+          document.title = originalTitle ? ('⏰ ' + doneTimer.label + ' done — ' + originalTitle) : ('⏰ ' + doneTimer.label + ' done');
+          return;
+        }
+        var featured = runningFeatured || fallbackTimer;
+        if (featured) {
+          var prefix = (featured.isPaused ? '⏸ ' : '⏱ ') + fmtTime(featured.remainingSeconds) + ' ' + featured.label;
+          document.title = originalTitle ? (prefix + ' — ' + originalTitle) : prefix;
+        }
       }
 
       // Use [0-9] instead of \d and space literals instead of \s —
@@ -233,10 +299,20 @@ export function generateRecipeHTML(recipe) {
         return html;
       }
 
+      function buildTimerAlert() {
+        var doneLabels = [];
+        Object.keys(cnTimers).forEach(function(id) {
+          var t = cnTimers[id];
+          if (t && t.isDone) doneLabels.push(t.label + ' timer finished');
+        });
+        if (!doneLabels.length) return '';
+        return '<div class="sr-only" role="alert" aria-live="assertive" aria-atomic="true">' + esc(doneLabels.join('. ')) + '</div>';
+      }
+
       function buildTimerStrip() {
         var ids = Object.keys(cnTimers);
         if (!ids.length) return '';
-        var html = '<div class="cn-timer-strip">';
+        var html = buildTimerAlert() + '<div class="cn-timer-strip">';
         ids.forEach(function(id) {
           var t = cnTimers[id];
           var cls = 'cn-timer-pill' + (t.isPaused ? ' cn-timer-pill--paused' : '') + (t.isDone ? ' cn-timer-pill--done' : '');
@@ -244,13 +320,13 @@ export function generateRecipeHTML(recipe) {
           html += '<span class="cn-timer-pill-label">' + esc(t.label) + '</span>';
           html += '<span class="cn-timer-pill-time" id="cn-pt-' + id + '">' + fmtTime(t.remainingSeconds) + '</span>';
           if (t.isDone) {
-            html += '<button class="cn-timer-pill-action" data-cn-action="timer-stop" data-cn-id="' + id + '">&#10003;</button>';
+            html += '<button class="cn-timer-pill-action" data-cn-action="timer-stop" data-cn-id="' + id + '" aria-label="Dismiss ' + esc(t.label) + ' timer">&#10003;</button>';
           } else if (t.isPaused) {
-            html += '<button class="cn-timer-pill-action" data-cn-action="timer-resume" data-cn-id="' + id + '">&#9654;&#xFE0E;</button>';
+            html += '<button class="cn-timer-pill-action" data-cn-action="timer-resume" data-cn-id="' + id + '" aria-label="Resume ' + esc(t.label) + ' timer">&#9654;&#xFE0E;</button>';
           } else {
-            html += '<button class="cn-timer-pill-action" data-cn-action="timer-pause" data-cn-id="' + id + '">&#9208;&#xFE0E;</button>';
+            html += '<button class="cn-timer-pill-action" data-cn-action="timer-pause" data-cn-id="' + id + '" aria-label="Pause ' + esc(t.label) + ' timer">&#9208;&#xFE0E;</button>';
           }
-          html += '<button class="cn-timer-pill-stop" data-cn-action="timer-stop" data-cn-id="' + id + '">&#10005;</button>';
+          html += '<button class="cn-timer-pill-stop" data-cn-action="timer-stop" data-cn-id="' + id + '" aria-label="Stop ' + esc(t.label) + ' timer">&#10005;</button>';
           html += '</div>';
         });
         return html + '</div>';
@@ -282,6 +358,51 @@ export function generateRecipeHTML(recipe) {
         overlay.innerHTML = html;
       }
 
+      function syncTimer(id) {
+        var t = cnTimers[id];
+        if (!t || t.isPaused || t.isDone) return false;
+        var now = Date.now();
+        var endsAt = t.endsAt != null ? t.endsAt : (now + t.remainingSeconds * 1000);
+        t.endsAt = endsAt;
+        var rem = Math.max(0, Math.ceil((endsAt - now) / 1000));
+        t.remainingSeconds = rem;
+        var el = document.getElementById('cn-pt-' + id);
+        if (el) el.textContent = fmtTime(rem);
+        if (rem <= 0) {
+          clearInterval(t.intervalId);
+          t.intervalId = null;
+          t.isDone = true;
+          startRepeatingSound(id);
+          if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+            try { navigator.vibrate([200, 100, 200]); } catch(e) {}
+          }
+          syncDocumentTitle();
+          render();
+          return true;
+        }
+        syncDocumentTitle();
+        return false;
+      }
+
+      function syncAllTimers() {
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+        Object.keys(cnTimers).forEach(function(id) {
+          syncTimer(id);
+        });
+      }
+
+      function startCnTimerInterval(id) {
+        var t = cnTimers[id];
+        if (!t) return;
+        clearInterval(t.intervalId);
+        t.intervalId = setInterval(function() {
+          syncTimer(id);
+        }, 1000);
+      }
+
+      document.addEventListener('visibilitychange', syncAllTimers);
+      window.addEventListener('focus', syncAllTimers);
+
       // Single delegated listener on overlay — avoids inline onclick with quoted args
       function handleOverlayClick(e) {
         var btn = e.target.closest('[data-cn-action]');
@@ -291,6 +412,8 @@ export function generateRecipeHTML(recipe) {
         if (action === 'close') {
           Object.keys(cnTimers).forEach(function(tid) { clearInterval(cnTimers[tid].intervalId); stopSound(tid); });
           cnTimers = {};
+          closeAudioContext();
+          syncDocumentTitle();
           var ov = document.getElementById('cn-overlay');
           if (ov) ov.remove();
         } else if (action === 'prev') {
@@ -299,35 +422,55 @@ export function generateRecipeHTML(recipe) {
           if (currentStep < rawInstructions.length - 1) { currentStep++; render(); }
         } else if (action === 'timer-start') {
           if (cnTimers[id]) return;
+          getOrUnlockAudioContext();
           var label = btn.getAttribute('data-label');
-          var secs = parseInt(btn.getAttribute('data-secs'));
-          cnTimers[id] = { label: label, remainingSeconds: secs, isPaused: false, isDone: false, intervalId: null };
-          cnTimers[id].intervalId = setInterval(function() {
-            var t = cnTimers[id];
-            if (!t || t.isPaused) return;
-            t.remainingSeconds--;
-            var el = document.getElementById('cn-pt-' + id);
-            if (el) el.textContent = fmtTime(t.remainingSeconds);
-            if (t.remainingSeconds <= 0) { clearInterval(t.intervalId); t.isDone = true; startRepeatingSound(id); render(); }
-          }, 1000);
+          var secs = Math.max(0, parseInt(btn.getAttribute('data-secs')) || 0);
+          var endsAt = Date.now() + secs * 1000;
+          cnTimers[id] = { label: label, remainingSeconds: secs, endsAt: endsAt, isPaused: false, isDone: secs <= 0, intervalId: null };
+          if (secs <= 0) {
+            startRepeatingSound(id);
+            if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+              try { navigator.vibrate([200, 100, 200]); } catch(err) {}
+            }
+          } else {
+            startCnTimerInterval(id);
+          }
+          syncDocumentTitle();
           render();
         } else if (action === 'timer-pause') {
-          if (cnTimers[id]) { clearInterval(cnTimers[id].intervalId); cnTimers[id].isPaused = true; render(); }
+          if (cnTimers[id]) {
+            var pt = cnTimers[id];
+            clearInterval(pt.intervalId);
+            pt.intervalId = null;
+            if (pt.endsAt != null) {
+              pt.remainingSeconds = Math.max(0, Math.ceil((pt.endsAt - Date.now()) / 1000));
+            }
+            pt.endsAt = null;
+            pt.isPaused = true;
+            syncDocumentTitle();
+            render();
+          }
         } else if (action === 'timer-resume') {
           var t = cnTimers[id];
           if (!t) return;
+          getOrUnlockAudioContext();
           t.isPaused = false;
-          t.intervalId = setInterval(function() {
-            var ct = cnTimers[id];
-            if (!ct || ct.isPaused) return;
-            ct.remainingSeconds--;
-            var el = document.getElementById('cn-pt-' + id);
-            if (el) el.textContent = fmtTime(ct.remainingSeconds);
-            if (ct.remainingSeconds <= 0) { clearInterval(ct.intervalId); ct.isDone = true; startRepeatingSound(id); render(); }
-          }, 1000);
+          if (t.remainingSeconds <= 0) {
+            t.remainingSeconds = 0;
+            t.endsAt = null;
+            t.isDone = true;
+            startRepeatingSound(id);
+            if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+              try { navigator.vibrate([200, 100, 200]); } catch(err) {}
+            }
+          } else {
+            t.endsAt = Date.now() + t.remainingSeconds * 1000;
+            startCnTimerInterval(id);
+          }
+          syncDocumentTitle();
           render();
         } else if (action === 'timer-stop') {
-          if (cnTimers[id]) { clearInterval(cnTimers[id].intervalId); delete cnTimers[id]; stopSound(id); render(); }
+          if (cnTimers[id]) { clearInterval(cnTimers[id].intervalId); delete cnTimers[id]; stopSound(id); syncDocumentTitle(); render(); }
         }
       }
 
@@ -692,6 +835,18 @@ function generateStyles() {
       display: flex;
       flex-direction: column;
       animation: cn-slide-up 0.28s ease;
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
     }
 
     .cn-timer-strip {

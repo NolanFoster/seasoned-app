@@ -1,9 +1,15 @@
-import React, { useState } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import {
   VALID_STATE_ENUM,
   VALID_LOCATIONS,
   VALID_ENTITY_TYPES,
 } from '../../shared/ingredient-state.js'
+
+function formatEnumLabel(value) {
+  if (!value) return ''
+  const spaced = String(value).replace(/-/g, ' ')
+  return spaced.charAt(0).toUpperCase() + spaced.slice(1)
+}
 
 export default function IngredientStateBoard({
   tracker,
@@ -23,14 +29,41 @@ export default function IngredientStateBoard({
   const [newEntityState, setNewEntityState] = useState('mixed')
   const [newEntityLocation, setNewEntityLocation] = useState('bowl')
 
+  const editPopoverRef = useRef(null)
+  const stateSelectRef = useRef(null)
+  const addBtnRef = useRef(null)
+  const chipRefs = useRef({})
+  const lastEditedEntityIdRef = useRef(null)
+
+  useEffect(() => {
+    if (!editingEntityId) return
+    stateSelectRef.current?.focus()
+    if (typeof editPopoverRef.current?.scrollIntoView === 'function') {
+      editPopoverRef.current.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    }
+  }, [editingEntityId])
+
   if (!tracker || !Array.isArray(tracker.entities)) return null
 
   const entities = tracker.entities
   const ingredients = entities.filter((e) => e.type === 'ingredient')
   const intermediates = entities.filter((e) => e.type === 'intermediate')
   const tools = entities.filter((e) => e.type === 'tool')
+  const editingEntity = editingEntityId ? entities.find((e) => e.id === editingEntityId) : null
+
+  function restoreChipFocus(entityId) {
+    const targetId = entityId ?? lastEditedEntityIdRef.current
+    if (targetId && chipRefs.current[targetId]) {
+      chipRefs.current[targetId].focus()
+    }
+  }
 
   function handleStartEdit(entity) {
+    if (editingEntityId === entity.id) {
+      handleCancelEdit()
+      return
+    }
+    lastEditedEntityIdRef.current = entity.id
     setEditingEntityId(entity.id)
     setSelectedState(entity.state || 'raw')
     setSelectedLocation(entity.location || 'counter')
@@ -46,10 +79,18 @@ export default function IngredientStateBoard({
       })
     }
     setEditingEntityId(null)
+    restoreChipFocus(entityId)
   }
 
   function handleCancelEdit() {
+    const targetId = editingEntityId || lastEditedEntityIdRef.current
     setEditingEntityId(null)
+    restoreChipFocus(targetId)
+  }
+
+  function handleCloseAddModal() {
+    setShowAddModal(false)
+    addBtnRef.current?.focus()
   }
 
   function handleCreateEntity(e) {
@@ -68,6 +109,7 @@ export default function IngredientStateBoard({
     }
     setNewEntityName('')
     setShowAddModal(false)
+    addBtnRef.current?.focus()
   }
 
   return (
@@ -82,6 +124,7 @@ export default function IngredientStateBoard({
         </div>
         <div className="cn-state-board-header-actions">
           <button
+            ref={addBtnRef}
             type="button"
             className="cn-state-board-add-btn"
             onClick={() => setShowAddModal(true)}
@@ -109,7 +152,7 @@ export default function IngredientStateBoard({
           className={`cn-state-board-warning cn-state-board-warning--${warning.severity || 'info'}`}
           role="alert"
         >
-          <span className="cn-state-warning-icon">
+          <span className="cn-state-warning-icon" aria-hidden="true">
             {warning.severity === 'critical' ? '🛑' : warning.severity === 'soft_gate' ? '⚠️' : '💡'}
           </span>
           <span className="cn-state-warning-text">{warning.warning}</span>
@@ -129,6 +172,7 @@ export default function IngredientStateBoard({
                     entity={entity}
                     isEditing={editingEntityId === entity.id}
                     onStartEdit={handleStartEdit}
+                    chipRef={(el) => { chipRefs.current[entity.id] = el }}
                   />
                 ))}
               </div>
@@ -146,6 +190,7 @@ export default function IngredientStateBoard({
                     entity={entity}
                     isEditing={editingEntityId === entity.id}
                     onStartEdit={handleStartEdit}
+                    chipRef={(el) => { chipRefs.current[entity.id] = el }}
                   />
                 ))}
               </div>
@@ -163,6 +208,7 @@ export default function IngredientStateBoard({
                     entity={entity}
                     isEditing={editingEntityId === entity.id}
                     onStartEdit={handleStartEdit}
+                    chipRef={(el) => { chipRefs.current[entity.id] = el }}
                   />
                 ))}
               </div>
@@ -171,22 +217,34 @@ export default function IngredientStateBoard({
 
           {/* Entity Edit Drawer / Popover */}
           {editingEntityId && (
-            <div className="cn-state-edit-popover" role="dialog" aria-modal="true" aria-label="Edit entity state">
+            <div
+              ref={editPopoverRef}
+              className="cn-state-edit-popover"
+              role="region"
+              aria-label={`Edit state for ${editingEntity?.name || 'entity'}`}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.stopPropagation()
+                  e.nativeEvent?.stopImmediatePropagation?.()
+                  handleCancelEdit()
+                }
+              }}
+            >
               <div className="cn-state-edit-header">
-                <strong>Correct state for: {entities.find((e) => e.id === editingEntityId)?.name}</strong>
+                <strong>Correct state for: {editingEntity?.name}</strong>
                 <button type="button" className="cn-state-edit-close" onClick={handleCancelEdit} aria-label="Close edit">✕</button>
               </div>
               <div className="cn-state-edit-body">
                 <label className="cn-state-edit-label">
                   State:
                   <select
+                    ref={stateSelectRef}
                     value={selectedState}
                     onChange={(e) => setSelectedState(e.target.value)}
                     className="cn-state-select"
-                    aria-label="Select state"
                   >
                     {VALID_STATE_ENUM.map((st) => (
-                      <option key={st} value={st}>{st}</option>
+                      <option key={st} value={st}>{formatEnumLabel(st)}</option>
                     ))}
                   </select>
                 </label>
@@ -199,7 +257,6 @@ export default function IngredientStateBoard({
                     value={customStateInput}
                     onChange={(e) => setCustomStateInput(e.target.value)}
                     className="cn-state-input"
-                    aria-label="Custom state refinement"
                   />
                 </label>
 
@@ -209,10 +266,9 @@ export default function IngredientStateBoard({
                     value={selectedLocation}
                     onChange={(e) => setSelectedLocation(e.target.value)}
                     className="cn-state-select"
-                    aria-label="Select location"
                   >
                     {VALID_LOCATIONS.map((loc) => (
-                      <option key={loc} value={loc}>{loc}</option>
+                      <option key={loc} value={loc}>{formatEnumLabel(loc)}</option>
                     ))}
                   </select>
                 </label>
@@ -238,7 +294,19 @@ export default function IngredientStateBoard({
 
           {/* Add Custom Entity Modal */}
           {showAddModal && (
-            <div className="cn-state-add-modal-overlay" role="dialog" aria-modal="true" aria-label="Add new entity">
+            <div
+              className="cn-state-add-modal-overlay"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Add new entity"
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.stopPropagation()
+                  e.nativeEvent?.stopImmediatePropagation?.()
+                  handleCloseAddModal()
+                }
+              }}
+            >
               <div className="cn-state-add-modal">
                 <h3>Track New Kitchen Entity</h3>
                 <form onSubmit={handleCreateEntity}>
@@ -262,7 +330,7 @@ export default function IngredientStateBoard({
                       className="cn-state-select"
                     >
                       {VALID_ENTITY_TYPES.map((t) => (
-                        <option key={t} value={t}>{t}</option>
+                        <option key={t} value={t}>{formatEnumLabel(t)}</option>
                       ))}
                     </select>
                   </label>
@@ -274,7 +342,7 @@ export default function IngredientStateBoard({
                       className="cn-state-select"
                     >
                       {VALID_STATE_ENUM.map((st) => (
-                        <option key={st} value={st}>{st}</option>
+                        <option key={st} value={st}>{formatEnumLabel(st)}</option>
                       ))}
                     </select>
                   </label>
@@ -286,13 +354,13 @@ export default function IngredientStateBoard({
                       className="cn-state-select"
                     >
                       {VALID_LOCATIONS.map((loc) => (
-                        <option key={loc} value={loc}>{loc}</option>
+                        <option key={loc} value={loc}>{formatEnumLabel(loc)}</option>
                       ))}
                     </select>
                   </label>
                   <div className="cn-state-add-actions">
                     <button type="submit" className="cn-state-save-btn">Add Entity</button>
-                    <button type="button" className="cn-state-cancel-btn" onClick={() => setShowAddModal(false)}>Cancel</button>
+                    <button type="button" className="cn-state-cancel-btn" onClick={handleCloseAddModal}>Cancel</button>
                   </div>
                 </form>
               </div>
@@ -304,21 +372,16 @@ export default function IngredientStateBoard({
   )
 }
 
-function EntityChip({ entity, isEditing, onStartEdit }) {
+function EntityChip({ entity, isEditing, onStartEdit, chipRef }) {
   const stateColorClass = getStateColorClass(entity.state)
 
   return (
-    <div
+    <button
+      ref={chipRef}
+      type="button"
       className={`cn-state-entity-chip${isEditing ? ' cn-state-entity-chip--editing' : ''}`}
       onClick={() => onStartEdit(entity)}
-      role="button"
-      tabIndex={0}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault()
-          onStartEdit(entity)
-        }
-      }}
+      aria-expanded={isEditing}
       title={`Click to update state for ${entity.name}`}
       aria-label={`${entity.name}: ${entity.state} at ${entity.location}`}
     >
@@ -334,7 +397,7 @@ function EntityChip({ entity, isEditing, onStartEdit }) {
       {entity.source === 'user' && (
         <span className="cn-state-user-badge" title="Manually edited">✎</span>
       )}
-    </div>
+    </button>
   )
 }
 

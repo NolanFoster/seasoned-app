@@ -1107,7 +1107,192 @@ describe('CookingNavigator — Live Ingredient State Tracking', () => {
   })
 })
 
+// ── Timers, AudioContext, and Multimodal Notifications (#728) ────────────────
 
+describe('CookingNavigator — wall-clock timers, shared AudioContext & notifications', () => {
+  let originalAudioContext
+  let originalVibrate
+  let originalTitle
+  let mockAudioCtx
+  let MockAudioContext
 
+  beforeEach(() => {
+    jest.useFakeTimers()
+    jest.setSystemTime(new Date('2026-12-13T12:00:00Z'))
+    originalTitle = document.title
+    document.title = 'Seasoned'
 
+    originalAudioContext = window.AudioContext
+    mockAudioCtx = {
+      state: 'suspended',
+      currentTime: 0,
+      destination: {},
+      resume: jest.fn().mockResolvedValue(undefined),
+      close: jest.fn().mockResolvedValue(undefined),
+      createOscillator: jest.fn(() => ({
+        type: 'sine',
+        frequency: { value: 0, setValueAtTime: jest.fn(), exponentialRampToValueAtTime: jest.fn() },
+        connect: jest.fn(),
+        start: jest.fn(),
+        stop: jest.fn(),
+      })),
+      createGain: jest.fn(() => ({
+        gain: { setValueAtTime: jest.fn(), exponentialRampToValueAtTime: jest.fn() },
+        connect: jest.fn(),
+      })),
+    }
+    MockAudioContext = jest.fn(() => mockAudioCtx)
+    window.AudioContext = MockAudioContext
 
+    originalVibrate = navigator.vibrate
+    navigator.vibrate = jest.fn()
+  })
+
+  afterEach(() => {
+    jest.useRealTimers()
+    window.AudioContext = originalAudioContext
+    navigator.vibrate = originalVibrate
+    document.title = originalTitle
+  })
+
+  test('unlocks a single shared AudioContext on Start timer, reuses it across beeps, and closes on unmount', () => {
+    const { unmount } = (() => {
+      const recipe = {
+        name: 'Quick Boil',
+        ingredients: ['water'],
+        instructions: ['Boil for 5 seconds.'],
+      }
+      const utils = render(<CookingNavigator recipe={recipe} onClose={jest.fn()} />)
+      return utils
+    })()
+
+    fireEvent.click(screen.getByText('Start Cooking →'))
+    fireEvent.click(screen.getByRole('button', { name: 'Start 5 seconds timer' }))
+
+    // Created and resumed synchronously inside user click gesture
+    expect(MockAudioContext).toHaveBeenCalledTimes(1)
+    expect(mockAudioCtx.resume).toHaveBeenCalledTimes(1)
+    expect(document.title).toContain('00:05 5 seconds')
+
+    // Advance 5s so timer finishes and starts repeating alarm
+    act(() => {
+      jest.advanceTimersByTime(5000)
+    })
+
+    // Advance 6s more (3 additional alarm intervals at 2000ms each)
+    act(() => {
+      jest.advanceTimersByTime(6000)
+    })
+
+    // Never creates additional AudioContexts
+    expect(MockAudioContext).toHaveBeenCalledTimes(1)
+    expect(mockAudioCtx.createOscillator).toHaveBeenCalledTimes(4)
+
+    // Unmount closes the shared context and restores document.title
+    unmount()
+    expect(mockAudioCtx.close).toHaveBeenCalledTimes(1)
+    expect(document.title).toBe('Seasoned')
+  })
+
+  test('syncs countdown immediately from wall-clock endsAt when tab wakes via visibilitychange or focus', () => {
+    renderNavigator({ instructions: ['Simmer for 5 minutes.'] })
+    fireEvent.click(screen.getByText('Start Cooking →'))
+    fireEvent.click(screen.getByRole('button', { name: 'Start 5 minutes timer' }))
+
+    expect(screen.getByText('05:00')).toBeInTheDocument()
+
+    // Simulate mobile screen lock / backgrounded tab where setInterval did not fire:
+    // jump wall-clock forward by 2 minutes (120s) without advancing interval ticks.
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
+    jest.setSystemTime(new Date('2026-12-13T12:02:00Z'))
+
+    // User unlocks phone / returns to tab
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    expect(screen.getByText('03:00')).toBeInTheDocument()
+    expect(document.title).toContain('03:00 5 minutes')
+
+    // Jump past the remaining 3 minutes and fire window focus
+    jest.setSystemTime(new Date('2026-12-13T12:05:10Z'))
+    act(() => {
+      window.dispatchEvent(new Event('focus'))
+    })
+
+    expect(screen.getByText('00:00')).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent('5 minutes timer finished')
+    expect(navigator.vibrate).toHaveBeenCalledWith([200, 100, 200])
+    expect(document.title).toContain('5 minutes done')
+  })
+
+  test('pauses accurately against wall-clock, ignores locked-screen drift while paused, and resumes', () => {
+    renderNavigator({ instructions: ['Bake for 2 minutes.'] })
+    fireEvent.click(screen.getByText('Start Cooking →'))
+    fireEvent.click(screen.getByRole('button', { name: 'Start 2 minutes timer' }))
+
+    // Advance 30s -> 01:30 remaining
+    jest.setSystemTime(new Date('2026-12-13T12:00:30Z'))
+    act(() => {
+      window.dispatchEvent(new Event('focus'))
+    })
+    expect(screen.getByText('01:30')).toBeInTheDocument()
+
+    // Pause timer
+    fireEvent.click(screen.getByRole('button', { name: 'Pause 2 minutes timer' }))
+    expect(document.title).toContain('⏸ 01:30 2 minutes')
+
+    // Time passes while paused — timer must stay at 01:30
+    jest.setSystemTime(new Date('2026-12-13T12:03:00Z'))
+    act(() => {
+      window.dispatchEvent(new Event('focus'))
+    })
+    expect(screen.getByText('01:30')).toBeInTheDocument()
+
+    // Resume timer — still needs 90s from now
+    fireEvent.click(screen.getByRole('button', { name: 'Resume 2 minutes timer' }))
+    expect(screen.getByText('01:30')).toBeInTheDocument()
+
+    jest.setSystemTime(new Date('2026-12-13T12:04:30Z'))
+    act(() => {
+      window.dispatchEvent(new Event('focus'))
+    })
+    expect(screen.getByText('00:00')).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent('2 minutes timer finished')
+
+    // Stopping the finished timer restores document.title
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss 2 minutes timer' }))
+    expect(document.title).toBe('Seasoned')
+  })
+
+  test('auto-stops repeating alarm after 2 minutes and safeClose checks real-time endsAt', () => {
+    const confirmSpy = jest.spyOn(window, 'confirm').mockReturnValue(false)
+    const { onClose } = renderNavigator({ instructions: ['Toast for 5 seconds.'] })
+    fireEvent.click(screen.getByText('Start Cooking →'))
+    fireEvent.click(screen.getByRole('button', { name: 'Start 5 seconds timer' }))
+
+    // Attempting to close while timer is still running prompts confirmation
+    openOptionsMenu()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Close' }))
+    expect(confirmSpy).toHaveBeenCalledTimes(1)
+    expect(onClose).not.toHaveBeenCalled()
+    confirmSpy.mockRestore()
+
+    // Advance 5s to complete, then 120s so the 2-minute auto-stop clears the alarm interval
+    act(() => {
+      jest.advanceTimersByTime(5000)
+    })
+    const callsAtDone = mockAudioCtx.createOscillator.mock.calls.length
+    act(() => {
+      jest.advanceTimersByTime(125000)
+    })
+    const callsAfterAutoStop = mockAudioCtx.createOscillator.mock.calls.length
+    expect(callsAfterAutoStop).toBeGreaterThan(callsAtDone)
+
+    // Further time advancement produces no more beeps
+    act(() => {
+      jest.advanceTimersByTime(10000)
+    })
+    expect(mockAudioCtx.createOscillator.mock.calls.length).toBe(callsAfterAutoStop)
+  })
+})

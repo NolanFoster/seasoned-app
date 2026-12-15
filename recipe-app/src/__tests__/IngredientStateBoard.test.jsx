@@ -197,9 +197,9 @@ describe('IngredientStateBoard UI Component', () => {
       />
     )
     fireEvent.click(screen.getByText('yellow onion'))
-    fireEvent.change(screen.getByLabelText('Select state'), { target: { value: 'caramelized' } })
-    fireEvent.change(screen.getByLabelText('Custom state refinement'), { target: { value: 'golden brown' } })
-    fireEvent.change(screen.getByLabelText('Select location'), { target: { value: 'pan' } })
+    fireEvent.change(screen.getByRole('combobox', { name: /State:/i }), { target: { value: 'caramelized' } })
+    fireEvent.change(screen.getByLabelText(/Custom refinement/i), { target: { value: 'golden brown' } })
+    fireEvent.change(screen.getByRole('combobox', { name: /Location:/i }), { target: { value: 'pan' } })
     fireEvent.click(screen.getByText('Apply Update'))
     expect(onPatchState).toHaveBeenCalledWith(expect.any(String), { state: 'golden brown', location: 'pan' })
   })
@@ -238,18 +238,9 @@ describe('IngredientStateBoard UI Component', () => {
     expect(screen.queryByText('Track New Kitchen Entity')).toBeNull()
   })
 
-  it('opens the editor from keyboard Enter and Space on a chip', () => {
-    const { unmount } = render(
-      <IngredientStateBoard
-        tracker={sampleTracker}
-        onPatchState={jest.fn()}
-        onAddEntity={jest.fn()}
-      />
-    )
-    let chip = screen.getByText('yellow onion').closest('[role="button"]')
-    fireEvent.keyDown(chip, { key: 'Enter' })
-    expect(screen.getByText(/Correct state for: yellow onion/i)).toBeInTheDocument()
-    unmount()
+  it('renders entity chips as native buttons with aria-expanded and opens an accessible non-modal edit region', () => {
+    const scrollIntoView = jest.fn()
+    Element.prototype.scrollIntoView = scrollIntoView
 
     render(
       <IngredientStateBoard
@@ -258,9 +249,43 @@ describe('IngredientStateBoard UI Component', () => {
         onAddEntity={jest.fn()}
       />
     )
-    chip = screen.getByText('yellow onion').closest('[role="button"]')
-    fireEvent.keyDown(chip, { key: ' ' })
-    expect(screen.getByText(/Correct state for: yellow onion/i)).toBeInTheDocument()
+
+    const chip = screen.getByRole('button', { name: /yellow onion: raw at counter/i })
+    expect(chip.tagName).toBe('BUTTON')
+    expect(chip).toHaveAttribute('type', 'button')
+    expect(chip).toHaveAttribute('aria-expanded', 'false')
+
+    fireEvent.click(chip)
+
+    expect(chip).toHaveAttribute('aria-expanded', 'true')
+    const editRegion = screen.getByRole('region', { name: /Edit state for yellow onion/i })
+    expect(editRegion).not.toHaveAttribute('aria-modal')
+    expect(screen.getByRole('combobox', { name: /State:/i })).toHaveFocus()
+    expect(scrollIntoView).toHaveBeenCalled()
+
+    // Enum options are humanized while keeping raw option values
+    expect(screen.getByRole('option', { name: 'In use' })).toHaveValue('in-use')
+    expect(screen.getByRole('option', { name: 'Deep fried' })).toHaveValue('deep-fried')
+    expect(screen.getByRole('option', { name: 'Baking sheet' })).toHaveValue('baking-sheet')
+
+    // Escape closes the edit region and restores focus to the trigger chip
+    fireEvent.keyDown(editRegion, { key: 'Escape' })
+    expect(screen.queryByRole('region', { name: /Edit state for yellow onion/i })).not.toBeInTheDocument()
+    expect(chip).toHaveAttribute('aria-expanded', 'false')
+    expect(chip).toHaveFocus()
+  })
+
+  it('marks warning icon aria-hidden="true" inside alert banner', () => {
+    const { container } = render(
+      <IngredientStateBoard
+        tracker={sampleTracker}
+        warning={{ severity: 'critical', warning: 'Food Safety Warning: Chicken is marked as frozen.' }}
+        onPatchState={jest.fn()}
+        onAddEntity={jest.fn()}
+      />
+    )
+    const icon = container.querySelector('.cn-state-warning-icon')
+    expect(icon).toHaveAttribute('aria-hidden', 'true')
   })
 
   it('shows a user-edited badge on user-sourced entities', () => {
@@ -274,5 +299,29 @@ describe('IngredientStateBoard UI Component', () => {
       />
     )
     expect(screen.getByTitle('Manually edited')).toBeInTheDocument()
+  })
+
+  it('toggles edit region closed on second chip click and closes add modal on Escape', () => {
+    render(
+      <IngredientStateBoard
+        tracker={sampleTracker}
+        onPatchState={jest.fn()}
+        onAddEntity={jest.fn()}
+      />
+    )
+
+    const chip = screen.getByRole('button', { name: /yellow onion: raw at counter/i })
+    fireEvent.click(chip)
+    expect(screen.getByRole('region', { name: /Edit state for yellow onion/i })).toBeInTheDocument()
+
+    // Second click closes edit region
+    fireEvent.click(chip)
+    expect(screen.queryByRole('region', { name: /Edit state for yellow onion/i })).not.toBeInTheDocument()
+
+    // Open add modal and press Escape
+    fireEvent.click(screen.getByTitle('Add intermediate or tool'))
+    const dialog = screen.getByRole('dialog', { name: 'Add new entity' })
+    fireEvent.keyDown(dialog, { key: 'Escape' })
+    expect(screen.queryByRole('dialog', { name: 'Add new entity' })).not.toBeInTheDocument()
   })
 })
