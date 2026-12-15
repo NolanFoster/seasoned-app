@@ -7140,6 +7140,200 @@ button.generation-composer-check[aria-pressed="true"] {
 
 
 
+/* ── Culinary Elevation Composer & Highlights ────────────────────────────── */
+.elevate-style-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr));
+  gap: 0.6rem;
+}
+
+.elevate-style-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  padding: 0.75rem;
+  border: 1px solid rgb(var(--color-white-rgb) / 0.14);
+  border-radius: var(--radius-md);
+  background: rgb(var(--color-white-rgb) / 0.04);
+  color: var(--color-on-surface);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+
+.elevate-style-card strong {
+  font-size: 0.88rem;
+  color: var(--color-on-surface);
+}
+
+.elevate-style-card span {
+  font-size: 0.76rem;
+  line-height: 1.4;
+  color: var(--color-on-surface-variant);
+}
+
+.elevate-style-card:hover,
+.elevate-style-card:focus-visible {
+  border-color: rgb(var(--color-primary-rgb) / 0.65);
+  background: rgb(var(--color-primary-rgb) / 0.08);
+}
+
+.elevate-style-card--active {
+  border-color: var(--color-primary);
+  background: rgb(var(--color-primary-rgb) / 0.16);
+}
+
+.elevation-highlights {
+  margin: 0.9rem 0 1.1rem;
+  border: 1px solid rgb(var(--color-primary-rgb) / 0.35);
+  border-radius: var(--radius-md);
+  background: rgb(var(--color-primary-rgb) / 0.07);
+}
+
+.elevation-highlights-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.75rem 0.95rem;
+  cursor: pointer;
+  list-style: none;
+}
+
+.elevation-highlights-summary::-webkit-details-marker {
+  display: none;
+}
+
+.elevation-highlights-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--color-on-surface);
+  font-size: 0.9rem;
+}
+
+.elevation-style-pill,
+.elevation-count-pill,
+.elevation-cat-badge,
+.elevation-pantry-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.15rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.elevation-style-pill {
+  background: rgb(var(--color-primary-rgb) / 0.22);
+  color: var(--color-primary);
+}
+
+.elevation-count-pill {
+  background: rgb(var(--color-white-rgb) / 0.08);
+  color: var(--color-on-surface-variant);
+}
+
+.elevation-highlights-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 0 0.95rem 0.9rem;
+}
+
+.elevation-highlights-lead {
+  margin: 0;
+  color: var(--color-on-surface);
+  font-size: 0.86rem;
+  line-height: 1.5;
+}
+
+.elevation-changes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.elevation-change-item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.65rem 0.75rem;
+  border: 1px solid rgb(var(--color-white-rgb) / 0.1);
+  border-radius: var(--radius-sm);
+  background: rgb(var(--color-shadow-rgb) / 0.18);
+}
+
+.elevation-change-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.84rem;
+  color: var(--color-on-surface);
+}
+
+.elevation-cat-badge {
+  background: rgb(var(--color-elevate-rgb) / 0.2);
+  color: var(--color-tertiary);
+}
+
+.elevation-cat-badge--modern_equipment {
+  background: rgb(var(--color-info-rgb) / 0.2);
+  color: var(--color-info);
+}
+
+.elevation-cat-badge--flavor_pairing {
+  background: rgb(var(--color-primary-rgb) / 0.22);
+  color: var(--color-primary);
+}
+
+.elevation-pantry-badge {
+  background: var(--color-success-container);
+  color: var(--color-success-on-container);
+}
+
+.elevation-change-what,
+.elevation-change-why {
+  margin: 0;
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+
+.elevation-change-what {
+  color: var(--color-on-surface);
+}
+
+.elevation-change-why {
+  color: var(--color-on-surface-variant);
+}
+
+.elevation-highlights-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.elevation-revert-btn {
+  padding: 0.4rem 0.75rem;
+  border: 1px solid rgb(var(--color-white-rgb) / 0.18);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-on-surface-variant);
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.elevation-revert-btn:hover,
+.elevation-revert-btn:focus-visible {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
 /* ── Print: the method and ingredients, not the app chrome (#644) ── */
 @media print {
   @page { margin: 0.6in; }
@@ -7175,6 +7369,7 @@ button.generation-composer-check[aria-pressed="true"] {
   .recipe-card button,
   .planner-feedback,
   .recipe-card .recipe-checks,
+  .recipe-card .elevation-highlights,
   .recipe-card .recipe-image,
   .recipe-card .recipe-image *,
   .recipe-card .recipe-image-unavailable,

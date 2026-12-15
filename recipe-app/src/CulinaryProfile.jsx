@@ -34,6 +34,10 @@ const EQUIPMENT_OPTIONS = [
   ['slow_cooker', 'Slow cooker'],
   ['grill', 'Grill'],
   ['blender', 'Blender'],
+  ['cast_iron', 'Cast iron'],
+  ['dutch_oven', 'Dutch oven'],
+  ['sous_vide', 'Sous vide'],
+  ['instant_read_thermometer', 'Thermometer'],
 ]
 
 function listValue(value) {

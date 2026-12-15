@@ -24,6 +24,7 @@ export default function RecipeCard({
   recipe,
   onClose,
   onElevate,
+  onRevertElevation,
   onAdapt,
   isElevating,
   isAdapting = false,
@@ -570,6 +571,7 @@ export default function RecipeCard({
       <RecipeCardDisplay
         recipe={recipe}
         onCookClick={handleCookClick}
+        onRevertElevation={onRevertElevation}
         primaryActions={primaryActions}
         utilityActions={utilityActions}
         onSelectSide={(sideRecipe) => setViewingSideRecipe(sideRecipe)}
