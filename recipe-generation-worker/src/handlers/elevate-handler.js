@@ -7,7 +7,7 @@ import { resolveElevationSystemPrompt } from '../prompt-registry.js';
 import {
   formatElevationContextForPrompt,
   normalizeElevationStyle,
-  retrieveElevationContext
+  retrieveElevationContextWithD1
 } from '../culinary-knowledge/retriever.js';
 import { scoreElevationOutput } from '../elevation-scoring.js';
 
@@ -295,7 +295,11 @@ function resolveOptionsFromContext(recipe, options = {}) {
  */
 export async function elevateRecipeWithKnowledge(recipe, env = {}, options = {}) {
   const resolved = resolveOptionsFromContext(recipe, options);
-  const retrievalContext = retrieveElevationContext(recipe, resolved);
+  const retrievalContext = await retrieveElevationContextWithD1(
+    recipe,
+    resolved,
+    env?.CULINARY_KB_DB || null
+  );
 
   const annotateElevated = (value) => applyProcessSafetyGates(
     resolved.hardAllergens.length > 0 ? enforceAllergenSafety(value, resolved.hardAllergens) : value,
@@ -336,6 +340,7 @@ export async function elevateRecipeWithKnowledge(recipe, env = {}, options = {})
         style: retrievalContext.style,
         equipment: retrievalContext.equipment,
         archetypes: retrievalContext.archetypes,
+        kbSource: retrievalContext.kbSource || 'bundled',
         knowledgeCardsUsed: retrievalContext.cardIds
       },
       elevatedAt: new Date().toISOString(),
@@ -490,6 +495,7 @@ export async function elevateRecipeWithKnowledge(recipe, env = {}, options = {})
     style: retrievalContext.style,
     equipment: retrievalContext.equipment,
     archetypes: retrievalContext.archetypes,
+    kbSource: retrievalContext.kbSource || 'bundled',
     knowledgeCardsUsed: retrievalContext.cardIds,
     ...(traceId ? { traceId } : {})
   };

@@ -86,9 +86,10 @@ export function scoreElevationOutput(baseRecipe, elevatedRecipe, retrievalContex
       : `Referenced unavailable equipment: ${disallowedUsed.join(', ')}`
   });
 
-  // 4. Knowledge grounding (did elevation apply >=1 retrieved technique or flavor pairing?)
+  // 4. Knowledge grounding (did elevation apply >=1 retrieved technique, flavor pairing, or food-science bridge?)
   const techniqueCards = retrievalContext?.techniqueCards || [];
   const flavorCards = retrievalContext?.flavorCards || [];
+  const foodScienceCards = retrievalContext?.foodScienceCards || [];
   const fullElevatedText = `${elevatedIngredients.join('\n')}\n${instructionBlob}`.toLowerCase();
 
   let groundedHits = 0;
@@ -108,7 +109,16 @@ export function scoreElevationOutput(baseRecipe, elevatedRecipe, retrievalContex
       }
     }
   }
-  const hasKnowledge = techniqueCards.length + flavorCards.length > 0;
+  for (const card of foodScienceCards) {
+    for (const pairing of card.pairings || []) {
+      const phrase = String(pairing.item || '').toLowerCase().trim();
+      if (phrase.length >= 3 && fullElevatedText.includes(phrase)) {
+        groundedHits += 1;
+        break;
+      }
+    }
+  }
+  const hasKnowledge = techniqueCards.length + flavorCards.length + foodScienceCards.length > 0;
   const groundedScore = !hasKnowledge ? 1.0 : groundedHits > 0 ? 1.0 : 0.0;
   scores.push({
     name: 'elevation_grounded_cards',

@@ -1,5 +1,10 @@
 import { FLAVOR_AFFINITIES } from './flavor-affinities.js';
 import { TECHNIQUE_PLAYBOOK } from './technique-playbook.js';
+import {
+  extractCandidateAnchorTerms,
+  loadCuratedKnowledgeFromD1,
+  loadFoodSciencePairingsFromD1
+} from './d1-store.js';
 
 export const ELEVATION_STYLES = Object.freeze([
   'chef_polish',
@@ -210,12 +215,12 @@ function containsWholeTerm(text, term) {
   return new RegExp(`\\b${escapeRegExp(term.toLowerCase())}\\b`, 'i').test(text);
 }
 
-function selectFlavorCards(recipe, { blockedAllergens, avoidTerms, pantryNames, flavorGaps, cuisine }) {
+function selectFlavorCards(recipe, { affinities = FLAVOR_AFFINITIES, blockedAllergens, avoidTerms, pantryNames, flavorGaps, cuisine }) {
   const ingredientBlob = `${recipe?.name || ''}\n${(Array.isArray(recipe?.ingredients) ? recipe.ingredients : []).join('\n')}`.toLowerCase();
   const normalizedCuisine = typeof cuisine === 'string' ? cuisine.trim().toLowerCase() : '';
   const matchedAnchors = [];
 
-  for (const anchor of FLAVOR_AFFINITIES) {
+  for (const anchor of affinities) {
     const matchedAlias = anchor.aliases.find((alias) => containsWholeTerm(ingredientBlob, alias));
     if (!matchedAlias) continue;
 
@@ -270,12 +275,12 @@ function selectFlavorCards(recipe, { blockedAllergens, avoidTerms, pantryNames, 
   return matchedAnchors.slice(0, 4);
 }
 
-function selectTechniqueCards({ archetypes, style, equipmentList, maxCookTimeMin, skillLevel, blockedAllergens, dietSet, elevationFocus }) {
+function selectTechniqueCards({ playbook = TECHNIQUE_PLAYBOOK, archetypes, style, equipmentList, maxCookTimeMin, skillLevel, blockedAllergens, dietSet, elevationFocus }) {
   const equipmentSet = new Set(equipmentList);
   const focusLower = typeof elevationFocus === 'string' ? elevationFocus.toLowerCase() : '';
   const scored = [];
 
-  for (const card of TECHNIQUE_PLAYBOOK) {
+  for (const card of playbook) {
     // 1. Strict equipment gate: every required piece of equipment must be available.
     if (!card.requiredEquipment.every((eq) => equipmentSet.has(eq))) continue;
 
@@ -333,9 +338,66 @@ function selectTechniqueCards({ archetypes, style, equipmentList, maxCookTimeMin
   return scored.slice(0, 3);
 }
 
+function selectFoodScienceCards(recipe, {
+  foodSciencePairings = [],
+  curatedFlavorCards = [],
+  blockedAllergens,
+  avoidTerms,
+  pantryNames
+}) {
+  if (!Array.isArray(foodSciencePairings) || foodSciencePairings.length === 0) return [];
+
+  const ingredientBlob = `${recipe?.name || ''}\n${(Array.isArray(recipe?.ingredients) ? recipe.ingredients : []).join('\n')}`.toLowerCase();
+  const curatedItems = new Set(
+    curatedFlavorCards
+      .flatMap((card) => (card.suggestions || []).map((s) => String(s.item || '').toLowerCase()))
+      .filter(Boolean)
+  );
+
+  const byAnchor = new Map();
+  for (const row of foodSciencePairings) {
+    if (!row || typeof row.anchor !== 'string' || typeof row.pairedItem !== 'string') continue;
+    const entryAllergens = Array.isArray(row.allergens) ? row.allergens : [];
+    if (entryAllergens.some((allergen) => blockedAllergens.has(allergen))) continue;
+    if (isAvoided(row.pairedItem, avoidTerms)) continue;
+    if (containsWholeTerm(ingredientBlob, row.pairedItem)) continue;
+    const pairedLower = row.pairedItem.toLowerCase();
+    if ([...curatedItems].some((item) => item.includes(pairedLower) || pairedLower.includes(item))) continue;
+
+    const pantryMatch = matchesPantry(row.pairedItem, pantryNames);
+    const score = (Number(row.combinedScore) || 0) + (pantryMatch ? 0.5 : 0);
+
+    if (!byAnchor.has(row.anchor)) byAnchor.set(row.anchor, []);
+    byAnchor.get(row.anchor).push({
+      item: row.pairedItem,
+      pmiScore: Number(row.pmiScore) || 0,
+      sharedCompounds: Number(row.sharedCompounds) || 0,
+      topCompounds: typeof row.topCompounds === 'string' ? row.topCompounds : '',
+      pantryMatch,
+      score
+    });
+  }
+
+  const cards = [];
+  for (const [anchor, pairings] of byAnchor.entries()) {
+    pairings.sort((a, b) => b.score - a.score);
+    const topPairings = pairings.slice(0, 3);
+    if (topPairings.length === 0) continue;
+    const inTitleBoost = containsWholeTerm(String(recipe?.name || ''), anchor) ? 0.35 : 0;
+    cards.push({
+      anchor,
+      pairings: topPairings,
+      score: topPairings[0].score + inTitleBoost
+    });
+  }
+
+  cards.sort((a, b) => b.score - a.score);
+  return cards.slice(0, 2);
+}
+
 /**
- * Deterministically retrieve allergen-safe, equipment-gated Flavor Affinity
- * cards and Classical/Modern Technique cards for a recipe elevation pass.
+ * Deterministically retrieve allergen-safe, equipment-gated Flavor Affinity,
+ * Open Food-Science (FlavorGraph), and Technique cards for recipe elevation.
  */
 export function retrieveElevationContext(recipe, options = {}) {
   const style = normalizeElevationStyle(options.style);
@@ -346,7 +408,15 @@ export function retrieveElevationContext(recipe, options = {}) {
   const avoidTerms = buildAvoidTerms(options.softAvoids, options.excludeIngredients);
   const pantryNames = normalizePantryNames(options.pantryIngredients);
 
+  const affinities = Array.isArray(options.curatedAffinities) && options.curatedAffinities.length > 0
+    ? options.curatedAffinities
+    : FLAVOR_AFFINITIES;
+  const playbook = Array.isArray(options.techniquePlaybook) && options.techniquePlaybook.length > 0
+    ? options.techniquePlaybook
+    : TECHNIQUE_PLAYBOOK;
+
   const flavorCards = selectFlavorCards(recipe, {
+    affinities,
     blockedAllergens,
     avoidTerms,
     pantryNames,
@@ -354,7 +424,16 @@ export function retrieveElevationContext(recipe, options = {}) {
     cuisine: recipe?.cuisine
   });
 
+  const foodScienceCards = selectFoodScienceCards(recipe, {
+    foodSciencePairings: options.foodSciencePairings || [],
+    curatedFlavorCards: flavorCards,
+    blockedAllergens,
+    avoidTerms,
+    pantryNames
+  });
+
   const techniqueCards = selectTechniqueCards({
+    playbook,
     archetypes,
     style,
     equipmentList: equipment,
@@ -365,18 +444,50 @@ export function retrieveElevationContext(recipe, options = {}) {
     elevationFocus: options.elevationFocus
   });
 
+  const kbSource = options.kbSource
+    || (foodScienceCards.length > 0 ? 'd1+curated' : 'bundled');
+
   return {
     style,
     equipment,
     archetypes,
     flavorGaps,
     flavorCards,
+    foodScienceCards,
     techniqueCards,
+    kbSource,
     cardIds: [
       ...flavorCards.map((card) => `flavor:${card.id}`),
+      ...foodScienceCards.map((card) => `science:${card.anchor}`),
       ...techniqueCards.map((card) => `technique:${card.id}`)
     ]
   };
+}
+
+/**
+ * Async D1-backed wrapper: queries `CULINARY_KB_DB` for FlavorGraph food-science
+ * pairings (plus optional D1 curated overrides) and feeds them through the exact
+ * same deterministic allergen/equipment/pantry retriever pipeline.
+ */
+export async function retrieveElevationContextWithD1(recipe, options = {}, db = null) {
+  if (!db || typeof db.prepare !== 'function') {
+    return retrieveElevationContext(recipe, { ...options, kbSource: 'bundled' });
+  }
+
+  const candidateTerms = extractCandidateAnchorTerms(recipe);
+  const [foodSciencePairings, curatedFromD1] = await Promise.all([
+    loadFoodSciencePairingsFromD1(db, candidateTerms),
+    loadCuratedKnowledgeFromD1(db)
+  ]);
+
+  const usedD1 = foodSciencePairings.length > 0 || Boolean(curatedFromD1);
+  return retrieveElevationContext(recipe, {
+    ...options,
+    foodSciencePairings,
+    curatedAffinities: curatedFromD1?.curatedAffinities || options.curatedAffinities,
+    techniquePlaybook: curatedFromD1?.techniquePlaybook || options.techniquePlaybook,
+    kbSource: usedD1 ? 'd1+curated' : 'bundled'
+  });
 }
 
 /**
@@ -410,6 +521,21 @@ export function formatElevationContextForPrompt(context) {
         .join('; ');
       const bridgeText = card.cuisineBridge?.length ? ` | Cuisine bridge: ${card.cuisineBridge.join(', ')}` : '';
       lines.push(`- For ${card.matchedOn}: ${pairings}${bridgeText}`);
+    }
+  }
+
+  if (context.foodScienceCards?.length > 0) {
+    lines.push('\n### Open Food-Science Molecular Pairings (FlavorGraph shared flavor compounds & co-occurrence):');
+    for (const card of context.foodScienceCards) {
+      const pairingList = card.pairings
+        .map((p) => {
+          const compoundNote = p.sharedCompounds > 0
+            ? `${p.sharedCompounds} shared compounds${p.topCompounds ? `: ${p.topCompounds}` : ''}`
+            : `co-occurrence score ${p.pmiScore.toFixed(2)}`;
+          return `${p.item}${p.pantryMatch ? ' (IN USER PANTRY)' : ''} [${compoundNote}]`;
+        })
+        .join('; ');
+      lines.push(`- Molecular bridges for ${card.anchor}: ${pairingList}`);
     }
   }
 
