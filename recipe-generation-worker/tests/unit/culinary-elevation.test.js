@@ -453,4 +453,69 @@ describe('POST /elevate endpoint', () => {
     expect(Array.isArray(parsed.ingredients)).toBe(true);
     expect(Array.isArray(parsed.instructions)).toBe(true);
   });
+
+  it('honors requested servings, spiceLevel, cuisine, dietary, exclusions, and time constraints in POST /elevate prompts', async () => {
+    const run = vi.fn().mockResolvedValue({
+      response: {
+        name: 'Elevated Thai Curry',
+        description: 'Mild Thai curry scaled for 2',
+        ingredients: ['1 cup coconut milk', '1 block tofu'],
+        instructions: ['Simmer curry for 15 minutes.'],
+        prepTime: '10 min',
+        cookTime: '15 min',
+        totalTime: '25 min',
+        servings: '2 servings',
+        difficulty: 'Easy'
+      }
+    });
+
+    const resWithConstraints = await worker.fetch(new Request('https://example.test/elevate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        baseRecipe: {
+          name: 'Tofu Stir-Fry',
+          ingredients: ['1 block tofu', '1 tbsp chili flakes', '1 tbsp cilantro'],
+          instructions: ['Stir fry tofu.'],
+          servings: '4 servings'
+        },
+        constraints: {
+          servings: 2,
+          spiceLevel: 0,
+          cuisine: 'thai',
+          dietary: ['vegetarian'],
+          excludeIngredients: ['cilantro'],
+          maxCookTime: 30,
+          skillLevel: 'beginner'
+        }
+      })
+    }), { AI: { run } });
+
+    expect(resWithConstraints.status).toBe(200);
+    const constrainedPrompt = run.mock.calls[0][1].messages[1].content;
+    expect(constrainedPrompt).toContain('Target servings: 2');
+    expect(constrainedPrompt).toContain('Target spice level: 0/5 (no heat / mild)');
+    expect(constrainedPrompt).toContain('Target cuisine style: thai');
+    expect(constrainedPrompt).toContain('Dietary requirements (strict): vegetarian');
+    expect(constrainedPrompt).toContain('Exclude ingredients (do not include): cilantro');
+    expect(constrainedPrompt).toContain('Maximum total cooking time: 30 minutes');
+    expect(constrainedPrompt).toContain('Cook skill level: beginner');
+
+    const resWithoutDefaults = await worker.fetch(new Request('https://example.test/elevate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        baseRecipe: {
+          name: 'Plain Rice',
+          ingredients: ['1 cup rice', '2 cups water'],
+          instructions: ['Cook rice.']
+        }
+      })
+    }), { AI: { run } });
+
+    expect(resWithoutDefaults.status).toBe(200);
+    const defaultPrompt = run.mock.calls[1][1].messages[1].content;
+    expect(defaultPrompt).not.toContain('Target servings:');
+    expect(defaultPrompt).not.toContain('Target spice level:');
+  });
 });
