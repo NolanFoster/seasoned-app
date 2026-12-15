@@ -15,7 +15,9 @@ const SPECIALIZED_EQUIPMENT_PATTERNS = Object.freeze([
 
 const BLOAT_BUDGET_BY_STYLE = Object.freeze({
   chef_polish: 4,
+  faster_smarter: 4,
   modern_fast: 4,
+  modern_precision: 5,
   restaurant_depth: 6
 });
 

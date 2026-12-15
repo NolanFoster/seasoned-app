@@ -4,17 +4,22 @@ export const ELEVATION_STYLES = [
   {
     id: 'chef_polish',
     label: "Chef's Polish",
-    summary: 'Flavor Bible balance + classical technique upgrades, weeknight-friendly.',
+    summary: 'Flavor Bible balance + refined technique in roughly the same cook time.',
   },
   {
-    id: 'modern_fast',
-    label: 'Modern & Faster',
-    summary: 'Instant Pot, air fryer & kitchen-science shortcuts with full depth.',
+    id: 'faster_smarter',
+    label: 'Faster & Smarter',
+    summary: 'Time-saving methods like 60-min Instant Pot broth, air fryer & gelatin pan sauces.',
+  },
+  {
+    id: 'modern_precision',
+    label: 'Modern Precision',
+    summary: 'Food science & precision gear — sous-vide, reverse sear, emulsions & temp targets.',
   },
   {
     id: 'restaurant_depth',
     label: 'Restaurant Project',
-    summary: 'Maximum flavor layering, dry brining & weekend culinary craft.',
+    summary: 'Weekend-level craft: dry brining, roasted-bone stocks, Dutch oven & layered finishes.',
   },
 ]
 

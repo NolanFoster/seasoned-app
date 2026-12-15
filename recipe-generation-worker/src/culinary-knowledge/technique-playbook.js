@@ -164,6 +164,32 @@ export const TECHNIQUE_PLAYBOOK = Object.freeze([
     whyItWorks: 'High-shear blades shatter droplets down to micron scale, creating creamy body without needing heavy cream.',
     safetyNotes: 'When blending hot liquids, remove the center lid plug and cover with a folded kitchen towel to vent steam safely.'
   },
+  {
+    id: 'koji_umami_cure',
+    name: 'Shio Koji Enzymatic Tenderizing Cure',
+    category: 'modern',
+    appliesTo: ['roast_bake', 'sear_saute'],
+    requiredEquipment: ['stovetop'],
+    timeImpact: 'slower',
+    skillLevel: 'intermediate',
+    whenToUse: 'Chicken, pork, steak, or roasted vegetables where deep umami and restaurant-grade crust are worth a brief advance cure.',
+    parameters: 'Coat protein lightly in shio koji (1 tbsp per lb) for 2–12 hours refrigerated, wipe off excess before searing or roasting over moderate-high heat.',
+    whyItWorks: 'Amylase and protease enzymes convert starches to sugars and break down tough proteins, creating rapid deep Maillard browning and savory tenderness.',
+    safetyNotes: 'Keep cured protein refrigerated and watch heat closely during searing since free sugars brown faster.'
+  },
+  {
+    id: 'equilibrium_salt_brine',
+    name: 'Precision 1.25% Equilibrium Seasoning',
+    category: 'modern',
+    appliesTo: ['roast_bake', 'sear_saute'],
+    requiredEquipment: [],
+    timeImpact: 'slower',
+    skillLevel: 'intermediate',
+    whenToUse: 'Lean pork chops, chicken breasts, or turkey roasts prone to drying out or tasting under-seasoned inside.',
+    parameters: 'Season with 1.25% kosher salt by meat weight (about 1 tsp Diamond Crystal or 3/4 tsp Morton per lb) 4–24 hours ahead, uncovered in the fridge.',
+    whyItWorks: 'Measured equilibrium salting prevents ever over-salting regardless of hold time while dissolving myosin proteins so lean meat retains 15–20% more moisture.',
+    safetyNotes: 'Refrigerate raw meat on the bottom shelf on a rimmed tray to avoid cross-contamination.'
+  },
 
   // ── Classical Culinary School Techniques ───────────────────────────────────
   {
