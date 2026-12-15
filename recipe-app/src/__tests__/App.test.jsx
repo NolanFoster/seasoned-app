@@ -1019,29 +1019,46 @@ describe('Elevate behaviour', () => {
     await waitFor(() => screen.getByRole('heading', { name: /Chocolate Cake/i }));
   }
 
-  test('Elevate button calls the generation endpoint with elevate:true', async () => {
+  test('Elevate button opens ElevateComposer and calls POST /elevate with baseRecipe', async () => {
     await loadRecipe();
 
     mockFetchOk({
       success: true,
-      recipe: { ...GENERATE_RESPONSE.recipe, name: 'Elevated Chocolate Cake' },
+      recipe: {
+        ...GENERATE_RESPONSE.recipe,
+        name: 'Elevated Chocolate Cake',
+        elevationStyle: 'modern_fast',
+        elevationSummary: 'Deepened cocoa flavor with espresso bloom and flaky salt.',
+        elevationChanges: [
+          {
+            category: 'flavor_pairing',
+            title: 'Bloomed Cocoa & Salt',
+            whatChanged: 'Bloomed cocoa in hot liquid and added finishing flaky salt.',
+            whyItWorks: 'Unlocks fat-soluble chocolate aromatics and balances sweetness.',
+          },
+        ],
+      },
     });
 
     fireEvent.click(screen.getByTitle('More options'));
     fireEvent.click(screen.getByTitle(/Elevate this recipe/i));
+    await waitFor(() => screen.getByRole('heading', { name: /Elevate Chocolate Cake/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Modern & Faster/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Elevate recipe' }));
 
     await waitFor(() => {
       const call = global.fetch.mock.calls.find(
-        ([url]) => url === 'https://test-gen.example.com/generate'
+        ([url]) => url === 'https://test-gen.example.com/elevate'
       );
       expect(call).toBeDefined();
       const body = JSON.parse(call[1].body);
-      expect(body.elevate).toBe(true);
-      expect(body.recipeName).toBe('Chocolate Cake');
+      expect(body.elevationStyle).toBe('modern_fast');
+      expect(body.baseRecipe.name).toBe('Chocolate Cake');
+      expect(body.baseRecipe.ingredients).toEqual(['2 cups flour', '1 cup cocoa']);
     });
   });
 
-  test('passes existing ingredients in the elevate request', async () => {
+  test('passes existing recipe instructions and ingredients in the elevate request', async () => {
     await loadRecipe();
 
     mockFetchOk({
@@ -1051,29 +1068,52 @@ describe('Elevate behaviour', () => {
 
     fireEvent.click(screen.getByTitle('More options'));
     fireEvent.click(screen.getByTitle(/Elevate this recipe/i));
+    await waitFor(() => screen.getByRole('heading', { name: /Elevate Chocolate Cake/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Elevate recipe' }));
 
     await waitFor(() => {
       const call = global.fetch.mock.calls.find(
-        ([url]) => url === 'https://test-gen.example.com/generate'
+        ([url]) => url === 'https://test-gen.example.com/elevate'
       );
+      expect(call).toBeDefined();
       const body = JSON.parse(call[1].body);
-      expect(body.ingredients).toEqual(['2 cups flour', '1 cup cocoa']);
+      expect(body.baseRecipe.ingredients).toEqual(['2 cups flour', '1 cup cocoa']);
+      expect(body.baseRecipe.instructions).toEqual(['Mix dry ingredients.', 'Bake at 350°F.']);
     });
   });
 
-  test('replaces card with Elevated badge after elevating', async () => {
+  test('replaces card with Elevated badge, shows highlights, and allows restoring original', async () => {
     await loadRecipe();
 
     mockFetchOk({
       success: true,
-      recipe: { ...GENERATE_RESPONSE.recipe, name: 'Elevated Chocolate Cake' },
+      recipe: {
+        ...GENERATE_RESPONSE.recipe,
+        name: 'Elevated Chocolate Cake',
+        elevationStyle: 'chef_polish',
+        elevationSummary: 'Enhanced with bloomed cocoa.',
+        elevationChanges: [
+          {
+            category: 'technique',
+            title: 'Cocoa Bloom',
+            whatChanged: 'Bloomed cocoa in hot liquid.',
+            whyItWorks: 'Deepens chocolate aroma.',
+          },
+        ],
+      },
     });
 
     fireEvent.click(screen.getByTitle('More options'));
     fireEvent.click(screen.getByTitle(/Elevate this recipe/i));
+    await waitFor(() => screen.getByRole('heading', { name: /Elevate Chocolate Cake/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Elevate recipe' }));
 
     await waitFor(() => screen.getByText('Elevated'));
     expect(screen.getByRole('heading', { name: /Elevated Chocolate Cake/i })).toBeInTheDocument();
+    expect(screen.getByText('What was elevated')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Restore original recipe' }));
+    await waitFor(() => screen.getByRole('heading', { name: /^Chocolate Cake$/i }));
   });
 
   test('shows error when elevation fetch fails', async () => {
@@ -1082,9 +1122,11 @@ describe('Elevate behaviour', () => {
 
     fireEvent.click(screen.getByTitle('More options'));
     fireEvent.click(screen.getByTitle(/Elevate this recipe/i));
+    await waitFor(() => screen.getByRole('heading', { name: /Elevate Chocolate Cake/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Elevate recipe' }));
 
     await waitFor(() =>
-      expect(screen.getByText(/Generation failed: 500/i)).toBeInTheDocument()
+      expect(screen.getByText(/Elevation failed: 500/i)).toBeInTheDocument()
     );
   });
 });

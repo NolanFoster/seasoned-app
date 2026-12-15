@@ -667,9 +667,76 @@ export function RecipeImage({ recipe }) {
   return null
 }
 
+const ELEVATION_STYLE_LABELS = {
+  chef_polish: "Chef's Polish",
+  modern_fast: 'Modern & Faster',
+  restaurant_depth: 'Restaurant Project',
+}
+
+const ELEVATION_CATEGORY_LABELS = {
+  flavor_pairing: 'Flavor Pairing',
+  technique: 'Technique',
+  modern_equipment: 'Modern Gear',
+  texture_finish: 'Texture Finish',
+}
+
+export function ElevationHighlights({ recipe, onRevertElevation }) {
+  const changes = Array.isArray(recipe?.elevationChanges) ? recipe.elevationChanges : []
+  const summary = typeof recipe?.elevationSummary === 'string' ? recipe.elevationSummary.trim() : ''
+  if (!summary && changes.length === 0) return null
+
+  const styleLabel = ELEVATION_STYLE_LABELS[recipe.elevationStyle] || 'Elevated'
+
+  return (
+    <details className="elevation-highlights" open>
+      <summary className="elevation-highlights-summary">
+        <span className="elevation-highlights-heading">
+          <strong>What was elevated</strong>
+          <span className="elevation-style-pill">{styleLabel}</span>
+          {changes.length > 0 && (
+            <span className="elevation-count-pill">
+              {changes.length} upgrade{changes.length === 1 ? '' : 's'}
+            </span>
+          )}
+        </span>
+      </summary>
+      <div className="elevation-highlights-body">
+        {summary && <p className="elevation-highlights-lead">{summary}</p>}
+        {changes.length > 0 && (
+          <ul className="elevation-changes-list">
+            {changes.map((change, idx) => (
+              <li key={`${change.title || 'change'}-${idx}`} className="elevation-change-item">
+                <div className="elevation-change-header">
+                  <span className={`elevation-cat-badge elevation-cat-badge--${change.category || 'technique'}`}>
+                    {ELEVATION_CATEGORY_LABELS[change.category] || 'Technique'}
+                  </span>
+                  {change.pantryMatch && (
+                    <span className="elevation-pantry-badge">In your pantry</span>
+                  )}
+                  <strong>{change.title}</strong>
+                </div>
+                {change.whatChanged && <p className="elevation-change-what">{change.whatChanged}</p>}
+                {change.whyItWorks && <p className="elevation-change-why"><em>Why:</em> {change.whyItWorks}</p>}
+              </li>
+            ))}
+          </ul>
+        )}
+        {onRevertElevation && (
+          <div className="elevation-highlights-actions">
+            <button type="button" className="elevation-revert-btn" onClick={onRevertElevation}>
+              Restore original recipe
+            </button>
+          </div>
+        )}
+      </div>
+    </details>
+  )
+}
+
 export default function RecipeCardDisplay({
   recipe,
   onCookClick,
+  onRevertElevation,
   cookBtnId,
   primaryActions = null,
   utilityActions = null,
@@ -827,6 +894,8 @@ export default function RecipeCardDisplay({
           )}
         </div>
       )}
+
+      <ElevationHighlights recipe={recipe} onRevertElevation={onRevertElevation} />
 
       {/* The recipe itself — ingredients and instructions lead the card. */}
       <div className="recipe-body">

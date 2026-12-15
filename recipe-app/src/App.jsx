@@ -14,6 +14,7 @@ import GenerationComposer from './GenerationComposer.jsx'
 import AutoFillMealPlan from './AutoFillMealPlan.jsx'
 import BulkScheduleMeals from './BulkScheduleMeals.jsx'
 import AdaptComposer from './AdaptComposer.jsx'
+import ElevateComposer from './ElevateComposer.jsx'
 import { useCulinaryProfile } from './useCulinaryProfile.js'
 import { useCulinaryEvents } from './useCulinaryEvents.js'
 import { usePantry } from './usePantry.js'
@@ -293,6 +294,33 @@ export function buildAdaptRequest({ baseRecipe, profile = null, overrides = null
   return body
 }
 
+export function buildElevateRequest({
+  baseRecipe,
+  elevationStyle = 'chef_polish',
+  elevationFocus = '',
+  profile = null,
+  equipment = null,
+  pantryItems = [],
+}) {
+  const body = {
+    baseRecipe,
+    elevationStyle: elevationStyle || 'chef_polish',
+  }
+  if (elevationFocus && elevationFocus.trim()) body.elevationFocus = elevationFocus.trim()
+  if (profile) body.culinaryProfile = profile
+  if (Array.isArray(equipment) && equipment.length > 0) body.equipment = equipment
+  const safePantry = (Array.isArray(pantryItems) ? pantryItems : [])
+    .filter((item) => item?.name && !isPantryItemExpired(item))
+    .slice(0, 50)
+    .map((item) => ({
+      name: item.name,
+      quantity: item.quantity ?? null,
+      unit: item.unit || null,
+    }))
+  if (safePantry.length > 0) body.pantryIngredients = safePantry
+  return body
+}
+
 function getRecipeSourceLabel(recipe) {
   if (recipe.source === 'elevated') return 'Elevated'
   if (recipe.source === 'ai_generated' || recipe.id?.startsWith('ai-')) return 'AI'
@@ -353,6 +381,8 @@ export default function App() {
   const [mcpOpen, setMcpOpen] = useState(false)
   const [generationComposerOpen, setGenerationComposerOpen] = useState(false)
   const [adaptComposerOpen, setAdaptComposerOpen] = useState(false)
+  const [elevateComposerOpen, setElevateComposerOpen] = useState(false)
+  const [preElevationRecipe, setPreElevationRecipe] = useState(null)
   const preferenceLearningEnabled = useFlag('preference-learning')
   const culinaryProfile = useCulinaryProfile(auth.token, culinaryProfileEnabled)
   const culinaryEvents = useCulinaryEvents(
@@ -400,6 +430,7 @@ export default function App() {
   useEffect(() => {
     setEditorOpen(false)
     setNotesOpen(false)
+    setElevateComposerOpen(false)
   }, [activeRecipe?.id])
 
   useEffect(() => {
@@ -891,6 +922,92 @@ export default function App() {
   function handleAdapt(overrides) {
     setAdaptComposerOpen(false)
     if (activeRecipe) doAdapt(activeRecipe, overrides)
+  }
+
+  async function doElevate(baseRecipe, options = {}) {
+    invalidateSearch()
+    setRetryAction({ mode: 'elevate', recipe: baseRecipe, options })
+    latestInputRef.current = ''
+    setGeneratingName(baseRecipe.name)
+    setInput('')
+    setStatus('elevating')
+    setShowDropdown(false)
+    setSaveState('idle')
+    try {
+      const body = buildElevateRequest({
+        baseRecipe,
+        elevationStyle: options.elevationStyle || 'chef_polish',
+        elevationFocus: options.elevationFocus || '',
+        profile: culinaryProfileEnabled ? culinaryProfile.profile : null,
+        equipment: options.equipment || null,
+        pantryItems: pantryPlanningAvailable ? pantry.items : [],
+      })
+      const res = await fetch(`${RECIPE_GENERATION_URL}/elevate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      if (!res.ok) throw new Error(`Elevation failed: ${res.status}`)
+      const data = await res.json()
+      if (!data.success || !data.recipe) throw new Error(data.error || 'Elevation returned no recipe')
+
+      const r = data.recipe
+      const elevatedRecipeData = {
+        id: `elevate-${Date.now()}`,
+        source: 'elevated',
+        name: r.name || baseRecipe.name,
+        description: r.description || baseRecipe.description || '',
+        image: r.image_url || r.image || baseRecipe.image || '',
+        prep_time: r.prepTime || r.prep_time || baseRecipe.prep_time || null,
+        cook_time: r.cookTime || r.cook_time || baseRecipe.cook_time || null,
+        recipe_yield: r.servings || r.recipe_yield || baseRecipe.recipe_yield || null,
+        ingredients: r.ingredients || baseRecipe.ingredients || [],
+        instructions: r.instructions || baseRecipe.instructions || [],
+        source_url: r.source_url || baseRecipe.source_url || '',
+        dietary: r.dietary || baseRecipe.dietary || [],
+        tips: r.tips || baseRecipe.tips || [],
+        appliedConstraints: data.appliedConstraints || r.appliedConstraints || null,
+        allergenSummary: r.allergenSummary || null,
+        processSafetySummary: r.processSafetySummary || data.processSafetySummary || null,
+        processSafetyValidation: r.processSafetyValidation || null,
+        uncertaintySummary: r.uncertaintySummary || data.uncertaintySummary || null,
+        qualityBar: r.qualityBar || null,
+        provenance: r.provenance || null,
+        nutrition: r.nutrition || null,
+        elevationStyle: r.elevationStyle || options.elevationStyle || 'chef_polish',
+        elevationSummary: r.elevationSummary || '',
+        elevationChanges: Array.isArray(r.elevationChanges) ? r.elevationChanges : [],
+        elevationMetadata: data.elevationMetadata || r.elevationMetadata || null,
+        generationTraceId: data.traceId || r.traceId || null,
+      }
+      const elevatedRecipe = uncertaintyGuardsEnabled
+        ? annotateRecipeForProfile(elevatedRecipeData, culinaryProfile.profile, true)
+        : elevatedRecipeData
+      setPreElevationRecipe(baseRecipe)
+      setActiveRecipe(elevatedRecipe)
+      addRecentRecipe(elevatedRecipe)
+      void culinaryEvents.recordEvent('generate_accepted', elevatedRecipe)
+      setRetryAction(null)
+      setGeneratingName('')
+    } catch (e) {
+      setGeneratingName('')
+      setErrorMsg(e.message)
+      setStatus('error')
+      return
+    }
+    setStatus('idle')
+  }
+
+  function handleElevate(options) {
+    setElevateComposerOpen(false)
+    if (activeRecipe) doElevate(activeRecipe, options)
+  }
+
+  function handleRevertElevation() {
+    if (!preElevationRecipe) return
+    setActiveRecipe(preElevationRecipe)
+    setPreElevationRecipe(null)
+    setSaveState('idle')
   }
 
   function handleTunedGenerate(overrides) {
@@ -1388,10 +1505,11 @@ export default function App() {
                     if (retryAction.mode === 'search') doSearch(retryAction.query)
                     else if (retryAction.mode === 'clip') doClip(retryAction.url)
                     else if (retryAction.mode === 'adapt') doAdapt(retryAction.recipe, retryAction.overrides)
+                    else if (retryAction.mode === 'elevate') doElevate(retryAction.recipe, retryAction.options)
                     else doGenerate(retryAction.query, retryAction.options)
                   }}
                 >
-                  {retryAction.mode === 'generate' || retryAction.mode === 'adapt' ? 'Retry generation' : 'Retry'}
+                  {retryAction.mode === 'generate' || retryAction.mode === 'adapt' || retryAction.mode === 'elevate' ? 'Retry generation' : 'Retry'}
                 </button>
               )}
             </div>
@@ -1523,16 +1641,27 @@ export default function App() {
           onAdapt={handleAdapt}
         />
 
+        <ElevateComposer
+          open={elevateComposerOpen && Boolean(activeRecipe)}
+          recipe={activeRecipe}
+          profile={culinaryProfile.profile}
+          pantryCount={pantryPlanningAvailable ? usablePantryItems.length : 0}
+          busy={status === 'elevating'}
+          onClose={() => setElevateComposerOpen(false)}
+          onElevate={handleElevate}
+        />
+
         {(status === 'generating' || status === 'elevating' || status === 'adapting') && generatingName && (
           <GeneratingCard dishName={generatingName} />
         )}
 
         {/* Recipe card */}
-        {activeRecipe && !['generating', 'adapting'].includes(status) && !(dropdownVisible && isSearchView) && (
+        {activeRecipe && !['generating', 'adapting', 'elevating'].includes(status) && !(dropdownVisible && isSearchView) && (
           <RecipeCard
             recipe={activeRecipe}
             onClose={handleClose}
-            onElevate={() => doGenerate(activeRecipe.name, { elevate: true, baseRecipe: activeRecipe })}
+            onElevate={() => setElevateComposerOpen(true)}
+            onRevertElevation={preElevationRecipe && activeRecipe?.source === 'elevated' ? handleRevertElevation : undefined}
             onAdapt={recipeAdaptEnabled ? () => setAdaptComposerOpen(true) : undefined}
             isElevating={status === 'elevating'}
             isAdapting={status === 'adapting'}
