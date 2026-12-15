@@ -186,7 +186,7 @@ export const TECHNIQUE_PLAYBOOK = Object.freeze([
     timeImpact: 'slower',
     skillLevel: 'intermediate',
     whenToUse: 'Lean pork chops, chicken breasts, or turkey roasts prone to drying out or tasting under-seasoned inside.',
-    parameters: 'Season with 1.25% kosher salt by meat weight (about 1 tsp Diamond Crystal or 3/4 tsp Morton per lb) 4–24 hours ahead, uncovered in the fridge.',
+    parameters: 'Season with 1.25% kosher salt by meat weight (~5.7 g per lb — about 2 tsp Diamond Crystal or 1¼ tsp Morton per lb) 4–24 hours ahead, uncovered in the fridge.',
     whyItWorks: 'Measured equilibrium salting prevents ever over-salting regardless of hold time while dissolving myosin proteins so lean meat retains 15–20% more moisture.',
     safetyNotes: 'Refrigerate raw meat on the bottom shelf on a rimmed tray to avoid cross-contamination.'
   },
