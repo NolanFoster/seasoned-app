@@ -106,6 +106,41 @@ function generationService(overrides: Record<string, (request: { body: any }) =>
       },
       processSafetySummary: { cook_gate: 'allow' },
     }),
+    'POST /elevate': ({ body }) => ({
+      success: true,
+      recipe: {
+        ...body.baseRecipe,
+        name: `Elevated ${body.baseRecipe.name}`,
+        elevationStyle: body.elevationStyle || 'chef_polish',
+        elevationSummary: 'Elevated with seared crust and pantry aromatics.',
+        elevationChanges: [
+          {
+            category: 'flavor_pairing',
+            title: 'Umami finish',
+            whatChanged: 'Finish with sautéed mushrooms.',
+            whyItWorks: 'Deepens savory richness using pantry mushrooms.',
+            pantryMatch: Array.isArray(body.pantryIngredients) && body.pantryIngredients.includes('Mushrooms'),
+          },
+          {
+            category: 'technique',
+            title: 'Temper yolks off heat',
+            whatChanged: 'Remove pan from burner before stirring in eggs.',
+            whyItWorks: 'Prevents scrambling and creates a glossy emulsion.',
+            techniqueId: 'temper_emulsion',
+          },
+        ],
+        tips: ['Temper the yolks off the heat.'],
+        appliedConstraints: body.constraints,
+        allergenSummary: { status: 'safe' },
+        traceId: 'trace-elev',
+      },
+      elevationMetadata: {
+        style: body.elevationStyle || 'chef_polish',
+        kbSource: 'd1+curated',
+        traceId: 'trace-elev',
+      },
+      traceId: 'trace-elev',
+    }),
     'POST /pairings': ({ body }) => ({
       success: true,
       method: 'llama-ai-pairings',
@@ -909,43 +944,76 @@ describe('simple generate, adapt and elevate flow', () => {
     });
   });
 
-  it('elevates through /generate like the app, with constraints and saved allergies', async () => {
+  it('elevates directly through /elevate with baseRecipe, pantry context, constraints, and style', async () => {
     const user = userService();
-    const gen = generationService({
-      'POST /generate': ({ body }) => ({
-        success: true,
-        recipe: {
-          name: `Elevated ${body.recipeName}`,
-          ingredients: ['200 g guanciale, cut into lardons', '4 egg yolks'],
-          instructions: ['Render the guanciale slowly.'],
-          tips: ['Temper the yolks off the heat.'],
-          traceId: 'trace-elev',
-        },
-        processSafetySummary: { cook_gate: 'allow' },
-      }),
-    });
+    const gen = generationService();
     const save = fakeService({
-      'GET /api/recipes/r1': () => ({ data: { title: 'Carbonara', ingredients: ['200 g spaghetti', '100 g guanciale', '2 eggs'], instructions: ['Boil.'] } }),
+      'GET /api/recipes/r1': () => ({ data: { title: 'Carbonara', ingredients: ['200 g spaghetti', '100 g guanciale', '2 eggs'], instructions: ['Boil.', 'Toss off heat.'] } }),
     });
     const client = await connect(makeEnv({ USER_MGMT: user.binding, RECIPE_GEN: gen.binding, RECIPE_SAVE: save.binding }));
 
     const res = await callTool(client, 'recipe_adapt', { recipe_id: 'r1', elevate: true, servings: 2 });
     expect(res.isError).toBe(false);
-    expect(gen.calls[0].body).toMatchObject({ recipeName: 'Carbonara', ingredients: ['200 g spaghetti', '100 g guanciale', '2 eggs'], elevate: true, servings: 2 });
-    expect([...gen.calls[0].body.hardAllergens].sort()).toEqual(['milk', 'shellfish']);
-    expect(res.data).toMatchObject({ elevated: true, adapted_from: 'r1', tips: ['Temper the yolks off the heat.'], trace_id: 'trace-elev' });
+    expect(gen.calls[0].path).toBe('/elevate');
+    expect(gen.calls[0].body.baseRecipe).toMatchObject({
+      id: 'r1',
+      name: 'Carbonara',
+      ingredients: ['200 g spaghetti', '100 g guanciale', '2 eggs'],
+      instructions: ['Boil.', 'Toss off heat.'],
+    });
+    expect(gen.calls[0].body.constraints).toMatchObject({ servings: 2 });
+    expect([...gen.calls[0].body.constraints.hardAllergens].sort()).toEqual(['milk', 'shellfish']);
+    expect(gen.calls[0].body.culinaryProfile).toBeDefined();
+    expect(gen.calls[0].body.pantryIngredients).toEqual(['Mushrooms']);
+    expect(gen.calls[0].body.elevationStyle).toBeUndefined();
+    expect(res.data).toMatchObject({
+      elevated: true,
+      adapted_from: 'r1',
+      elevation_style: 'chef_polish',
+      elevation_summary: 'Elevated with seared crust and pantry aromatics.',
+      elevation_changes: [
+        {
+          category: 'flavor_pairing',
+          title: 'Umami finish',
+          what_changed: 'Finish with sautéed mushrooms.',
+          why_it_works: 'Deepens savory richness using pantry mushrooms.',
+          pantry_match: true,
+        },
+        {
+          category: 'technique',
+          title: 'Temper yolks off heat',
+          what_changed: 'Remove pan from burner before stirring in eggs.',
+          why_it_works: 'Prevents scrambling and creates a glossy emulsion.',
+          technique_id: 'temper_emulsion',
+        },
+      ],
+      tips: ['Temper the yolks off the heat.'],
+      trace_id: 'trace-elev',
+    });
     expect(res.data.recipe.id).toMatch(/^elevated-/);
     expect(res.summary).toContain('Elevated "Carbonara"');
 
+    // Passing elevation_style alone implies elevate: true and forwards elevationStyle.
+    const styled = await callTool(client, 'recipe_adapt', {
+      recipe: { name: 'Roast Lamb', ingredients: ['4 lamb chops', '1 bunch asparagus'], instructions: ['Roast at 425F.'] },
+      elevation_style: 'modern_precision',
+    });
+    expect(styled.isError).toBe(false);
+    expect(gen.calls[1].path).toBe('/elevate');
+    expect(gen.calls[1].body.elevationStyle).toBe('modern_precision');
+    expect(styled.data.elevation_style).toBe('modern_precision');
+
     const withPreserve = await callTool(client, 'recipe_adapt', { recipe_id: 'r1', elevate: true, preserve: ['the eggs'] });
     expect(withPreserve.isError).toBe(true);
-    expect(gen.calls).toHaveLength(1);
+    const styleWithPreserve = await callTool(client, 'recipe_adapt', { recipe_id: 'r1', elevation_style: 'faster_smarter', preserve: ['the eggs'] });
+    expect(styleWithPreserve.isError).toBe(true);
+    expect(gen.calls).toHaveLength(2);
   });
 
-  it('says so when elevation fell back to a plain regeneration', async () => {
+  it('says so when elevation fell back to an un-elevated recipe', async () => {
     const user = userService();
     const gen = generationService({
-      'POST /generate': ({ body }) => ({ success: true, recipe: { name: body.recipeName, ingredients: ['x'], instructions: ['y'], elevationFailed: true } }),
+      'POST /elevate': ({ body }) => ({ success: true, recipe: { name: body.baseRecipe.name, ingredients: ['x'], instructions: ['y'], elevationFailed: true } }),
     });
     const client = await connect(makeEnv({ USER_MGMT: user.binding, RECIPE_GEN: gen.binding }));
     const res = await callTool(client, 'recipe_adapt', { recipe: { name: 'Toast', ingredients: ['bread'] }, elevate: true });
@@ -954,27 +1022,64 @@ describe('simple generate, adapt and elevate flow', () => {
     expect(res.summary).toContain('Could not elevate');
   });
 
-  it('tells the agent to adapt first when an elevate is blocked, and that extra ingredients were left out', async () => {
+  it('maps /elevate safety blocks to adapt-first guidance and keeps all base ingredients', async () => {
     const user = userService();
-    let blocked = true;
+    let mode: 'allergen' | 'process' | 'ok' = 'allergen';
     const gen = generationService({
-      'POST /generate': ({ body }) => (blocked
-        ? jsonResponse({ error: 'blocked', code: 'ALLERGEN_SAFETY_BLOCK' }, 422)
-        : { success: true, recipe: { name: `Elevated ${body.recipeName}`, ingredients: ['x'], instructions: ['y'] } }),
+      'POST /elevate': ({ body }) => {
+        if (mode === 'allergen') {
+          return jsonResponse({ error: 'Allergen violation', code: 'allergen_safety_violation', summary: { blocked: ['milk'] } }, 422);
+        }
+        if (mode === 'process') {
+          return jsonResponse({ error: 'Unsafe temp', code: 'process_safety_violation', summary: { cook_gate: 'block' } }, 422);
+        }
+        return { success: true, recipe: { name: `Elevated ${body.baseRecipe.name}`, ingredients: body.baseRecipe.ingredients, instructions: ['Simmer.'] } };
+      },
     });
     const client = await connect(makeEnv({ USER_MGMT: user.binding, RECIPE_GEN: gen.binding }));
     const recipe = { name: 'Big Stew', ingredients: Array.from({ length: 34 }, (_, i) => `item ${i + 1}`) };
 
-    const res = await callTool(client, 'recipe_adapt', { recipe, elevate: true });
-    expect(res.isError).toBe(true);
-    expect(res.data.error.code).toBe('safety_blocked');
-    expect(res.summary).toContain('call recipe_adapt for that constraint first');
+    const blockedAllergen = await callTool(client, 'recipe_adapt', { recipe, elevate: true });
+    expect(blockedAllergen.isError).toBe(true);
+    expect(blockedAllergen.data.error.code).toBe('safety_blocked');
+    expect(blockedAllergen.data.allergen_summary).toEqual({ blocked: ['milk'] });
+    expect(blockedAllergen.summary).toContain('call recipe_adapt for that constraint first');
 
-    blocked = false;
+    mode = 'process';
+    const blockedProcess = await callTool(client, 'recipe_adapt', { recipe, elevate: true });
+    expect(blockedProcess.isError).toBe(true);
+    expect(blockedProcess.data.error.code).toBe('safety_blocked');
+    expect(blockedProcess.data.process_safety_summary).toEqual({ cook_gate: 'block' });
+
+    mode = 'ok';
     const ok = await callTool(client, 'recipe_adapt', { recipe, elevate: true });
     expect(ok.isError).toBe(false);
-    expect(gen.calls[1].body.ingredients).toHaveLength(30);
-    expect(ok.data.warning).toContain('4 were left out');
-    expect(ok.summary).toContain('4 were left out');
+    expect(gen.calls[2].body.baseRecipe.ingredients).toHaveLength(34);
+  });
+
+  it('elevates silently without pantryIngredients when pantry:read is missing or fails', async () => {
+    const userCalls: string[] = [];
+    const failingUser = fakeService({
+      'GET /me/culinary-profile': () => ({ success: true, data: PROFILE }),
+      'GET /me/pantry-items': () => {
+        userCalls.push('pantry');
+        return jsonResponse({ error: 'down' }, 500);
+      },
+    });
+    const gen = generationService();
+    const env = makeEnv({ USER_MGMT: failingUser.binding, RECIPE_GEN: gen.binding });
+
+    const scopedClient = await connectWithScopes(env, MCP_SCOPES.filter((scope) => scope !== 'pantry:read'));
+    const noPantryScope = await callTool(scopedClient, 'recipe_adapt', { recipe: { name: 'Pasta', ingredients: ['1 lb spaghetti'] }, elevate: true });
+    expect(noPantryScope.isError).toBe(false);
+    expect(userCalls).toHaveLength(0);
+    expect(gen.calls[0].body.pantryIngredients).toBeUndefined();
+    expect(noPantryScope.data.note).toBeUndefined();
+
+    const fullClient = await connect(env);
+    const failedPantryRead = await callTool(fullClient, 'recipe_adapt', { recipe: { name: 'Pasta', ingredients: ['1 lb spaghetti'] }, elevate: true });
+    expect(failedPantryRead.isError).toBe(false);
+    expect(userCalls).toHaveLength(1);
+    expect(gen.calls[1].body.pantryIngredients).toBeUndefined();
   });
 });

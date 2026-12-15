@@ -28,8 +28,8 @@ export const GENERATION_UNITS_PER_HOUR = 30;
  * at a time, so this keeps a call to one round, inside client timeouts.
  */
 export const MAX_PLAN_MEALS = 4;
-/** Ingredients sent when elevating; the worker's prompt is sized for this many. */
-const MAX_ELEVATE_INGREDIENTS = 30;
+/** Styles supported by POST /elevate. */
+export const ELEVATION_STYLES = ['chef_polish', 'faster_smarter', 'modern_precision', 'restaurant_depth'] as const;
 /** user-management-worker refuses a meal plan entry over 32,000 characters. */
 const MAX_ENTRY_CHARS = 31_000;
 /** How long a meal plan proposal can be applied after it was previewed. */
@@ -320,6 +320,8 @@ const SAFETY_CODES: Record<string, string> = {
   PROCESS_SAFETY_BLOCK: 'food-process safety',
   RECIPE_QUALITY_BLOCK: 'recipe quality',
   RECIPE_REMEDIATION_ABSTAIN: 'safety',
+  allergen_safety_violation: 'allergen safety',
+  process_safety_violation: 'food-process safety',
 };
 
 /** A 422 from the worker's safety gates, as an error the agent can explain and act on. */
@@ -330,13 +332,15 @@ function safetyBlocked(
   const code = typeof error.body?.code === 'string' ? error.body.code : '';
   if (error.status !== 422 || !SAFETY_CODES[code]) return null;
   const body = error.body ?? {};
+  const allergenSummary = body.allergenSummary ?? (code === 'allergen_safety_violation' ? body.summary : undefined);
+  const processSafetySummary = body.processSafetySummary ?? (code === 'process_safety_violation' ? body.summary : undefined);
   return fail(
     `The generated recipe was withheld because it failed ${SAFETY_CODES[code]} checks (${code}). Nothing unsafe was returned. `
       + advice,
     {
       safety_code: code,
-      ...(body.allergenSummary !== undefined ? { allergen_summary: body.allergenSummary } : {}),
-      ...(body.processSafetySummary !== undefined ? { process_safety_summary: body.processSafetySummary } : {}),
+      ...(allergenSummary !== undefined && allergenSummary !== null ? { allergen_summary: allergenSummary } : {}),
+      ...(processSafetySummary !== undefined && processSafetySummary !== null ? { process_safety_summary: processSafetySummary } : {}),
       ...(body.qualityBar !== undefined ? { quality_bar: body.qualityBar } : {}),
       ...(body.violations !== undefined ? { violations: body.violations } : {}),
     },
@@ -409,6 +413,22 @@ async function loadPantry(ctx: ToolContext): Promise<PantryContext> {
   }
 }
 
+/**
+ * Best-effort pantry names for elevation flavor pairings; skips silently when
+ * pantry:read was not granted or the pantry read fails.
+ */
+async function loadOptionalPantryNames(ctx: ToolContext): Promise<string[]> {
+  if (ctx.grantedScopes !== null && !ctx.grantedScopes.includes('pantry:read')) {
+    return [];
+  }
+  try {
+    const pantry = await loadPantry(ctx);
+    return pantry.items.map((item) => item.name);
+  } catch {
+    return [];
+  }
+}
+
 interface BaseRecipe {
   id?: string;
   name: string;
@@ -464,6 +484,29 @@ function textLines(value: unknown): string[] {
     .map((entry) => (typeof entry === 'string' ? entry : isRecord(entry) ? String(entry.text ?? entry.name ?? '') : ''))
     .map((line) => line.trim())
     .filter(Boolean);
+}
+
+function normalizeElevationChanges(value: unknown) {
+  if (!Array.isArray(value)) return [];
+  const changes: Array<Record<string, unknown>> = [];
+  for (const entry of value) {
+    if (!isRecord(entry)) continue;
+    const title = typeof entry.title === 'string' ? entry.title.trim() : '';
+    if (!title) continue;
+    changes.push({
+      category: typeof entry.category === 'string' && entry.category.trim() ? entry.category.trim() : 'technique',
+      title,
+      what_changed: typeof entry.whatChanged === 'string'
+        ? entry.whatChanged.trim()
+        : (typeof entry.what_changed === 'string' ? entry.what_changed.trim() : ''),
+      why_it_works: typeof entry.whyItWorks === 'string'
+        ? entry.whyItWorks.trim()
+        : (typeof entry.why_it_works === 'string' ? entry.why_it_works.trim() : ''),
+      ...(entry.pantryMatch === true || entry.pantry_match === true ? { pantry_match: true } : {}),
+      ...(typeof entry.techniqueId === 'string' && entry.techniqueId.trim() ? { technique_id: entry.techniqueId.trim() } : {}),
+    });
+  }
+  return changes;
 }
 
 /**
@@ -729,13 +772,15 @@ export const registerGenerationTools: RegisterTools = (server, ctx) => {
     title: 'Adapt or elevate a recipe',
     description: 'Rework an existing recipe, keeping the dish recognizable. Takes a catalog recipe_id or an inline recipe (e.g. one recipe_generate or recipe_get returned, passed as-is). '
       + 'Give constraints (dietary, allergens, servings, max_time_minutes, equipment, skill_level, ...) to adapt it, returning each substitution and why; '
-      + 'set elevate: true to improve it like a chef (technique, ingredient quality, tips), optionally within the same constraints. '
+      + 'set elevate: true (or elevation_style) to improve it in place like a chef (culinary technique, flavor pairings, pantry-aware upgrades, tips), optionally within the same constraints. '
       + `Counts 1 toward ${GENERATION_UNITS_PER_HOUR} generated recipes per hour. Does not save or change the original: call recipe_save to keep the result, or recipe_note_add to record the tweak on the original.`,
     inputSchema: {
       recipe_id: z.string().trim().min(1).max(200).optional().describe('Catalog recipe id from recipes_search, recipes_cookable or recipe_get'),
       recipe: RECIPE_INPUT.optional().describe('An inline recipe instead of a catalog id'),
       elevate: z.boolean().default(false)
-        .describe('Improve the recipe with professional technique, more specific ingredients and tips (the app\'s "Elevate"). Rebuilds the steps from the name and ingredients.'),
+        .describe('Upgrade the recipe in place with culinary techniques, flavor pairings (favoring pantry items when available), equipment-aware steps, and tips'),
+      elevation_style: z.enum(ELEVATION_STYLES).optional()
+        .describe('Elevation style (implies elevate: true): chef_polish (default), faster_smarter, modern_precision, or restaurant_depth'),
       preserve: z.array(z.string().trim().min(1).max(80)).max(10).optional()
         .describe('What must stay the same when adapting, e.g. ["crispy skin", "the sauce"] (not with elevate)'),
       ...CONSTRAINTS,
@@ -743,33 +788,32 @@ export const registerGenerationTools: RegisterTools = (server, ctx) => {
     annotations: { ...WRITE, openWorldHint: false },
   }, (args) => generationGuard(async () => {
     canonicalAllergens(args.allergens);
-    if (args.elevate && args.preserve?.length) {
+    const shouldElevate = args.elevate || Boolean(args.elevation_style);
+    if (shouldElevate && args.preserve?.length) {
       throw new ToolInputError('preserve applies to adapting only; elevate keeps the dish and its ingredients by design. Drop preserve, or adapt first and elevate the result.');
     }
-    const [base, profile] = await Promise.all([
+    const [base, profile, pantryNames] = await Promise.all([
       resolveBaseRecipe(recipes, args.recipe_id, args.recipe),
       loadProfile(ctx, args),
+      shouldElevate ? loadOptionalPantryNames(ctx) : Promise.resolve([] as string[]),
     ]);
-    if (!args.elevate && !hasExplicitConstraint(args) && !args.preserve?.length && !profileHasConstraints(profile)) {
+    if (!shouldElevate && !hasExplicitConstraint(args) && !args.preserve?.length && !profileHasConstraints(profile)) {
       throw new ToolInputError('Say what to adapt for (dietary, allergens, exclude_ingredients, servings, max_time_minutes, equipment, skill_level, spice_level or cuisine), or set elevate: true to improve the recipe.');
     }
 
     const budget = await chargeGenerationBudget(ctx, 1);
     if (!budget.allowed) return budget.result;
 
-    if (args.elevate) {
-      // The app's Elevate: regenerate the dish from its name and ingredients,
-      // then the worker's chef pass. Constraints and safety gates apply as in
-      // any generation.
-      const dropped = Math.max(0, base.ingredients.length - MAX_ELEVATE_INGREDIENTS);
+    if (shouldElevate) {
+      const { culinaryProfile, ...constraints } = constraintBody(args, profile);
       let response: Record<string, unknown>;
       try {
-        response = await recipes.generate({
-          surface: 'mcp',
-          recipeName: base.name,
-          ingredients: base.ingredients.slice(0, MAX_ELEVATE_INGREDIENTS),
-          elevate: true,
-          ...constraintBody(args, profile),
+        response = await recipes.elevate({
+          baseRecipe: base,
+          ...(args.elevation_style ? { elevationStyle: args.elevation_style } : {}),
+          ...(culinaryProfile ? { culinaryProfile } : {}),
+          constraints,
+          ...(pantryNames.length ? { pantryIngredients: pantryNames } : {}),
         });
       } catch (error) {
         // Elevate keeps the recipe's ingredients, so an ingredient the user
@@ -783,24 +827,31 @@ export const registerGenerationTools: RegisterTools = (server, ctx) => {
       const rawRecipe = isRecord(response.recipe) ? response.recipe : {};
       const recipe = normalizeRecipe(`elevated-${crypto.randomUUID()}`, rawRecipe);
       const elevated = rawRecipe.elevationFailed !== true;
-      const traceId = [response.traceId, rawRecipe.traceId].find((value) => typeof value === 'string' && TRACE_ID.test(value)) as string | undefined;
-      const warning = [
-        elevated ? '' : 'Elevation failed, so this is a freshly generated version of the dish without the chef improvements.',
-        dropped ? `Only the first ${MAX_ELEVATE_INGREDIENTS} ingredients were used; ${dropped} were left out.` : '',
-      ].filter(Boolean).join(' ') || undefined;
+      const meta = isRecord(response.elevationMetadata)
+        ? response.elevationMetadata
+        : (isRecord(rawRecipe.elevationMetadata) ? rawRecipe.elevationMetadata : null);
+      const elevationStyle = typeof rawRecipe.elevationStyle === 'string' && rawRecipe.elevationStyle.trim()
+        ? rawRecipe.elevationStyle.trim()
+        : (typeof meta?.style === 'string' ? meta.style : undefined);
+      const elevationSummary = typeof rawRecipe.elevationSummary === 'string' && rawRecipe.elevationSummary.trim()
+        ? rawRecipe.elevationSummary.trim()
+        : undefined;
+      const elevationChanges = normalizeElevationChanges(rawRecipe.elevationChanges);
+      const traceId = [response.traceId, rawRecipe.traceId, meta?.traceId].find((value) => typeof value === 'string' && TRACE_ID.test(value)) as string | undefined;
       return ok(
         (elevated ? `Elevated "${base.name}" into "${recipe.name}".` : `Could not elevate "${base.name}".`)
-          + (warning ? ` ${warning}` : '')
           + ' Call recipe_save if the user wants to keep it.'
           + (profile.note ? ` Note: ${profile.note}` : ''),
         {
           recipe,
           adapted_from: base.id ?? null,
           elevated,
+          ...(elevationStyle ? { elevation_style: elevationStyle } : {}),
+          ...(elevationSummary ? { elevation_summary: elevationSummary } : {}),
+          ...(elevationChanges.length ? { elevation_changes: elevationChanges } : {}),
           tips: textLines(rawRecipe.tips),
           remaining_this_hour: budget.remaining,
           ...(traceId ? { trace_id: traceId } : {}),
-          ...(warning ? { warning } : {}),
           ...(profile.note ? { note: profile.note } : {}),
           ...safetyFields(rawRecipe, response),
         },

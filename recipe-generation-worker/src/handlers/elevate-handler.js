@@ -18,6 +18,15 @@ const ELEVATION_CHANGE_CATEGORIES = new Set([
   'texture_finish'
 ]);
 
+const SPICE_LEVEL_LABELS = Object.freeze({
+  0: 'no heat / mild',
+  1: 'very mild',
+  2: 'mild-medium',
+  3: 'medium',
+  4: 'hot',
+  5: 'very hot'
+});
+
 export const ELEVATION_SCHEMA = {
   type: 'object',
   properties: {
@@ -177,7 +186,20 @@ function buildMockElevationChanges(retrievalContext) {
   return changes;
 }
 
-function buildElevationUserPrompt(recipe, retrievalContext, { hardAllergens = [], elevationFocus = '' } = {}) {
+function buildElevationUserPrompt(recipe, retrievalContext, promptOptions = {}) {
+  const {
+    hardAllergens = [],
+    elevationFocus = '',
+    servings = null,
+    cuisine = '',
+    spiceLevel = null,
+    dietary = [],
+    excludeIngredients = [],
+    softAvoids = [],
+    maxCookTimeMin = null,
+    skillLevel = ''
+  } = promptOptions;
+
   const safeIngredients = asStringArray(recipe.ingredients);
   const safeInstructions = asStringArray(recipe.instructions);
   const safeName = asCleanString(recipe.name, 'Unnamed Recipe');
@@ -199,6 +221,38 @@ function buildElevationUserPrompt(recipe, retrievalContext, { hardAllergens = []
     : (typeof recipe.tips === 'string' && recipe.tips.trim() ? recipe.tips.trim() : 'None provided');
 
   const contextBlock = formatElevationContextForPrompt(retrievalContext);
+  const constraintLines = [];
+  if (servings) {
+    constraintLines.push(
+      `- Target servings: ${servings} (scale ingredient quantities proportionally to yield ${servings} servings and set servings to "${servings} servings")`
+    );
+  }
+  if (cuisine) {
+    constraintLines.push(
+      `- Target cuisine style: ${cuisine} (keep the dish recognizable while leaning into ${cuisine} aromatics and techniques)`
+    );
+  }
+  if (spiceLevel !== null && spiceLevel !== undefined) {
+    constraintLines.push(`- Target spice level: ${spiceLevel}/5 (${SPICE_LEVEL_LABELS[spiceLevel] || 'medium'})`);
+  }
+  if (Array.isArray(dietary) && dietary.length > 0) {
+    constraintLines.push(`- Dietary requirements (strict): ${dietary.join(', ')}`);
+  }
+  if (Array.isArray(excludeIngredients) && excludeIngredients.length > 0) {
+    constraintLines.push(`- Exclude ingredients (do not include): ${excludeIngredients.join(', ')}`);
+  }
+  if (Array.isArray(softAvoids) && softAvoids.length > 0) {
+    constraintLines.push(`- Avoid if possible: ${softAvoids.join(', ')}`);
+  }
+  if (maxCookTimeMin) {
+    constraintLines.push(`- Maximum total cooking time: ${maxCookTimeMin} minutes`);
+  }
+  if (skillLevel) {
+    constraintLines.push(`- Cook skill level: ${skillLevel}`);
+  }
+  const constraintsInstruction = constraintLines.length > 0
+    ? `\n\n### Target Constraints (MUST honor in the elevated recipe):\n${constraintLines.join('\n')}`
+    : '';
   const focusInstruction = typeof elevationFocus === 'string' && elevationFocus.trim()
     ? `\n\n### User Elevation Focus:\n${elevationFocus.trim().slice(0, 300)}`
     : '';
@@ -228,16 +282,21 @@ additionalDetails:
 - dietary: ${safeDietary}
 - tips: ${safeTips}
 
-${contextBlock}${focusInstruction}
+${contextBlock}${constraintsInstruction}${focusInstruction}
 
 Please provide the elevated version following the JSON schema, including \`elevationSummary\` and \`elevationChanges\` explaining the 2-4 concrete upgrades made and why each works.${safetyInstruction}`;
 }
 
 function resolveOptionsFromContext(recipe, options = {}) {
-  const profile = options.culinaryProfile
-    ? normalizeCulinaryProfile(options.culinaryProfile)
+  const rawProfile = options.culinaryProfile && typeof options.culinaryProfile === 'object'
+    ? options.culinaryProfile
+    : null;
+  const profile = rawProfile
+    ? normalizeCulinaryProfile(rawProfile)
     : null;
   const applied = options.appliedConstraints || recipe?.appliedConstraints || {};
+  const requested = options.requestedConstraints || {};
+  const fallbackToApplied = Boolean(options.appliedConstraints) && !rawProfile && !options.requestedConstraints;
 
   const hardAllergens = Array.from(new Set([
     ...(Array.isArray(applied.hardAllergens) ? applied.hardAllergens : []),
@@ -257,21 +316,48 @@ function resolveOptionsFromContext(recipe, options = {}) {
       ? applied.equipment
       : (Array.isArray(profile?.equipment) ? profile.equipment : []));
 
-  const softAvoids = [
+  const softAvoids = Array.from(new Set([
     ...(Array.isArray(applied.softAvoids) ? applied.softAvoids : []),
     ...(Array.isArray(profile?.soft_avoids) ? profile.soft_avoids : [])
-  ];
+  ]));
 
-  const excludeIngredients = [
+  const excludeIngredients = Array.from(new Set([
     ...(Array.isArray(applied.excludeIngredients) ? applied.excludeIngredients : []),
     ...(Array.isArray(profile?.exclude_ingredients) ? profile.exclude_ingredients : [])
-  ];
+  ]));
 
-  const maxCookTimeMin = Number.isFinite(Number(options.maxCookTime))
-    ? Number(options.maxCookTime)
-    : (Number.isFinite(Number(applied.maxCookTime)) ? Number(applied.maxCookTime) : profile?.max_cook_time_min ?? null);
+  const rawServings = options.servings
+    ?? requested.servings
+    ?? rawProfile?.default_servings
+    ?? (fallbackToApplied ? applied.servings : null);
+  const servingsNum = rawServings !== null && rawServings !== undefined && rawServings !== ''
+    ? Math.round(Number(rawServings))
+    : NaN;
+  const servings = Number.isFinite(servingsNum) && servingsNum > 0 ? servingsNum : null;
 
-  const skillLevel = options.skillLevel || applied.skillLevel || profile?.skill_level || 'intermediate';
+  const cuisine = asCleanString(options.cuisine || requested.cuisine || applied.cuisine || '');
+
+  const rawSpice = options.spiceLevel
+    ?? requested.spiceLevel
+    ?? rawProfile?.spice_level
+    ?? (fallbackToApplied ? applied.spiceLevel : null);
+  const spiceNum = rawSpice !== null && rawSpice !== undefined && rawSpice !== ''
+    ? Math.round(Number(rawSpice))
+    : NaN;
+  const spiceLevel = Number.isFinite(spiceNum)
+    ? Math.min(5, Math.max(0, spiceNum))
+    : null;
+
+  const rawMaxCookTime = options.maxCookTime
+    ?? requested.maxCookTime
+    ?? rawProfile?.max_cook_time_min
+    ?? (fallbackToApplied ? applied.maxCookTime : null);
+  const maxCookNum = rawMaxCookTime !== null && rawMaxCookTime !== undefined && rawMaxCookTime !== ''
+    ? Math.round(Number(rawMaxCookTime))
+    : NaN;
+  const maxCookTimeMin = Number.isFinite(maxCookNum) && maxCookNum > 0 ? maxCookNum : null;
+
+  const skillLevel = options.skillLevel || requested.skillLevel || applied.skillLevel || rawProfile?.skill_level || 'intermediate';
   const style = normalizeElevationStyle(options.elevationStyle || options.style);
   const elevationFocus = asCleanString(options.elevationFocus || options.focus);
   const pantryIngredients = Array.isArray(options.pantryIngredients) ? options.pantryIngredients : [];
@@ -280,6 +366,9 @@ function resolveOptionsFromContext(recipe, options = {}) {
     style,
     equipment,
     skillLevel,
+    servings,
+    cuisine,
+    spiceLevel,
     maxCookTimeMin,
     hardAllergens,
     softAvoids,
@@ -318,6 +407,8 @@ export async function elevateRecipeWithKnowledge(recipe, env = {}, options = {})
       ...recipe,
       name: `Elevated ${recipe.name || 'Recipe'}`,
       description: `${recipe.description || 'Enhanced recipe'} (Enhanced with professional culinary techniques)`,
+      ...(resolved.servings ? { servings: `${resolved.servings} servings` } : {}),
+      ...(resolved.cuisine ? { cuisine: resolved.cuisine } : {}),
       ingredients: safeIngredients.map((ingredient) =>
         ingredient.includes('(') ? ingredient : `${ingredient} (preferably fresh, high-quality)`
       ),
@@ -353,7 +444,15 @@ export async function elevateRecipeWithKnowledge(recipe, env = {}, options = {})
   const promptResolution = await resolveElevationSystemPrompt(env, options.promptVariant || null);
   const userPrompt = buildElevationUserPrompt(recipe, retrievalContext, {
     hardAllergens: resolved.hardAllergens,
-    elevationFocus: resolved.elevationFocus
+    elevationFocus: resolved.elevationFocus,
+    servings: resolved.servings,
+    cuisine: resolved.cuisine,
+    spiceLevel: resolved.spiceLevel,
+    dietary: resolved.dietary,
+    excludeIngredients: resolved.excludeIngredients,
+    softAvoids: resolved.softAvoids,
+    maxCookTimeMin: resolved.maxCookTimeMin,
+    skillLevel: resolved.skillLevel
   });
 
   // Optional Opik tracing (never breaks elevation on failure)
@@ -460,9 +559,13 @@ export async function elevateRecipeWithKnowledge(recipe, env = {}, options = {})
   }
 
   if (!elevatedRecipe.name) elevatedRecipe.name = `Elevated ${recipe.name || 'Recipe'}`;
-  if (!elevatedRecipe.servings) elevatedRecipe.servings = recipe.servings || recipe.recipe_yield || '4 servings';
+  if (!elevatedRecipe.servings) {
+    elevatedRecipe.servings = resolved.servings
+      ? `${resolved.servings} servings`
+      : (recipe.servings || recipe.recipe_yield || '4 servings');
+  }
   if (typeof elevatedRecipe.servings === 'number') elevatedRecipe.servings = `${elevatedRecipe.servings} servings`;
-  if (!elevatedRecipe.cuisine) elevatedRecipe.cuisine = recipe.cuisine || '';
+  if (!elevatedRecipe.cuisine) elevatedRecipe.cuisine = resolved.cuisine || recipe.cuisine || '';
   if (!elevatedRecipe.dietary) elevatedRecipe.dietary = recipe.dietary || [];
   if (elevatedRecipe.dietaryConsiderations) {
     elevatedRecipe.dietary = Array.isArray(elevatedRecipe.dietaryConsiderations)
@@ -559,18 +662,26 @@ export async function handleElevate(request, env, corsHeaders) {
   const profile = requestBody.culinaryProfile
     ? normalizeCulinaryProfile(requestBody.culinaryProfile)
     : null;
-  const appliedConstraints = buildGenerationConstraints(profile, {
+  const rawConstraints = {
     ...(requestBody.constraints || {}),
     ...(Array.isArray(requestBody.equipment) ? { equipment: requestBody.equipment } : {}),
     ...(Array.isArray(requestBody.hardAllergens) ? { hardAllergens: requestBody.hardAllergens } : {}),
-    ...(Array.isArray(requestBody.dietary) ? { dietary: requestBody.dietary } : {})
-  });
+    ...(Array.isArray(requestBody.dietary) ? { dietary: requestBody.dietary } : {}),
+    ...(Array.isArray(requestBody.excludeIngredients) ? { excludeIngredients: requestBody.excludeIngredients } : {}),
+    ...(requestBody.servings !== undefined ? { servings: requestBody.servings } : {}),
+    ...(typeof requestBody.cuisine === 'string' && requestBody.cuisine.trim() ? { cuisine: requestBody.cuisine } : {}),
+    ...(requestBody.maxCookTime !== undefined ? { maxCookTime: requestBody.maxCookTime } : {}),
+    ...(typeof requestBody.skillLevel === 'string' && requestBody.skillLevel.trim() ? { skillLevel: requestBody.skillLevel } : {}),
+    ...(requestBody.spiceLevel !== undefined ? { spiceLevel: requestBody.spiceLevel } : {})
+  };
+  const appliedConstraints = buildGenerationConstraints(profile, rawConstraints);
 
   try {
     const elevated = await elevateRecipeWithKnowledge(baseRecipe, env, {
       elevationStyle: requestBody.elevationStyle || requestBody.style,
       elevationFocus: requestBody.elevationFocus || requestBody.focus,
-      culinaryProfile: profile,
+      culinaryProfile: requestBody.culinaryProfile || profile,
+      requestedConstraints: rawConstraints,
       appliedConstraints,
       equipment: appliedConstraints.equipment,
       pantryIngredients: requestBody.pantryIngredients || [],

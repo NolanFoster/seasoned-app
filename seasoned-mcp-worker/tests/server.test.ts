@@ -85,6 +85,11 @@ describe('tool catalog', () => {
     expect(updateProps.unit.type).toBe('string');
     expect(updateProps.expires_on.type).toBe('string');
     expect(updateProps.clear_fields.type).toBe('array');
+    const adaptProps = byName.recipe_adapt.inputSchema.properties as Record<string, Record<string, unknown>>;
+    expect(adaptProps.elevation_style).toMatchObject({
+      type: 'string',
+      enum: ['chef_polish', 'faster_smarter', 'modern_precision', 'restaurant_depth'],
+    });
     for (const tool of tools) {
       expect(tool.description?.length).toBeGreaterThan(30);
       expect(tool.inputSchema.type).toBe('object');
