@@ -412,9 +412,13 @@ export default function CookingNavigator({
   }, [activeDishIndex])
 
   const [usedIngredients, setUsedIngredients] = useState(new Set())
-  const [activeTimers, setActiveTimers] = useState({}) // { id: { label, totalSeconds, remainingSeconds, isPaused, isDone } }
+  const [activeTimers, setActiveTimers] = useState({}) // { id: { label, totalSeconds, remainingSeconds, isPaused, isDone, endsAt } }
   const timerIntervalsRef = useRef({}) // { id: countdownIntervalId }
   const soundIntervalsRef = useRef({})  // { id: soundRepeatIntervalId }
+  const soundTimeoutsRef = useRef({})   // { id: soundAutoStopTimeoutId }
+  const audioCtxRef = useRef(null)
+  const alarmedTimerIdsRef = useRef(new Set())
+  const originalTitleRef = useRef(typeof document !== 'undefined' ? document.title : '')
 
   const voiceControlEnabled = useFlag('voice-control')
   const gestureSupportEnabled = useFlag('gesture-support')
@@ -763,7 +767,12 @@ export default function CookingNavigator({
   }
 
   function safeClose() {
-    const runningTimers = Object.values(activeTimers).filter(t => !t.isDone && t.remainingSeconds > 0)
+    const now = Date.now()
+    const runningTimers = Object.values(activeTimers).filter(t => {
+      if (t.isDone) return false
+      if (!t.isPaused && t.endsAt != null) return t.endsAt > now
+      return t.remainingSeconds > 0
+    })
     if (runningTimers.length > 0) {
       const confirmed = window.confirm(`You have ${runningTimers.length} active timer${runningTimers.length > 1 ? 's' : ''} running. Are you sure you want to exit cooking mode?`)
       if (!confirmed) return
@@ -824,20 +833,28 @@ export default function CookingNavigator({
     }, 600)
   }, [visionCameraActive, startVisionCamera])
 
-  // Cleanup all intervals and streams on unmount
-  useEffect(() => {
-    return () => {
-      Object.values(timerIntervalsRef.current).forEach(clearInterval)
-      Object.values(soundIntervalsRef.current).forEach(clearInterval)
-      if (visionStreamRef.current) {
-        visionStreamRef.current.getTracks().forEach(track => track.stop())
+  const getOrUnlockAudioContext = useCallback(() => {
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext
+      if (!AudioCtx) return null
+      if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
+        audioCtxRef.current = new AudioCtx()
       }
+      const ctx = audioCtxRef.current
+      if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+        const res = ctx.resume()
+        if (res && typeof res.catch === 'function') res.catch(() => {})
+      }
+      return ctx
+    } catch {
+      return null
     }
   }, [])
 
   function playBeep() {
     try {
-      const ctx = new (window.AudioContext || window.webkitAudioContext)()
+      const ctx = getOrUnlockAudioContext()
+      if (!ctx) return
       const osc = ctx.createOscillator()
       const gain = ctx.createGain()
       osc.connect(gain)
@@ -853,7 +870,8 @@ export default function CookingNavigator({
 
   function playBeepBack() {
     try {
-      const ctx = new (window.AudioContext || window.webkitAudioContext)()
+      const ctx = getOrUnlockAudioContext()
+      if (!ctx) return
       const osc = ctx.createOscillator()
       const gain = ctx.createGain()
       osc.connect(gain)
@@ -870,54 +888,173 @@ export default function CookingNavigator({
 
   function startRepeatingSound(id) {
     clearInterval(soundIntervalsRef.current[id])
+    clearTimeout(soundTimeoutsRef.current[id])
     playBeep()
     soundIntervalsRef.current[id] = setInterval(playBeep, 2000)
     // Auto-stop after 2 minutes
-    setTimeout(() => {
+    soundTimeoutsRef.current[id] = setTimeout(() => {
       clearInterval(soundIntervalsRef.current[id])
       delete soundIntervalsRef.current[id]
+      delete soundTimeoutsRef.current[id]
     }, 120000)
   }
 
   function stopSound(id) {
     clearInterval(soundIntervalsRef.current[id])
     delete soundIntervalsRef.current[id]
+    clearTimeout(soundTimeoutsRef.current[id])
+    delete soundTimeoutsRef.current[id]
   }
+
+  const syncTimersWithClock = useCallback((targetId = null) => {
+    const now = Date.now()
+    setActiveTimers((prev) => {
+      let changed = false
+      const next = { ...prev }
+      const ids = targetId ? (prev[targetId] ? [targetId] : []) : Object.keys(prev)
+      for (const id of ids) {
+        const timer = prev[id]
+        if (!timer || timer.isPaused || timer.isDone) continue
+        const endsAt = timer.endsAt != null ? timer.endsAt : now + timer.remainingSeconds * 1000
+        const remaining = Math.max(0, Math.ceil((endsAt - now) / 1000))
+        if (remaining <= 0) {
+          clearInterval(timerIntervalsRef.current[id])
+          delete timerIntervalsRef.current[id]
+          next[id] = { ...timer, remainingSeconds: 0, endsAt, isDone: true, isPaused: false }
+          changed = true
+        } else if (remaining !== timer.remainingSeconds || timer.endsAt == null) {
+          next[id] = { ...timer, remainingSeconds: remaining, endsAt }
+          changed = true
+        }
+      }
+      return changed ? next : prev
+    })
+  }, [])
+
+  // Cleanup all intervals, audio, title, and streams on unmount
+  useEffect(() => {
+    const baseTitle = originalTitleRef.current
+    return () => {
+      Object.values(timerIntervalsRef.current).forEach(clearInterval)
+      Object.values(soundIntervalsRef.current).forEach(clearInterval)
+      Object.values(soundTimeoutsRef.current).forEach(clearTimeout)
+      if (audioCtxRef.current && audioCtxRef.current.state !== 'closed' && typeof audioCtxRef.current.close === 'function') {
+        try {
+          const res = audioCtxRef.current.close()
+          if (res && typeof res.catch === 'function') res.catch(() => {})
+        } catch {}
+        audioCtxRef.current = null
+      }
+      if (typeof document !== 'undefined') {
+        document.title = baseTitle
+      }
+      if (visionStreamRef.current) {
+        visionStreamRef.current.getTracks().forEach(track => track.stop())
+      }
+    }
+  }, [])
+
+  // Re-sync running timers against wall-clock time when tab/screen wakes up
+  useEffect(() => {
+    function handleWakeSync() {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      syncTimersWithClock()
+    }
+    document.addEventListener('visibilitychange', handleWakeSync)
+    window.addEventListener('focus', handleWakeSync)
+    return () => {
+      document.removeEventListener('visibilitychange', handleWakeSync)
+      window.removeEventListener('focus', handleWakeSync)
+    }
+  }, [syncTimersWithClock])
+
+  // Trigger completion alarm/vibration once per done timer and mirror state to document.title
+  useEffect(() => {
+    const entries = Object.entries(activeTimers)
+    for (const [id, timer] of entries) {
+      if (timer.isDone && !alarmedTimerIdsRef.current.has(id)) {
+        alarmedTimerIdsRef.current.add(id)
+        startRepeatingSound(id)
+        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+          try {
+            navigator.vibrate([200, 100, 200])
+          } catch {}
+        }
+      }
+    }
+    for (const id of Array.from(alarmedTimerIdsRef.current)) {
+      if (!activeTimers[id]) {
+        alarmedTimerIdsRef.current.delete(id)
+      }
+    }
+
+    if (typeof document !== 'undefined') {
+      const baseTitle = originalTitleRef.current
+      if (entries.length === 0) {
+        document.title = baseTitle
+      } else {
+        const doneEntry = entries.find(([, t]) => t.isDone)
+        if (doneEntry) {
+          const [, t] = doneEntry
+          document.title = baseTitle ? `⏰ ${t.label} done — ${baseTitle}` : `⏰ ${t.label} done`
+        } else {
+          const running = entries
+            .map(([, t]) => t)
+            .filter((t) => !t.isPaused)
+            .sort((a, b) => a.remainingSeconds - b.remainingSeconds)
+          const featured = running[0] || entries[0][1]
+          const prefix = `${featured.isPaused ? '⏸ ' : '⏱ '}${formatTime(featured.remainingSeconds)} ${featured.label}`
+          document.title = baseTitle ? `${prefix} — ${baseTitle}` : prefix
+        }
+      }
+    }
+  }, [activeTimers])
 
   function startInterval(id) {
     clearInterval(timerIntervalsRef.current[id])
     timerIntervalsRef.current[id] = setInterval(() => {
-      setActiveTimers((prev) => {
-        const timer = prev[id]
-        if (!timer) return prev
-        const next = timer.remainingSeconds - 1
-        if (next <= 0) {
-          clearInterval(timerIntervalsRef.current[id])
-          delete timerIntervalsRef.current[id]
-          startRepeatingSound(id)
-          return { ...prev, [id]: { ...timer, remainingSeconds: 0, isDone: true, isPaused: false } }
-        }
-        return { ...prev, [id]: { ...timer, remainingSeconds: next } }
-      })
+      syncTimersWithClock(id)
     }, 1000)
   }
 
   function handleTimerStart(id, label, seconds) {
+    getOrUnlockAudioContext()
+    const safeSeconds = Math.max(0, Number(seconds) || 0)
+    const endsAt = Date.now() + safeSeconds * 1000
+    const isDone = safeSeconds <= 0
     setActiveTimers((prev) => ({
       ...prev,
-      [id]: { label, totalSeconds: seconds, remainingSeconds: seconds, isPaused: false, isDone: false },
+      [id]: { label, totalSeconds: safeSeconds, remainingSeconds: safeSeconds, endsAt, isPaused: false, isDone },
     }))
-    startInterval(id)
+    if (!isDone) {
+      startInterval(id)
+    }
   }
 
   function handleTimerPause(id) {
     clearInterval(timerIntervalsRef.current[id])
     delete timerIntervalsRef.current[id]
-    setActiveTimers((prev) => ({ ...prev, [id]: { ...prev[id], isPaused: true } }))
+    setActiveTimers((prev) => {
+      const timer = prev[id]
+      if (!timer || timer.isDone) return prev
+      const remainingSeconds = timer.endsAt != null
+        ? Math.max(0, Math.ceil((timer.endsAt - Date.now()) / 1000))
+        : timer.remainingSeconds
+      return { ...prev, [id]: { ...timer, remainingSeconds, endsAt: null, isPaused: true } }
+    })
   }
 
   function handleTimerResume(id) {
-    setActiveTimers((prev) => ({ ...prev, [id]: { ...prev[id], isPaused: false } }))
+    getOrUnlockAudioContext()
+    setActiveTimers((prev) => {
+      const timer = prev[id]
+      if (!timer || timer.isDone) return prev
+      const remaining = Math.max(0, timer.remainingSeconds)
+      if (remaining <= 0) {
+        return { ...prev, [id]: { ...timer, remainingSeconds: 0, endsAt: null, isPaused: false, isDone: true } }
+      }
+      return { ...prev, [id]: { ...timer, isPaused: false, endsAt: Date.now() + remaining * 1000 } }
+    })
     startInterval(id)
   }
 
@@ -925,6 +1062,7 @@ export default function CookingNavigator({
     clearInterval(timerIntervalsRef.current[id])
     delete timerIntervalsRef.current[id]
     stopSound(id)
+    alarmedTimerIdsRef.current.delete(id)
     setActiveTimers((prev) => {
       const next = { ...prev }
       delete next[id]
@@ -1045,6 +1183,16 @@ export default function CookingNavigator({
         <video ref={videoRef} className="cn-gesture-video" autoPlay playsInline muted aria-hidden="true" />
         {/* Video element for vision-assist camera check */}
         <video ref={visionVideoRef} className="cn-gesture-video" autoPlay playsInline muted aria-hidden="true" />
+
+        {/* Assertive timer completion alert */}
+        {timerEntries.some(([, t]) => t.isDone) && (
+          <div className="sr-only" role="alert" aria-live="assertive" aria-atomic="true">
+            {timerEntries
+              .filter(([, t]) => t.isDone)
+              .map(([, t]) => `${t.label} timer finished`)
+              .join('. ')}
+          </div>
+        )}
 
         {/* Floating timer strip */}
         {timerEntries.length > 0 && (

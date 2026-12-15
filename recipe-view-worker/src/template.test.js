@@ -1,3 +1,4 @@
+import vm from 'node:vm';
 import { describe, it, expect, vi } from 'vitest';
 import { generateRecipeHTML } from './template.js';
 
@@ -262,5 +263,166 @@ describe('generateRecipeHTML', () => {
     const recipe = { title: 'Fallback Title' };
     const html = generateRecipeHTML(recipe);
     expect(html).toContain('Fallback Title');
+  });
+
+  describe('Cooking Navigator embedded timer reliability (#728)', () => {
+    it('anchors timers to wall-clock endsAt, reuses one AudioContext, vibrates, alerts, and restores title', () => {
+      const html = generateRecipeHTML({
+        name: 'Timer Pasta',
+        ingredients: ['200g pasta'],
+        instructions: ['Boil pasta for 5 minutes.'],
+      });
+
+      const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+      expect(scriptMatch).toBeTruthy();
+
+      let nowMs = 1_700_000_000_000;
+      const docListeners = {};
+      const winListeners = {};
+      const intervals = new Map();
+      let nextIntervalId = 1;
+
+      const audioCtx = {
+        state: 'suspended',
+        currentTime: 0,
+        destination: {},
+        resume: vi.fn().mockResolvedValue(undefined),
+        close: vi.fn().mockResolvedValue(undefined),
+        createOscillator: vi.fn(() => ({
+          type: 'sine',
+          frequency: { value: 0 },
+          connect: vi.fn(),
+          start: vi.fn(),
+          stop: vi.fn(),
+        })),
+        createGain: vi.fn(() => ({
+          gain: { setValueAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn() },
+          connect: vi.fn(),
+        })),
+      };
+      const AudioContextMock = vi.fn(() => audioCtx);
+      const vibrateMock = vi.fn();
+
+      let overlayClickHandler = null;
+      const overlay = {
+        id: 'cn-overlay',
+        className: 'cn-overlay',
+        innerHTML: '',
+        addEventListener: (ev, fn) => {
+          if (ev === 'click') overlayClickHandler = fn;
+        },
+        remove: vi.fn(),
+      };
+      const cookBtn = {
+        addEventListener: (ev, fn) => {
+          if (ev === 'click') cookBtn._onClick = fn;
+        },
+      };
+      const wakeBtn = {
+        style: {},
+        classList: { add: vi.fn(), remove: vi.fn(), contains: () => false },
+        addEventListener: vi.fn(),
+      };
+      const wakeIcon = { textContent: '' };
+      const timerTimeEl = { textContent: '' };
+
+      const fakeDocument = {
+        title: 'Timer Pasta - Recipe',
+        visibilityState: 'visible',
+        addEventListener: (ev, fn) => {
+          (docListeners[ev] ||= []).push(fn);
+        },
+        getElementById: (id) => {
+          if (id === 'cook-btn') return cookBtn;
+          if (id === 'wake-lock-btn') return wakeBtn;
+          if (id === 'wake-lock-icon') return wakeIcon;
+          if (id === 'cn-overlay') return overlay;
+          if (id === 'cn-pt-cn-t-0-0') return timerTimeEl;
+          return null;
+        },
+        createElement: () => overlay,
+        querySelector: (sel) => {
+          if (sel === '.recipe-card') return { appendChild: vi.fn() };
+          return null;
+        },
+      };
+
+      const fakeWindow = {
+        AudioContext: AudioContextMock,
+        addEventListener: (ev, fn) => {
+          (winListeners[ev] ||= []).push(fn);
+        },
+      };
+
+      const fakeDate = class extends Date {
+        static now() {
+          return nowMs;
+        }
+      };
+
+      const context = {
+        window: fakeWindow,
+        document: fakeDocument,
+        navigator: { vibrate: vibrateMock },
+        Date: fakeDate,
+        setInterval: (fn) => {
+          const id = nextIntervalId++;
+          intervals.set(id, fn);
+          return id;
+        },
+        clearInterval: (id) => intervals.delete(id),
+        setTimeout: vi.fn(() => 999),
+        clearTimeout: vi.fn(),
+        console,
+      };
+      context.globalThis = context;
+
+      vm.runInNewContext(scriptMatch[1], context);
+
+      // Open Cooking Navigator
+      cookBtn._onClick();
+      expect(overlay.innerHTML).toContain('data-cn-action="timer-start"');
+
+      // Start the 5 minutes timer via user click
+      const startBtn = {
+        disabled: false,
+        getAttribute: (attr) => ({
+          'data-cn-action': 'timer-start',
+          'data-cn-id': 'cn-t-0-0',
+          'data-label': '5 minutes',
+          'data-secs': '300',
+        }[attr] ?? null),
+      };
+      overlayClickHandler({ target: { closest: () => startBtn } });
+
+      expect(AudioContextMock).toHaveBeenCalledTimes(1);
+      expect(audioCtx.resume).toHaveBeenCalledTimes(1);
+      expect(fakeDocument.title).toContain('05:00 5 minutes');
+
+      // Jump wall-clock 2 minutes while hidden, then wake via visibilitychange
+      fakeDocument.visibilityState = 'hidden';
+      nowMs += 120_000;
+      fakeDocument.visibilityState = 'visible';
+      docListeners.visibilitychange.forEach((fn) => fn());
+      expect(timerTimeEl.textContent).toBe('03:00');
+
+      // Jump past end and wake via focus -> completes, vibrates, alerts, reuses AudioContext
+      nowMs += 185_000;
+      winListeners.focus.forEach((fn) => fn());
+      expect(overlay.innerHTML).toContain('role="alert"');
+      expect(overlay.innerHTML).toContain('5 minutes timer finished');
+      expect(vibrateMock).toHaveBeenCalledWith([200, 100, 200]);
+      expect(AudioContextMock).toHaveBeenCalledTimes(1);
+      expect(fakeDocument.title).toContain('5 minutes done');
+
+      // Close Cooking Navigator -> closes AudioContext and restores document.title
+      const closeBtn = {
+        disabled: false,
+        getAttribute: (attr) => (attr === 'data-cn-action' ? 'close' : null),
+      };
+      overlayClickHandler({ target: { closest: () => closeBtn } });
+      expect(audioCtx.close).toHaveBeenCalledTimes(1);
+      expect(fakeDocument.title).toBe('Timer Pasta - Recipe');
+    });
   });
 });
