@@ -1043,7 +1043,7 @@ describe('Elevate behaviour', () => {
     fireEvent.click(screen.getByTitle('More options'));
     fireEvent.click(screen.getByTitle(/Elevate this recipe/i));
     await waitFor(() => screen.getByRole('heading', { name: /Elevate Chocolate Cake/i }));
-    fireEvent.click(screen.getByRole('button', { name: /Modern & Faster/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Modern Precision/i }));
     fireEvent.click(screen.getByRole('button', { name: 'Elevate recipe' }));
 
     await waitFor(() => {
@@ -1052,7 +1052,7 @@ describe('Elevate behaviour', () => {
       );
       expect(call).toBeDefined();
       const body = JSON.parse(call[1].body);
-      expect(body.elevationStyle).toBe('modern_fast');
+      expect(body.elevationStyle).toBe('modern_precision');
       expect(body.baseRecipe.name).toBe('Chocolate Cake');
       expect(body.baseRecipe.ingredients).toEqual(['2 cups flour', '1 cup cocoa']);
     });

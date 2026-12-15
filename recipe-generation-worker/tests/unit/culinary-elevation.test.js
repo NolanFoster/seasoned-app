@@ -34,8 +34,10 @@ describe('Structured Culinary Knowledge Retriever', () => {
     ]
   };
 
-  it('normalizes elevation styles and equipment aliases cleanly', () => {
-    expect(normalizeElevationStyle('modern-fast')).toBe('modern_fast');
+  it('normalizes elevation styles (including legacy aliases) and equipment aliases cleanly', () => {
+    expect(normalizeElevationStyle('faster-smarter')).toBe('faster_smarter');
+    expect(normalizeElevationStyle('modern-fast')).toBe('faster_smarter');
+    expect(normalizeElevationStyle('modern_precision')).toBe('modern_precision');
     expect(normalizeElevationStyle('restaurant_depth')).toBe('restaurant_depth');
     expect(normalizeElevationStyle('unknown')).toBe('chef_polish');
     expect(normalizeElevationStyle(null)).toBe('chef_polish');
@@ -124,6 +126,27 @@ describe('Structured Culinary Knowledge Retriever', () => {
     expect(formatted).toContain('Available kitchen equipment');
     expect(formatted).toContain('cast_iron');
     expect(formatElevationContextForPrompt(null)).toBe('');
+  });
+
+  it('unlocks slower precision modern techniques (sous-vide / reverse-sear) in modern_precision mode without penalizing time', () => {
+    const thickSteak = {
+      name: 'Pan-Seared Ribeye Steak',
+      ingredients: ['2 thick ribeye steaks', '1 tbsp oil', 'salt', 'black pepper'],
+      instructions: ['Sear steak in skillet until cooked']
+    };
+
+    const precision = retrieveElevationContext(thickSteak, {
+      style: 'modern_precision',
+      equipment: ['stovetop', 'oven', 'sous_vide', 'instant_read_thermometer'],
+      maxCookTimeMin: 35
+    });
+    expect(precision.techniqueCards.some((t) => t.id === 'sous_vide_precision')).toBe(true);
+
+    const faster = retrieveElevationContext(thickSteak, {
+      style: 'faster_smarter',
+      equipment: ['stovetop', 'oven', 'sous_vide', 'air_fryer']
+    });
+    expect(faster.techniqueCards.map((t) => t.id)).not.toContain('sous_vide_precision');
   });
 
   it('unlocks slower classical techniques in restaurant_depth mode and respects maxCookTime', () => {
@@ -342,7 +365,7 @@ describe('POST /elevate endpoint', () => {
     expect(body.source).toBe('elevated');
     expect(body.recipe.image_url).toBe('https://images.example.com/broth.jpg');
     expect(body.recipe.source_url).toBe('https://example.com/original-broth');
-    expect(body.recipe.elevationStyle).toBe('modern_fast');
+    expect(body.recipe.elevationStyle).toBe('faster_smarter');
     expect(body.recipe.elevationChanges).toHaveLength(2);
     expect(body.recipe.elevationChanges[0].techniqueId).toBe('ip_clear_broth');
     expect(body.recipe.elevationChanges[1].pantryMatch).toBe(true);

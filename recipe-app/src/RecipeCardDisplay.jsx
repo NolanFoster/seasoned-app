@@ -669,7 +669,9 @@ export function RecipeImage({ recipe }) {
 
 const ELEVATION_STYLE_LABELS = {
   chef_polish: "Chef's Polish",
-  modern_fast: 'Modern & Faster',
+  faster_smarter: 'Faster & Smarter',
+  modern_fast: 'Faster & Smarter',
+  modern_precision: 'Modern Precision',
   restaurant_depth: 'Restaurant Project',
 }
 

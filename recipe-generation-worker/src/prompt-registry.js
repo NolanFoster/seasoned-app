@@ -63,7 +63,7 @@ export const DEFAULT_ELEVATION_SYSTEM_PROMPT =
   'equipment. Strictly obey every hard allergen and dietary restriction.\n' +
   '4. **Ingredient Specificity Without Bloat:** Refine vague ingredients (e.g., naming a dry white wine ' +
   'varietal like Pinot Grigio or Sauvignon Blanc, or specifying bone-in thighs / San Marzano tomatoes), ' +
-  'while keeping total added ingredients tight (max +3 for chef_polish or modern_fast; max +5 for restaurant_depth).\n' +
+  'while keeping total added ingredients tight (max +3 for chef_polish or faster_smarter; max +5 for modern_precision or restaurant_depth).\n' +
   '5. **Clear Step Execution & Transparent Diff (`elevationSummary` & `elevationChanges`):** Rewrite the ' +
   '`instructions` so every new ingredient, timing cue, temperature target, and safety note (such as ' +
   'adding finishing acids off-heat or keeping pressure cookers below the MAX fill line) is clearly ' +

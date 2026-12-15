@@ -1,8 +1,22 @@
 import { FLAVOR_AFFINITIES } from './flavor-affinities.js';
 import { TECHNIQUE_PLAYBOOK } from './technique-playbook.js';
 
-export const ELEVATION_STYLES = Object.freeze(['chef_polish', 'modern_fast', 'restaurant_depth']);
+export const ELEVATION_STYLES = Object.freeze([
+  'chef_polish',
+  'faster_smarter',
+  'modern_precision',
+  'restaurant_depth'
+]);
 export const DEFAULT_ELEVATION_STYLE = 'chef_polish';
+
+const STYLE_ALIASES = Object.freeze({
+  modern_fast: 'faster_smarter',
+  faster: 'faster_smarter',
+  fast: 'faster_smarter',
+  modern: 'modern_precision',
+  precision: 'modern_precision',
+  restaurant: 'restaurant_depth'
+});
 
 const DEFAULT_EQUIPMENT = Object.freeze(['stovetop', 'oven']);
 
@@ -78,7 +92,8 @@ const TECHNIQUE_ALLERGEN_EXCLUSIONS = Object.freeze({
 export function normalizeElevationStyle(raw) {
   if (typeof raw !== 'string') return DEFAULT_ELEVATION_STYLE;
   const cleaned = raw.trim().toLowerCase().replace(/[\s-]+/g, '_');
-  return ELEVATION_STYLES.includes(cleaned) ? cleaned : DEFAULT_ELEVATION_STYLE;
+  const mapped = STYLE_ALIASES[cleaned] || cleaned;
+  return ELEVATION_STYLES.includes(mapped) ? mapped : DEFAULT_ELEVATION_STYLE;
 }
 
 export function normalizeEquipmentList(rawEquipment) {
@@ -274,8 +289,9 @@ function selectTechniqueCards({ archetypes, style, equipmentList, maxCookTimeMin
     const archetypeMatches = card.appliesTo.filter((arch) => archetypes.includes(arch)).length;
     if (archetypeMatches === 0) continue;
 
-    // 4. Time budget filter for quick weeknight runs (unless explicitly restaurant_depth).
-    if (style !== 'restaurant_depth' && Number.isFinite(maxCookTimeMin) && maxCookTimeMin > 0 && maxCookTimeMin <= 45 && card.timeImpact === 'slower') {
+    // 4. Time budget filter for quick weeknight runs (modern_precision and restaurant_depth allow slower precision craft).
+    const allowsSlowCraft = style === 'restaurant_depth' || style === 'modern_precision';
+    if (!allowsSlowCraft && Number.isFinite(maxCookTimeMin) && maxCookTimeMin > 0 && maxCookTimeMin <= 45 && card.timeImpact === 'slower') {
       continue;
     }
 
@@ -285,10 +301,13 @@ function selectTechniqueCards({ archetypes, style, equipmentList, maxCookTimeMin
     const usesSpecializedGear = card.requiredEquipment.some((eq) => eq !== 'stovetop' && eq !== 'oven');
     if (usesSpecializedGear) score += 4;
 
-    if (style === 'modern_fast') {
-      if (card.category === 'modern') score += 6;
-      if (card.timeImpact === 'faster') score += 5;
-      if (card.timeImpact === 'slower') score -= 8;
+    if (style === 'faster_smarter') {
+      if (card.timeImpact === 'faster') score += 8;
+      if (card.category === 'modern') score += 3;
+      if (card.timeImpact === 'slower') score -= 10;
+    } else if (style === 'modern_precision') {
+      if (card.category === 'modern') score += 8;
+      if (usesSpecializedGear) score += 3;
     } else if (style === 'restaurant_depth') {
       if (card.category === 'classical') score += 3;
       if (card.timeImpact === 'slower') score += 3;

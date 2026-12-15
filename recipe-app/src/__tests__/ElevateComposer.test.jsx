@@ -35,7 +35,7 @@ describe('ElevateComposer', () => {
     expect(screen.getByLabelText('Instant Pot')).toBeChecked()
     expect(screen.getByLabelText('Cast iron')).not.toBeChecked()
 
-    fireEvent.click(screen.getByRole('button', { name: /Modern & Faster/i }))
+    fireEvent.click(screen.getByRole('button', { name: /Faster & Smarter/i }))
     fireEvent.click(screen.getByLabelText('Cast iron'))
     fireEvent.change(screen.getByLabelText('Optional focus'), {
       target: { value: '60-min Instant Pot broth' },
@@ -43,7 +43,7 @@ describe('ElevateComposer', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Elevate recipe' }))
 
     expect(onElevate).toHaveBeenCalledWith({
-      elevationStyle: 'modern_fast',
+      elevationStyle: 'faster_smarter',
       equipment: ['stovetop', 'instant_pot', 'cast_iron'],
       elevationFocus: '60-min Instant Pot broth',
     })
@@ -171,7 +171,7 @@ describe('ElevationHighlights', () => {
     )
 
     expect(screen.getByText('What was elevated')).toBeInTheDocument()
-    expect(screen.getByText('Modern & Faster')).toBeInTheDocument()
+    expect(screen.getByText('Faster & Smarter')).toBeInTheDocument()
     expect(screen.getByText('2 upgrades')).toBeInTheDocument()
     expect(screen.getByText('Modern Gear')).toBeInTheDocument()
     expect(screen.getByText('Flavor Pairing')).toBeInTheDocument()
