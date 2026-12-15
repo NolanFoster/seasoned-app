@@ -1116,10 +1116,19 @@ describe('Elevate behaviour', () => {
     await waitFor(() => screen.getByRole('heading', { name: /^Chocolate Cake$/i }));
   });
 
-  test('shows error when elevation fetch fails', async () => {
+  test('shows error when elevation fetch fails and retries cleanly, plus handles Cancel and sparse response fallbacks', async () => {
     await loadRecipe();
     mockFetchFail(500);
 
+    fireEvent.click(screen.getByTitle('More options'));
+    fireEvent.click(screen.getByTitle(/Elevate this recipe/i));
+    await waitFor(() => screen.getByRole('heading', { name: /Elevate Chocolate Cake/i }));
+
+    // Closing via Cancel dismisses composer without calling /elevate
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('heading', { name: /Elevate Chocolate Cake/i })).not.toBeInTheDocument();
+
+    // Re-open and trigger failure
     fireEvent.click(screen.getByTitle('More options'));
     fireEvent.click(screen.getByTitle(/Elevate this recipe/i));
     await waitFor(() => screen.getByRole('heading', { name: /Elevate Chocolate Cake/i }));
@@ -1128,6 +1137,15 @@ describe('Elevate behaviour', () => {
     await waitFor(() =>
       expect(screen.getByText(/Elevation failed: 500/i)).toBeInTheDocument()
     );
+
+    // Retry with sparse response to exercise fallback fields
+    mockFetchOk({
+      success: true,
+      recipe: {},
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Retry generation/i }));
+    await waitFor(() => screen.getByText('Elevated'));
+    expect(screen.getByRole('heading', { name: /^Chocolate Cake$/i })).toBeInTheDocument();
   });
 });
 

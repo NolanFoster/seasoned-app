@@ -66,12 +66,56 @@ describe('ElevateComposer', () => {
     expect(screen.getByLabelText('Oven')).toBeChecked()
     expect(screen.getByLabelText('Instant Pot')).not.toBeChecked()
 
-    fireEvent.keyDown(document, { key: 'Escape' })
+    // Unchecking an already-selected equipment option removes it
+    fireEvent.click(screen.getByLabelText('Oven'))
+    expect(screen.getByLabelText('Oven')).not.toBeChecked()
+
+    // Clicking backdrop closes composer
+    fireEvent.mouseDown(screen.getByRole('presentation'))
     expect(onClose).toHaveBeenCalledTimes(1)
+
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(2)
+  })
+
+  test('renders singular pantry label, busy state, and handles closed state', () => {
+    const { rerender, container } = render(
+      <ElevateComposer
+        open={false}
+        recipe={recipe}
+        profile={{}}
+        onClose={jest.fn()}
+        onElevate={jest.fn()}
+      />
+    )
+    expect(container).toBeEmptyDOMElement()
+
+    rerender(
+      <ElevateComposer
+        open
+        recipe={recipe}
+        profile={{}}
+        pantryCount={1}
+        busy
+        onClose={jest.fn()}
+        onElevate={jest.fn()}
+      />
+    )
+    expect(screen.getByText(/1 item\)/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Elevating…' })).toBeDisabled()
   })
 })
 
 describe('buildElevateRequest', () => {
+  test('uses defaults cleanly when optional profile, equipment, focus, and pantry are omitted', () => {
+    expect(buildElevateRequest({
+      baseRecipe: { name: 'Plain Oats' },
+    })).toEqual({
+      baseRecipe: { name: 'Plain Oats' },
+      elevationStyle: 'chef_polish',
+    })
+  })
+
   test('packages baseRecipe, style, equipment, focus, and non-expired pantry items', () => {
     const body = buildElevateRequest({
       baseRecipe: { name: 'Chicken Broth', ingredients: ['chicken bones'] },
@@ -135,6 +179,27 @@ describe('ElevationHighlights', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Restore original recipe' }))
     expect(onRevert).toHaveBeenCalledTimes(1)
+  })
+
+  test('renders singular upgrade label and graceful fallback badges', () => {
+    render(
+      <ElevationHighlights
+        recipe={{
+          elevationStyle: 'custom_mode',
+          elevationChanges: [
+            {
+              category: 'unknown_cat',
+              title: 'Quick Acid Finish',
+              whatChanged: 'Added lemon zest off-heat.',
+            },
+          ],
+        }}
+      />
+    )
+
+    expect(screen.getByText('Elevated')).toBeInTheDocument()
+    expect(screen.getByText('1 upgrade')).toBeInTheDocument()
+    expect(screen.getByText('Technique')).toBeInTheDocument()
   })
 
   test('renders nothing when a recipe has no elevation summary or changes', () => {
