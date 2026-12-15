@@ -71,6 +71,14 @@ describe('elevateRecipe', () => {
           'Taste and adjust seasoning throughout the cooking process',
           'Let the dish rest for a few minutes before serving to allow flavors to meld'
         ],
+        elevationStyle: 'chef_polish',
+        elevationSummary: expect.any(String),
+        elevationChanges: expect.any(Array),
+        elevationMetadata: expect.objectContaining({
+          promptVersion: 'mock-ai',
+          style: 'chef_polish',
+          equipment: ['stovetop', 'oven']
+        }),
         elevatedAt: expect.any(String),
         elevationMethod: 'mock-ai',
         mockMode: true
@@ -142,25 +150,34 @@ describe('elevateRecipe', () => {
         response_format: {
           type: 'json_schema',
           json_schema: {
-            name: 'recipe_generation',
+            name: 'recipe_elevation',
             schema: expect.objectContaining({
               type: 'object',
               properties: expect.objectContaining({
                 name: expect.objectContaining({ type: 'string' }),
                 ingredients: expect.objectContaining({ type: 'array' }),
-                instructions: expect.objectContaining({ type: 'array' })
+                instructions: expect.objectContaining({ type: 'array' }),
+                elevationSummary: expect.objectContaining({ type: 'string' }),
+                elevationChanges: expect.objectContaining({ type: 'array' })
               })
             })
           }
         },
         max_tokens: 3072,
-        temperature: 0.7
+        temperature: 0.65
       });
 
       expect(result).toEqual({
         ...mockAIResponse.response,
         processSafetySummary: expect.objectContaining({ checked: true, status: 'passed' }),
         processSafetyValidation: 'PASSED',
+        elevationStyle: 'chef_polish',
+        elevationSummary: expect.any(String),
+        elevationChanges: [],
+        elevationMetadata: expect.objectContaining({
+          promptVersion: 'recipe-elevate-v1',
+          style: 'chef_polish'
+        }),
         elevatedAt: expect.any(String),
         elevationMethod: 'llama-ai-culinary-expert'
       });
@@ -315,10 +332,10 @@ describe('elevateRecipe', () => {
 
       expect(systemPrompt).toContain('expert culinary teacher');
       expect(systemPrompt).toContain('professional chef');
-      expect(systemPrompt).toContain('ingredient specificity');
+      expect(systemPrompt).toContain('Flavor Architecture');
       expect(systemPrompt).toContain('Technique Enhancement');
       expect(systemPrompt).toContain('Pinot Grigio or Sauvignon Blanc');
-      expect(systemPrompt).toContain('Maillard reaction');
+      expect(systemPrompt).toContain('Maillard browning');
     });
 
     it('should include recipe details in user prompt', async () => {

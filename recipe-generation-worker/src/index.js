@@ -1,6 +1,7 @@
 import { handleRoot } from './handlers/root-handler.js';
 import { handleHealth } from './handlers/health-handler.js';
 import { handleGenerate } from './handlers/generate-handler.js';
+import { handleElevate } from './handlers/elevate-handler.js';
 import { handleAdapt } from './handlers/adapt-handler.js';
 import { handlePairings } from './handlers/pairings-handler.js';
 import { handleGroceryList } from './handlers/grocery-list-handler.js';
@@ -45,6 +46,11 @@ export default {
     // Recipe generation endpoint
     if (url.pathname === '/generate' && request.method === 'POST') {
       return handleGenerate(request, env, corsHeaders);
+    }
+
+    // Dedicated recipe elevation endpoint (Structured Culinary Knowledge + equipment gating)
+    if (url.pathname === '/elevate' && request.method === 'POST') {
+      return handleElevate(request, env, corsHeaders);
     }
 
     // Recipe adaptation endpoint

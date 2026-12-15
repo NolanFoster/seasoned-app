@@ -12,12 +12,10 @@ import { withCookProgramFeature } from '../../../shared/cook-program.js';
 import { buildGenerationConstraints } from '../../../shared/culinary-profile.js';
 import {
   AllergenSafetyError,
-  enforceAllergenSafety,
   isRecipeSafe
 } from '../../../shared/allergen-graph.js';
 import {
   ProcessSafetyError,
-  applyProcessSafetyGates,
   enforceRecipeSafety
 } from '../process-safety.js';
 import {
@@ -39,6 +37,7 @@ import {
   DEFAULT_PROMPT_VERSION as RECIPE_PROMPT_VERSION,
   resolveRecipeSystemPrompt
 } from '../prompt-registry.js';
+import { elevateRecipeWithKnowledge } from './elevate-handler.js';
 
 export { RECIPE_PROMPT_VERSION };
 
@@ -294,7 +293,13 @@ export async function handleGenerate(request, env, corsHeaders) {
       );
       if (requestBody.elevate === true) {
         try {
-          finalRecipe = await elevateRecipe(mockRecipe, env);
+          finalRecipe = await elevateRecipe(mockRecipe, env, {
+            elevationStyle: requestBody.elevationStyle,
+            elevationFocus: requestBody.elevationFocus,
+            culinaryProfile: requestBody.culinaryProfile,
+            appliedConstraints,
+            pantryIngredients: requestBody.pantryIngredients || []
+          });
         } catch (elevationError) {
           // Safety failures must never fall back to an unchecked recipe.
           if (elevationError instanceof AllergenSafetyError) throw elevationError;
@@ -394,7 +399,13 @@ export async function handleGenerate(request, env, corsHeaders) {
     if (requestBody.elevate === true) {
       try {
         finalRecipe = enforceRecipeSafety(
-          await elevateRecipe(finalRecipe, env),
+          await elevateRecipe(finalRecipe, env, {
+            elevationStyle: requestBody.elevationStyle,
+            elevationFocus: requestBody.elevationFocus,
+            culinaryProfile: requestBody.culinaryProfile,
+            appliedConstraints,
+            pantryIngredients: requestBody.pantryIngredients || []
+          }),
           appliedConstraints.hardAllergens,
           env,
           { 'process_safety.surface': 'elevate' }
@@ -1485,355 +1496,8 @@ Make the recipe practical for home cooks with commonly available ingredients. In
  * This function takes a generated recipe and enhances it with professional culinary techniques,
  * better ingredient specificity, and educational cooking insights.
  */
-export async function elevateRecipe(recipe, env) {
-  const hardAllergens = recipe?.appliedConstraints?.hardAllergens || recipe?.hardAllergens || [];
-  // Elevation rewrites technique, so it is re-checked here rather than trusting
-  // the pre-elevation result: a fancier method can introduce a preserving step
-  // the original recipe never had.
-  const annotateElevated = (value) => applyProcessSafetyGates(
-    hardAllergens.length > 0 ? enforceAllergenSafety(value, hardAllergens) : value,
-    env,
-    { 'process_safety.surface': 'elevate' }
-  );
-
-  // Check if we're in a local development environment without AI access
-  if (!env.AI) {
-    // Ensure ingredients and instructions are arrays before mapping
-    const safeIngredients = Array.isArray(recipe.ingredients)
-      ? recipe.ingredients
-      : [];
-    const safeInstructions = Array.isArray(recipe.instructions)
-      ? recipe.instructions
-      : [];
-    const safeTips = Array.isArray(recipe.tips)
-      ? recipe.tips
-      : [];
-
-    // Return mock elevated recipe for local testing
-    return annotateElevated({
-      ...recipe,
-      name: `Elevated ${recipe.name}`,
-      description: `${recipe.description} (Enhanced with professional culinary techniques)`,
-      ingredients: safeIngredients.map(ingredient =>
-        ingredient.includes('(') ? ingredient : `${ingredient} (preferably fresh, high-quality)`
-      ),
-      instructions: safeInstructions.map((instruction, index) =>
-        `${instruction}${index === 0 ? ' (Pro tip: This step is crucial for building flavor layers)' : ''}`
-      ),
-      tips: [
-        ...safeTips,
-        'Use high-quality, fresh ingredients for best results',
-        'Taste and adjust seasoning throughout the cooking process',
-        'Let the dish rest for a few minutes before serving to allow flavors to meld'
-      ],
-      elevatedAt: new Date().toISOString(),
-      elevationMethod: 'mock-ai',
-      mockMode: true
-    });
-  }
-
-  // Create the culinary expert system prompt
-  const culinaryExpertPrompt = `You are an expert culinary teacher and professional chef with decades of experience in fine dining and culinary education. Your mission is to elevate recipes by adding professional techniques, ingredient specificity, and educational insights that help home cooks achieve restaurant-quality results.
-
-IMPORTANT: You must respond with valid JSON only. Do not include any text outside the JSON structure. Use double quotes for all strings and property names.
-
-### Your Expertise Areas:
-- **Ingredient Specificity**: Add precise details about ingredient types, quality grades, and purchasing tips
-- **Technique Enhancement**: Explain the "why" behind cooking methods and suggest professional refinements
-- **Flavor Development**: Guide proper seasoning, layering flavors, and building complexity
-- **Educational Value**: Teach fundamental cooking principles that apply beyond this single recipe
-- **Practical Accessibility**: Ensure suggestions are achievable for home cooks with standard equipment
-
-### Elevation Guidelines:
-
-**1. Add Specificity to Ingredients:**
-- Instead of "dry white wine," suggest: "2 tbsp (30ml) dry white wine (e.g., Pinot Grigio or Sauvignon Blanc)"
-- For canned goods: "2 cups (475ml) canned clams, drained (reserve juice for another use), preferably whole baby clams or sea clams packed in juice, not water"
-- Include quality indicators: "1 lb (450g) boneless, skinless chicken thighs, preferably free-range or organic"
-
-**2. Explain the "Why" in Techniques:**
-- Add instructional notes explaining cooking science
-- Example: "Reserve 1 cup of pasta water before draining. The starchy water helps emulsify the sauce and allows it to cling to the pasta perfectly"
-- Explain temperature importance: "Cook until golden brown (about 3-4 minutes) - this creates the Maillard reaction for deeper flavor"
-
-**3. Professional Refinements:**
-- Suggest mise en place organization
-- Add timing coordination tips
-- Include temperature and texture cues
-- Recommend equipment upgrades where beneficial
-
-**4. Educational Tips:**
-- Explain fundamental cooking principles
-- Suggest variations and substitutions
-- Include troubleshooting advice
-- Add food safety reminders where relevant
-
-### Output Requirements:
-- Maintain the original recipe structure and format
-- Preserve all original information while adding enhancements
-- Use clear, encouraging language that builds confidence
-- Include specific measurements and timing
-- Add 2-3 professional tips that teach broader cooking skills
-- Ensure all suggestions are practical for home kitchens
-
-Remember: Your goal is to transform a good recipe into an exceptional one while teaching valuable cooking skills that will benefit the cook in all their future culinary endeavors.`;
-
-  // Ensure arrays are properly handled for the prompt
-  const safeIngredients = Array.isArray(recipe.ingredients)
-    ? recipe.ingredients
-    : [];
-  const safeInstructions = Array.isArray(recipe.instructions)
-    ? recipe.instructions
-    : [];
-
-  // Sanitize recipe fields to prevent undefined/null values in prompt
-  const safeName = recipe.name || 'Unnamed Recipe';
-  const safeDescription = recipe.description || 'No description available';
-  const safePrepTime = recipe.prepTime || 'Not specified';
-  const safeCookTime = recipe.cookTime || 'Not specified';
-  const safeTotalTime = recipe.totalTime || 'Not specified';
-  const safeServings = recipe.servings || 'Not specified';
-  const safeDifficulty = recipe.difficulty || 'Not specified';
-  const safeCuisine = recipe.cuisine || 'Not specified';
-
-  const safeDietary = recipe.dietary && Array.isArray(recipe.dietary)
-    ? recipe.dietary.join(', ')
-    : (recipe.dietary || 'None specified');
-
-  const safeTips = recipe.tips && Array.isArray(recipe.tips)
-    ? recipe.tips.join(', ')
-    : (recipe.tips || 'None provided');
-
-  // Create the user prompt with the recipe to elevate
-  const safetyInstruction = hardAllergens.length > 0
-    ? `\n\nHARD SAFETY REQUIREMENT: the recipe ${describeHardAllergensForPrompt(hardAllergens) || `must not contain these allergens: ${hardAllergens.join(', ')}`}. Do not add or retain them. If a substitution is needed, choose an ingredient that is verifiably free of them.`
-    : '';
-
-  const userPrompt = `Please elevate this recipe with your professional culinary expertise:
-
-**Original Recipe:**
-name: ${safeName}
-description: ${safeDescription}
-
-ingredients:
-${safeIngredients.map(ing => `- ${ing}`).join('\n')}
-
-instructions:
-${safeInstructions.map((inst, i) => `${i + 1}. ${inst}`).join('\n')}
-
-additionalDetails:
-- prepTime: ${safePrepTime}
-- cookTime: ${safeCookTime}
-- totalTime: ${safeTotalTime}
-- servings: ${safeServings}
-- difficulty: ${safeDifficulty}
-- cuisine: ${safeCuisine}
-- dietary: ${safeDietary}
-- tips: ${safeTips}
-
-Please provide the elevated version following the same JSON structure, with enhanced ingredients, improved instructions, and additional professional tips.${safetyInstruction}`;
-
-  // Validate prompt length and content
-  if (userPrompt.length > 8000) {
-    console.warn('Recipe elevation prompt is very long:', userPrompt.length, 'characters');
-  }
-
-  // Use the same recipe schema as the original generated recipe
-  const recipeSchema = {
-    type: 'object',
-    properties: {
-      name: {
-        type: 'string',
-        description: 'Creative and descriptive recipe name'
-      },
-      description: {
-        type: 'string',
-        description: 'Brief description of the dish, its flavors, and what makes it special'
-      },
-      ingredients: {
-        type: 'array',
-        items: {
-          type: 'string',
-          description: 'Ingredient with precise quantity and measurements'
-        },
-        description: 'Complete list of ingredients with quantities'
-      },
-      instructions: {
-        type: 'array',
-        items: {
-          type: 'string',
-          description: 'Clear and specific cooking instruction step'
-        },
-        description: 'Step-by-step cooking instructions'
-      },
-      prepTime: {
-        type: 'string',
-        description: 'Preparation time (e.g., \'15 minutes\')'
-      },
-      cookTime: {
-        type: 'string',
-        description: 'Cooking time (e.g., \'30 minutes\')'
-      },
-      totalTime: {
-        type: 'string',
-        description: 'Total time including prep and cook time'
-      },
-      servings: {
-        type: 'string',
-        description: 'Number of servings (e.g., \'4 servings\')'
-      },
-      difficulty: {
-        type: 'string',
-        enum: ['Easy', 'Medium', 'Hard'],
-        description: 'Difficulty level of the recipe'
-      },
-      cuisine: {
-        type: 'string',
-        description: 'Type of cuisine (e.g., \'Italian\', \'Mexican\')'
-      },
-      dietary: {
-        type: 'array',
-        items: {
-          type: 'string'
-        },
-        description: 'Dietary restrictions or preferences (e.g., \'vegetarian\', \'gluten-free\')'
-      },
-      tips: {
-        type: 'array',
-        items: {
-          type: 'string'
-        },
-        description: 'Helpful cooking tips and variations'
-      }
-    },
-    required: ['name', 'description', 'ingredients', 'instructions', 'prepTime', 'cookTime', 'totalTime', 'servings', 'difficulty']
-  };
-
-  // Validate system prompt length
-  if (culinaryExpertPrompt.length > 10000) {
-    console.warn('System prompt is very long:', culinaryExpertPrompt.length, 'characters');
-  }
-
-  // Generate elevated recipe using LLaMA with culinary expert guidance
-  let response;
-  try {
-    console.log('Making AI call for recipe elevation...');
-    response = await runRecipeModelJson(env.AI, getRecipeModel(env), {
-      messages: [
-        {
-          role: 'system',
-          content: culinaryExpertPrompt
-        },
-        {
-          role: 'user',
-          content: userPrompt
-        }
-      ],
-      response_format: {
-        type: 'json_schema',
-        json_schema: {
-          name: 'recipe_generation',
-          schema: recipeSchema
-        }
-      },
-      max_tokens: RECIPE_MAX_TOKENS,
-      temperature: 0.7
-    });
-    console.log('AI elevation call completed successfully');
-  } catch (aiError) {
-    console.error('AI elevation error:', aiError);
-    console.error('System prompt length:', culinaryExpertPrompt.length);
-    console.error('User prompt length:', userPrompt.length);
-    throw new Error(`AI elevation failed: ${aiError.message || aiError.toString()}`);
-  }
-
-  if (!response || !response.response) {
-    throw new Error('Invalid response from LLaMA model for recipe elevation');
-  }
-
-  // Already parsed into an object by runRecipeModelJson
-  let elevatedRecipe = response.response;
-
-  // Validate that the response is an object
-  if (!elevatedRecipe || typeof elevatedRecipe !== 'object') {
-    console.error('Invalid AI response for recipe elevation', JSON.stringify({ responseType: typeof elevatedRecipe }));
-    throw new Error(`AI returned invalid response type: ${typeof elevatedRecipe}. Expected object.`);
-  }
-
-  // Handle nested recipe structure (flatten recipe.recipe to just recipe)
-  if (elevatedRecipe.recipe && typeof elevatedRecipe.recipe === 'object') {
-    elevatedRecipe = elevatedRecipe.recipe;
-  }
-
-  // Ensure we still have a valid object after flattening
-  if (!elevatedRecipe || typeof elevatedRecipe !== 'object') {
-    console.error('Invalid recipe object after flattening', JSON.stringify({ responseType: typeof elevatedRecipe }));
-    throw new Error('Recipe elevation failed: Invalid recipe structure returned by AI');
-  }
-
-  // Normalize field names (handle uppercase variants)
-  if (elevatedRecipe.Ingredients && !elevatedRecipe.ingredients) {
-    elevatedRecipe.ingredients = elevatedRecipe.Ingredients;
-    delete elevatedRecipe.Ingredients;
-  }
-  if (elevatedRecipe.Instructions && !elevatedRecipe.instructions) {
-    elevatedRecipe.instructions = elevatedRecipe.Instructions;
-    delete elevatedRecipe.Instructions;
-  }
-  if (elevatedRecipe.Name && !elevatedRecipe.name) {
-    elevatedRecipe.name = elevatedRecipe.Name;
-    delete elevatedRecipe.Name;
-  }
-  if (elevatedRecipe.Description && !elevatedRecipe.description) {
-    elevatedRecipe.description = elevatedRecipe.Description;
-    delete elevatedRecipe.Description;
-  }
-
-  // Add metadata fields
-  elevatedRecipe.elevatedAt = new Date().toISOString();
-  elevatedRecipe.elevationMethod = 'llama-ai-culinary-expert';
-
-  // Ensure required fields have fallback values
-  if (!elevatedRecipe.name) {
-    elevatedRecipe.name = `Elevated ${recipe.name}`;
-  }
-  if (!elevatedRecipe.servings) {
-    elevatedRecipe.servings = recipe.servings || '4 servings';
-  }
-  if (!elevatedRecipe.cuisine) {
-    elevatedRecipe.cuisine = recipe.cuisine || '';
-  }
-  if (!elevatedRecipe.dietary) {
-    elevatedRecipe.dietary = recipe.dietary || [];
-  }
-
-  // Ensure ingredients and instructions are arrays (handle object responses)
-  if (elevatedRecipe.ingredients && typeof elevatedRecipe.ingredients === 'object' && !Array.isArray(elevatedRecipe.ingredients)) {
-    console.warn('Converting ingredients object to array', JSON.stringify({ entryCount: Object.keys(elevatedRecipe.ingredients).length }));
-    // Convert object to array format: "ingredient name: quantity"
-    elevatedRecipe.ingredients = Object.entries(elevatedRecipe.ingredients)
-      .map(([name, quantity]) => `${name}: ${quantity}`)
-      .filter(item => typeof item === 'string');
-  }
-  if (elevatedRecipe.instructions && typeof elevatedRecipe.instructions === 'object' && !Array.isArray(elevatedRecipe.instructions)) {
-    console.warn('Converting instructions object to array', JSON.stringify({ entryCount: Object.keys(elevatedRecipe.instructions).length }));
-    elevatedRecipe.instructions = Object.values(elevatedRecipe.instructions).filter(item => typeof item === 'string');
-  }
-
-  // Ensure servings is a string
-  if (typeof elevatedRecipe.servings === 'number') {
-    elevatedRecipe.servings = `${elevatedRecipe.servings} servings`;
-  }
-
-  // Handle dietary considerations field name variations
-  if (elevatedRecipe.dietaryConsiderations) {
-    elevatedRecipe.dietary = Array.isArray(elevatedRecipe.dietaryConsiderations)
-      ? elevatedRecipe.dietaryConsiderations
-      : [elevatedRecipe.dietaryConsiderations];
-    delete elevatedRecipe.dietaryConsiderations;
-  }
-
-  return annotateElevated(elevatedRecipe);
+export async function elevateRecipe(recipe, env, options = {}) {
+  return elevateRecipeWithKnowledge(recipe, env, options);
 }
 
 /**
