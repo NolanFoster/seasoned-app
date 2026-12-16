@@ -11,6 +11,7 @@ import React from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
 import App from '../App';
 import { MealPlanProvider } from '../MealPlanContext.jsx';
+import { toLocalDateString } from '../utils/localDate.js';
 
 // ── Module mocks ────────────────────────────────────────────────────────────
 
@@ -62,7 +63,7 @@ const PLAN_RECIPE = {
 };
 
 function getToday() {
-  return new Date().toISOString().split('T')[0];
+  return toLocalDateString(new Date());
 }
 
 function seedMealPlan(recipe = PLAN_RECIPE) {

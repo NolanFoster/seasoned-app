@@ -1,6 +1,7 @@
 import React from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
 import DaySelector from '../DaySelector';
+import { toLocalDateString } from '../utils/localDate.js';
 
 const mockAddUpNext = jest.fn();
 jest.mock('../MealPlanContext.jsx', () => ({
@@ -223,7 +224,7 @@ describe('DaySelector — re-selection', () => {
     // Date arg should be tomorrow's ISO string (not today's)
     const tomorrow = new Date();
     tomorrow.setDate(tomorrow.getDate() + 1);
-    expect(dateArg).toBe(tomorrow.toISOString().split('T')[0]);
+    expect(dateArg).toBe(toLocalDateString(tomorrow));
     expect(mealTypeArg).toBe('lunch');
   });
 });

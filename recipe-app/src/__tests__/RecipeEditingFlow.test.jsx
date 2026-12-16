@@ -11,6 +11,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import App from '../App'
 import { MealPlanProvider } from '../MealPlanContext.jsx'
+import { toLocalDateString } from '../utils/localDate.js'
 
 jest.mock('../flaggly.js', () => ({
   useFlag: (key) => ['meal-planner', 'recipe-editing', 'recipe-notes'].includes(key),
@@ -50,7 +51,7 @@ const PLAN_RECIPE = {
 }
 
 function seedMealPlan() {
-  const today = new Date().toISOString().split('T')[0]
+  const today = toLocalDateString(new Date())
   localStorage.setItem('seasoned_meal_plan', JSON.stringify({ [today]: [PLAN_RECIPE] }))
 }
 
@@ -130,7 +131,7 @@ describe('recipe editing flow', () => {
   })
 
   test('closes an open sheet when a different recipe is selected', async () => {
-    const today = new Date().toISOString().split('T')[0]
+    const today = toLocalDateString(new Date())
     localStorage.setItem('seasoned_meal_plan', JSON.stringify({
       [today]: [PLAN_RECIPE, { ...PLAN_RECIPE, id: 'plan-recipe-002', name: 'Miso Soup' }],
     }))

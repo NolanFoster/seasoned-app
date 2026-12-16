@@ -1,6 +1,7 @@
 import React from 'react'
 import { render, screen, fireEvent } from '@testing-library/react'
 import BulkScheduleMeals from '../BulkScheduleMeals.jsx'
+import { toLocalDateString } from '../utils/localDate.js'
 
 const mockAddMeal = jest.fn()
 const mockRemoveUpNext = jest.fn()
@@ -19,7 +20,7 @@ jest.mock('../MealPlanContext.jsx', () => ({
 function isoDay(offset) {
   const d = new Date()
   d.setDate(d.getDate() + offset)
-  return d.toISOString().split('T')[0]
+  return toLocalDateString(d)
 }
 
 function renderModal(props = {}) {
