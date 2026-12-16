@@ -33,7 +33,7 @@
   "packages": {
     "ai-image-generation-worker": {
       "path": "ai-image-generation-worker",
-      "nodeVersion": "20",
+      "nodeVersion": "22",
       "thresholds": { "lines": 85, "statements": 85, "functions": 80, "branches": 80 }
     },
 

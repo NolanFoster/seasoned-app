@@ -4,6 +4,7 @@ main = "src/index.js"
 
 compatibility_date = "2024-09-23"
 compatibility_flags = ["nodejs_compat"]
+preview_urls = true
 
 # Default configuration
 [vars]
