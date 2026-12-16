@@ -30,6 +30,13 @@ agent ──Streamable HTTP──▶ seasoned-mcp-worker ──AUTH_WORKER─▶
 
 **OAuth 2.1 (recommended):** Clients discover the authorization server automatically from the `401 WWW-Authenticate` challenge on `/mcp`, send the user to `/authorize` to verify via Seasoned email OTP and choose scopes (`pantry:read|write`, `plan:read|write`, `grocery:read|write`, `recipes:read|write`, `profile:read`), and receive an OAuth token. On each tool call, `seasoned-mcp-worker` exchanges the grant for a short-lived (5-minute) downstream JWT via `AUTH_WORKER /internal/agent-token` carrying `scope` and `act: { sub: "mcp:<client_id>" }`, which `user-management-worker` enforces on every route.
 
+**Time zone:** the consent page also asks for the user's time zone, filled in from
+the browser, and stores it on the grant. Every tool that defaults to "today"
+(`meal_plan_get`, `meal_plan_generate`, `grocery_build_from_plan`, pantry expiry)
+uses the calendar date in that zone, so the agent's week matches the web
+planner's. To change it, reconnect. Grants made before the setting existed, and
+legacy session JWTs, use UTC.
+
 **Legacy Bearer fallback:** Existing Seasoned session JWTs from `auth-worker` remain accepted via `resolveExternalToken` for clients that don't support OAuth 2.1 yet.
 
 The user's downstream token is sent only to `user-management-worker`. Recipe and search calls go out without it.
@@ -50,7 +57,7 @@ The user's downstream token is sent only to `user-management-worker`. Recipe and
 | | `grocery_build_from_plan` | Extract ingredients from planned meals into the grocery list (`confirm: false` previews) |
 | | `grocery_update_item`, `grocery_set_checked`, `grocery_remove_items` | |
 | | `grocery_mark_purchased` | Checks items off, parses `"<qty> <unit>"` strings, and restocks the pantry |
-| Meal plan | `meal_plan_get` | Default: next 7 days, at most 31 days (`include_empty_days` optional) |
+| Meal plan | `meal_plan_get` | Default: next 7 days from the user's local today, at most 31 days (`include_empty_days` optional). Returns `today` and `time_zone` |
 | | `meal_plan_add` | Snapshots recipe ingredients on the plan; call `grocery_build_from_plan` to add them to the grocery list |
 | | `meal_plan_move`, `meal_plan_remove` | |
 | Recipes | `recipes_search`, `recipes_cookable`, `recipe_get` | Search/browse catalog, rank cookable recipes against pantry/expiring items, read full recipes |

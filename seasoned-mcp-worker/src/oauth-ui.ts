@@ -3,6 +3,7 @@ import type { ConsentDescription } from '@cloudflare/workers-oauth-provider';
 import type { OAuthGrantProps } from './auth';
 import type { Env } from './env';
 import { MCP_SCOPES, normalizeScopes, SCOPE_DESCRIPTIONS, type McpScope } from './scopes';
+import { normalizeTimeZone } from './text';
 
 function escapeHtml(value: string): string {
   return value
@@ -127,7 +128,14 @@ function renderEmailStep(handle: string, meta: PageMeta, error = '', email = '')
   `);
 }
 
-function renderConsentStep(handle: string, meta: PageMeta, email: string, selectedScopes: McpScope[], error = ''): string {
+function renderConsentStep(
+  handle: string,
+  meta: PageMeta,
+  email: string,
+  selectedScopes: McpScope[],
+  error = '',
+  timeZone = '',
+): string {
   const errorBox = error ? `<div class="error" role="alert">${escapeHtml(error)}</div>` : '';
   const scopeRows = MCP_SCOPES.map((scope) => {
     const info = SCOPE_DESCRIPTIONS[scope];
@@ -154,6 +162,17 @@ function renderConsentStep(handle: string, meta: PageMeta, email: string, select
         <input type="text" name="otp" required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="123456">
       </label>
       <div class="scopes">${scopeRows}</div>
+      <label class="field">Your time zone
+        <input type="text" id="time_zone" name="time_zone" value="${escapeHtml(timeZone)}" maxlength="64" autocomplete="off" spellcheck="false" placeholder="America/New_York">
+        <span class="scope-detail">Decides which day is &ldquo;today&rdquo; when your assistant reads or fills your meal plan. Filled in from this browser; reconnect to change it.</span>
+      </label>
+      <script>
+        (function () {
+          var field = document.getElementById('time_zone');
+          if (!field || field.value) return;
+          try { field.value = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) {}
+        })();
+      </script>
       <div class="actions">
         <button type="submit" class="btn-primary">Approve &amp; connect</button>
       </div>
@@ -222,16 +241,24 @@ export async function handleOAuthRoute(request: Request, env: Env): Promise<Resp
       const otp = String(form.get('otp') || '').trim();
       const meta = metaFromForm(form);
       const chosenScopes = normalizeScopes(form.getAll('scope').map(String));
+      const rawTimeZone = String(form.get('time_zone') || '').trim().slice(0, 64);
+      const timeZone = rawTimeZone ? normalizeTimeZone(rawTimeZone) : null;
 
       if (!handle) return renderErrorPage('Missing authorization session. Start again from your MCP client.');
       if (chosenScopes.length === 0) {
-        return htmlResponse(renderConsentStep(handle, meta, email, meta.requestedScopes, 'Select at least one permission to grant.'), 400);
+        return htmlResponse(renderConsentStep(handle, meta, email, meta.requestedScopes, 'Select at least one permission to grant.', rawTimeZone), 400);
+      }
+      if (rawTimeZone && !timeZone) {
+        return htmlResponse(renderConsentStep(
+          handle, meta, email, chosenScopes,
+          `Unknown time zone "${rawTimeZone}". Use a name like America/New_York, or leave it empty for UTC.`, rawTimeZone,
+        ), 400);
       }
       if (!/^\d{6}$/.test(otp)) {
-        return htmlResponse(renderConsentStep(handle, meta, email, chosenScopes, 'Enter the 6-digit verification code from your email.'), 400);
+        return htmlResponse(renderConsentStep(handle, meta, email, chosenScopes, 'Enter the 6-digit verification code from your email.', rawTimeZone), 400);
       }
       if (!env.AUTH_WORKER) {
-        return htmlResponse(renderConsentStep(handle, meta, email, chosenScopes, 'Auth service is not configured.'), 503);
+        return htmlResponse(renderConsentStep(handle, meta, email, chosenScopes, 'Auth service is not configured.', rawTimeZone), 503);
       }
 
       const verifyRes = await env.AUTH_WORKER.fetch(new Request('https://auth-worker.internal/otp/verify', {
@@ -245,7 +272,7 @@ export async function handleOAuthRoute(request: Request, env: Env): Promise<Resp
         user?: { id?: string; email?: string };
       };
       if (!verifyRes.ok || !verifyBody.success || !verifyBody.user?.id) {
-        return htmlResponse(renderConsentStep(handle, meta, email, chosenScopes, verifyBody.message || 'Invalid or expired verification code.'), 400);
+        return htmlResponse(renderConsentStep(handle, meta, email, chosenScopes, verifyBody.message || 'Invalid or expired verification code.', rawTimeZone), 400);
       }
 
       const approved = await oauth.approveConsent(request, handle, { scope: chosenScopes });
@@ -257,6 +284,7 @@ export async function handleOAuthRoute(request: Request, env: Env): Promise<Resp
         email: verifiedEmail,
         clientId: approved.request.clientId,
         scopes: chosenScopes,
+        ...(timeZone ? { timeZone } : {}),
       };
       const { redirectTo } = await oauth.completeAuthorization({
         request: approved.request,
