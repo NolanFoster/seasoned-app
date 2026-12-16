@@ -4,6 +4,7 @@ import worker from '../src/index';
 import { JWT_AUDIENCE, JWT_ISSUER, mintDownstreamAgentToken } from '../src/auth';
 import { handleOAuthRoute } from '../src/oauth-ui';
 import { isToolAllowed } from '../src/scopes';
+import { isoDate } from '../src/text';
 import { fakeService, jsonResponse, makeEnv, SECRET, tokenFor } from './helpers';
 
 /** Minimal in-memory Cloudflare KVNamespace stand-in for testing OAuthProvider. */
@@ -162,7 +163,28 @@ describe('OAuth 2.1 flow and scoped MCP access', () => {
       body: otpForm,
     }), env);
     expect(step2.status).toBe(200);
-    expect(await step2.text()).toContain('6-digit verification code');
+    const step2Html = await step2.text();
+    expect(step2Html).toContain('6-digit verification code');
+    // The consent form asks for a time zone and fills it in from the browser.
+    expect(step2Html).toContain('name="time_zone"');
+    expect(step2Html).toContain('Intl.DateTimeFormat().resolvedOptions().timeZone');
+
+    // 5. An unknown time zone is refused before the code is checked.
+    const badZone = new FormData();
+    badZone.set('handle', handle);
+    badZone.set('email', 'chef@example.com');
+    badZone.set('otp', '123456');
+    badZone.set('time_zone', 'Mars/Olympus_Mons');
+    badZone.append('scope', 'pantry:read');
+    const badZoneRes = await worker.fetch(new Request('https://mcp.test/authorize/approve', {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: badZone,
+    }), env);
+    expect(badZoneRes.status).toBe(400);
+    const badZoneHtml = await badZoneRes.text();
+    expect(badZoneHtml).toContain('Unknown time zone &quot;Mars/Olympus_Mons&quot;');
+    expect(badZoneHtml).toContain('value="Mars/Olympus_Mons"');
 
     // 5a. Wrong OTP -> re-renders form without consuming handle
     const badApprove = new FormData();
@@ -183,6 +205,7 @@ describe('OAuth 2.1 flow and scoped MCP access', () => {
     approveForm.set('handle', handle);
     approveForm.set('email', 'chef@example.com');
     approveForm.set('otp', '123456');
+    approveForm.set('time_zone', 'pacific/kiritimati');
     approveForm.append('scope', 'pantry:read');
     const approved = await worker.fetch(new Request('https://mcp.test/authorize/approve', {
       method: 'POST',
@@ -242,6 +265,9 @@ describe('OAuth 2.1 flow and scoped MCP access', () => {
     expect(callRes.status).toBe(200);
     const callBody = await callRes.json() as { result: { structuredContent: { items: Array<{ name: string }> } } };
     expect(callBody.result.structuredContent.items[0].name).toBe('Milk');
+    // "today" is the date in the time zone saved with the grant (UTC+14 here).
+    expect((callBody.result.structuredContent as unknown as { today: string }).today)
+      .toBe(isoDate(0, new Date(), 'Pacific/Kiritimati'));
     expect(authWorker.calls.some((c) => c.path === '/internal/agent-token')).toBe(true);
 
     // 8. Legacy Seasoned session JWT still works via resolveExternalToken (full tool list)

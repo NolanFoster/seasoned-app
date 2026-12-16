@@ -6,6 +6,7 @@ import type { Env } from './env';
 import { handleOAuthRoute } from './oauth-ui';
 import { MCP_SCOPES } from './scopes';
 import { createServer, SERVER_INFO } from './server';
+import { DEFAULT_TIME_ZONE, normalizeTimeZone } from './text';
 
 const DEFAULT_RESOURCE_URL = 'https://mcp.seasonedapp.com/mcp';
 
@@ -35,11 +36,12 @@ async function runMcpRequest(
   downstreamToken: string,
   authInfo: AuthInfo,
   grantedScopes: readonly string[] | null,
+  timeZone?: string,
 ): Promise<Response> {
   // Stateless: no MCP session to keep between requests, so each request gets
   // its own server and transport. All state lives in the backends.
   const userId = String((authInfo.extra as { userId?: unknown } | undefined)?.userId ?? 'anonymous');
-  const server = createServer(env, downstreamToken, () => new Date(), grantedScopes, userId);
+  const server = createServer(env, downstreamToken, () => new Date(), grantedScopes, userId, normalizeTimeZone(timeZone) ?? DEFAULT_TIME_ZONE);
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
     enableJsonResponse: true,
@@ -85,6 +87,7 @@ const apiHandler = {
         extra: { userId: props.userId, email: props.email },
       },
       props.scopes,
+      props.timeZone,
     );
   },
 };

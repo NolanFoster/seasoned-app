@@ -7,6 +7,7 @@ import { useMealPlan } from './MealPlanContext.jsx'
 import { DragProvider } from './DragContext.jsx'
 import { useDragContext } from './useDragContext.js'
 import { createEmptyDay } from './utils/mealPlanMigration.js'
+import { toLocalDateString } from './utils/localDate.js'
 import './MealPlanner.css'
 
 // --- Inline SVG Icons ---
@@ -83,7 +84,7 @@ function buildWeekDays() {
     return {
       day: dayNames[date.getDay()],
       date: `${months[date.getMonth()]} ${date.getDate()}`,
-      dateString: date.toISOString().split('T')[0],
+      dateString: toLocalDateString(date),
     }
   })
 }

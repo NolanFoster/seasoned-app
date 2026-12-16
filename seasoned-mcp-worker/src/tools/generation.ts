@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { BackendError, type MealPlanDocument, type RecipeApi, type UserApi } from '../backend';
 import { fail, fromError, guard, type GuardOptions, isRecord, ok, ToolInputError } from '../result';
-import { addDays, isoDate, sha256 } from '../text';
+import { addDays, sha256 } from '../text';
 import { WRITE, type RegisterTools, type ToolContext } from './context';
 import { addGroceryOps, formatMealPlanConflict, groceryFailure, groceryOpsForRecipes, MEAL_TYPES } from './meal-plan';
 import { normalizeRecipe } from './recipes';
@@ -397,7 +397,7 @@ const NO_PANTRY: PantryContext = { items: [] };
 /** Non-expired, in-stock pantry items for the worker, expiring first. */
 async function loadPantry(ctx: ToolContext): Promise<PantryContext> {
   try {
-    const today = isoDate(0, ctx.now());
+    const today = ctx.localDate();
     const pantry = await ctx.user.listPantry();
     const items = pantry
       .filter((item) => (!item.expires_on || item.expires_on >= today) && (item.quantity === null || item.quantity > 0))
@@ -701,7 +701,7 @@ function withProposalId(result: CallToolResult, proposalId: string): CallToolRes
 }
 
 export const registerGenerationTools: RegisterTools = (server, ctx) => {
-  const { env, userId, user, recipes, now } = ctx;
+  const { env, userId, user, recipes, now, localDate } = ctx;
 
   server.registerTool('recipe_generate', {
     title: 'Generate a new recipe',
@@ -995,7 +995,7 @@ export const registerGenerationTools: RegisterTools = (server, ctx) => {
     if (args.slots) throw new ToolInputError('slots only applies with proposal_id.');
 
     canonicalAllergens(args.allergens);
-    const start = args.from ?? isoDate(0, now());
+    const start = args.from ?? localDate();
     const [plan, profile, pantry] = await Promise.all([
       user.getMealPlan(),
       loadProfile(ctx, args),

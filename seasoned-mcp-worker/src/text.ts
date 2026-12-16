@@ -42,10 +42,40 @@ export function normalizeUnit(value: string | null | undefined): string {
   return UNIT_ALIASES[unit] ?? unit;
 }
 
-/** Today's date (UTC) as YYYY-MM-DD, plus `days`. */
-export function isoDate(days = 0, now = new Date()): string {
-  const date = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + days));
-  return date.toISOString().slice(0, 10);
+/** Used when the user has not chosen a time zone (legacy tokens, grants made before the setting existed). */
+export const DEFAULT_TIME_ZONE = 'UTC';
+
+/**
+ * The canonical IANA name of a time zone ("america/new_york" becomes
+ * "America/New_York"), or null when the runtime does not know it.
+ */
+export function normalizeTimeZone(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const zone = value.trim();
+  if (!zone || zone.length > 64) return null;
+  try {
+    return new Intl.DateTimeFormat('en-US', { timeZone: zone }).resolvedOptions().timeZone;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Today's calendar date in `timeZone` as YYYY-MM-DD, plus `days`.
+ *
+ * The meal plan is keyed by the day the user sees on their calendar, so
+ * "today" has to be their local date: in UTC it is already tomorrow on a US
+ * evening.
+ */
+export function isoDate(days = 0, now = new Date(), timeZone = DEFAULT_TIME_ZONE): string {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(now);
+  const part = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
+  return addDays(`${part('year').padStart(4, '0')}-${part('month')}-${part('day')}`, days);
 }
 
 /** A YYYY-MM-DD date moved by `days`. */

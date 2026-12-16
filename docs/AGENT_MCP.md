@@ -240,7 +240,10 @@ seasoned-mcp-worker  (Cloudflare Worker, new)
 1. The MCP worker is an OAuth 2.1 authorization server, per the MCP auth spec
    (PKCE, dynamic client registration). `/authorize` redirects to the existing
    auth-worker login, so there is no new credential store.
-2. On consent, the user picks scopes. The grant stores `{ userId, scopes, clientName }`.
+2. On consent, the user picks scopes and confirms their time zone (filled in from
+   the browser). The grant stores `{ userId, scopes, clientName, timeZone }`; the
+   time zone decides which calendar day tools treat as "today", so default date
+   ranges line up with the web planner. Grants without one use UTC.
 3. For each tool call, the MCP worker gets a **short-lived (≤5 min) downstream JWT**
    from auth-worker over a service binding (`POST /internal/agent-token`). The
    JWT carries `iss/aud` as today, `sub = userId`, `scope`, and

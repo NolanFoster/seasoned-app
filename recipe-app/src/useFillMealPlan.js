@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { MEAL_TYPES } from './utils/mealPlanMigration.js';
+import { toLocalDateString } from './utils/localDate.js';
 
 const RECIPE_GENERATION_URL = import.meta.env.VITE_RECIPE_GENERATION_URL;
 
@@ -17,7 +18,7 @@ export function buildWeekDays(now = new Date()) {
     return {
       day: dayNames[date.getDay()],
       date: `${months[date.getMonth()]} ${date.getDate()}`,
-      dateString: date.toISOString().split('T')[0],
+      dateString: toLocalDateString(date),
     };
   });
 }

@@ -3,7 +3,6 @@ import type { LedgerEvent, LedgerLine, PantryItem, PantryItemInput, UserApi } fr
 import { guard, isRecord, ok, ToolInputError } from '../result';
 import {
   convertQuantity,
-  isoDate,
   normalizeName,
   normalizeUnit,
   PANTRY_STAPLES,
@@ -190,7 +189,7 @@ async function findAppliedProposal(user: UserApi, proposalId: string): Promise<R
   return found ? normalizeLedgerEvent(found) : undefined;
 }
 
-export const registerPantryTools: RegisterTools = (server, { user, recipes, now }) => {
+export const registerPantryTools: RegisterTools = (server, { user, recipes, localDate }) => {
   server.registerTool('pantry_list', {
     title: 'List pantry',
     description: 'List what the user has in their pantry, fridge and freezer, soonest-expiring first. '
@@ -203,14 +202,14 @@ export const registerPantryTools: RegisterTools = (server, { user, recipes, now 
     },
     annotations: READ_ONLY,
   }, ({ location, query, expiring_within_days }) => guard(async () => {
-    const cutoff = expiring_within_days === undefined ? null : isoDate(expiring_within_days, now());
+    const cutoff = expiring_within_days === undefined ? null : localDate(expiring_within_days);
     const needle = query ? normalizeName(query) : null;
     const items = (await user.listPantry())
       .filter((item) => !location || item.location === location)
       .filter((item) => !needle || normalizeName(item.name).includes(needle))
       .filter((item) => cutoff === null || (item.expires_on !== null && item.expires_on <= cutoff))
       .map(view);
-    const today = isoDate(0, now());
+    const today = localDate();
     const expired = items.filter((item) => item.expires_on && item.expires_on < today).length;
     return ok(`${items.length} pantry item(s)${expired ? `, ${expired} already past their date` : ''}.`, { today, items });
   }));
@@ -286,7 +285,7 @@ export const registerPantryTools: RegisterTools = (server, { user, recipes, now 
   }, ({ recipe_id, servings }) => guard(async () => {
     const [rawRecipe, pantry] = await Promise.all([recipes.get(recipe_id), user.listPantry()]);
     const recipe = normalizeRecipe(recipe_id, rawRecipe);
-    const today = isoDate(0, now());
+    const today = localDate();
 
     const yieldMatch = String(recipe.recipe_yield ?? '').match(/\d+(?:\.\d+)?/);
     const recipeServings = yieldMatch ? Number(yieldMatch[0]) : 0;

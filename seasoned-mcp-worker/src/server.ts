@@ -2,6 +2,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { CfWorkerJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/cfworker';
 import { RecipeApi, UserApi } from './backend';
 import type { Env } from './env';
+import { DEFAULT_TIME_ZONE, isoDate } from './text';
 import { isToolAllowed } from './scopes';
 import type { ToolContext } from './tools/context';
 import { registerGenerationTools } from './tools/generation';
@@ -24,7 +25,7 @@ export const INSTRUCTIONS = `Seasoned manages one person's kitchen: their pantry
 - Use recipes_cookable to find catalog recipes matching the user's pantry (prioritizing expiring items) and recipe_save to add a new recipe to Seasoned without overwriting existing ones. Existing catalog recipes cannot be edited here; record personal tweaks with recipe_note_add, recipe_note_update, and recipe_note_delete.
 - Recipe AI: recipe_generate creates a recipe, recipe_adapt reworks one (constraints to adapt it for a diet, allergy, servings or time limit; elevate: true (or elevation_style) to upgrade it in place like a chef; pass a returned recipe as-is), recipe_pairings suggests sides, and meal_plan_generate fills empty plan slots (preview, then apply with proposal_id). None of them save to the catalog; pass trace_id to recipe_save as generation_trace_id when saving a generated recipe. They share an hourly budget of generated recipes.
 - Allergies: generation always applies the allergies saved in the user's profile. If a generation tool says this connection lacks profile:read, ask the user about food allergies and pass them in allergens ([] if none); never guess. If it says the saved allergies could not be read or verified, tell the user; passing allergens does not get around that. A safety_blocked error means a recipe was withheld for safety; change the request rather than retrying it unchanged.
-- Dates are YYYY-MM-DD. Quantities are in the unit stored with the item.`;
+- Dates are YYYY-MM-DD calendar days. "Today" (the default start of date ranges) is the user's local date in the time zone they chose when connecting; meal_plan_get returns it as today and time_zone. Quantities are in the unit stored with the item.`;
 
 /**
  * Builds a server for one request. The worker is stateless (no MCP session),
@@ -37,6 +38,7 @@ export function createServer(
   now: () => Date = () => new Date(),
   grantedScopes: readonly string[] | null = null,
   userId = 'anonymous',
+  timeZone = DEFAULT_TIME_ZONE,
 ): McpServer {
   const server = new McpServer(SERVER_INFO, {
     instructions: INSTRUCTIONS,
@@ -58,7 +60,10 @@ export function createServer(
         },
       });
 
-  const ctx: ToolContext = { env, userId, user: new UserApi(env, token), recipes: new RecipeApi(env, token), now, grantedScopes };
+  const localDate = (days = 0) => isoDate(days, now(), timeZone);
+  const ctx: ToolContext = {
+    env, userId, user: new UserApi(env, token), recipes: new RecipeApi(env, token), now, timeZone, localDate, grantedScopes,
+  };
   registerPantryTools(target, ctx);
   registerGroceryTools(target, ctx);
   registerMealPlanTools(target, ctx);

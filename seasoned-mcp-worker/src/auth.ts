@@ -16,6 +16,11 @@ export interface OAuthGrantProps {
   email: string;
   clientId: string;
   scopes: string[];
+  /**
+   * IANA time zone chosen on the consent page, which decides the calendar day
+   * tools treat as "today". Absent on grants made before the setting existed.
+   */
+  timeZone?: string;
 }
 
 export interface SessionJwtProps {

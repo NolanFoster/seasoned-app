@@ -3,7 +3,6 @@ import { BackendError } from '../backend';
 import { fail, guard, isRecord, ok, ToolInputError } from '../result';
 import {
   decodeHtmlEntities,
-  isoDate,
   normalizeName,
   PANTRY_STAPLES,
   pantryNamesMatch,
@@ -51,7 +50,7 @@ export function normalizeRecipe(id: string, raw: Record<string, unknown>) {
   };
 }
 
-export const registerRecipeTools: RegisterTools = (server, { user, recipes, now }) => {
+export const registerRecipeTools: RegisterTools = (server, { user, recipes, localDate }) => {
   server.registerTool('recipes_search', {
     title: 'Search or browse recipes',
     description: 'Search the Seasoned recipe catalog by words in the title, ingredients or tags, or omit/leave query blank to browse recent recipes with limit and offset. '
@@ -103,8 +102,8 @@ export const registerRecipeTools: RegisterTools = (server, { user, recipes, now 
       user.listPantry(),
       trimmed ? recipes.search(trimmed, 30) : recipes.list(30, 0),
     ]);
-    const today = isoDate(0, now());
-    const expiringCutoff = isoDate(7, now());
+    const today = localDate();
+    const expiringCutoff = localDate(7);
     const usablePantry = pantry.filter((item) => (!item.expires_on || item.expires_on >= today) && (item.quantity === null || item.quantity > 0));
     const expiringItems = usablePantry.filter((item) => item.expires_on !== null && item.expires_on <= expiringCutoff);
 

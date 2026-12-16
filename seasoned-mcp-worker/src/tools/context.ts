@@ -9,6 +9,10 @@ export interface ToolContext {
   user: UserApi;
   recipes: RecipeApi;
   now: () => Date;
+  /** The user's IANA time zone; decides which calendar day "today" is. */
+  timeZone: string;
+  /** Today's date in the user's time zone (YYYY-MM-DD), plus `days`. */
+  localDate: (days?: number) => string;
   /** The OAuth grant's scopes, or null for a full-access Seasoned session token. */
   grantedScopes: readonly string[] | null;
 }

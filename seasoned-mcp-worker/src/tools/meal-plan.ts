@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { MealPlanDocument, UserApi } from '../backend';
 import { guard, isRecord, ok, ToolInputError } from '../result';
-import { addDays, daysBetween, isoDate, parseIngredientLine } from '../text';
+import { addDays, daysBetween, parseIngredientLine } from '../text';
 import { normalizeRecipe } from './recipes';
 import { DESTRUCTIVE, IDEMPOTENT_WRITE, READ_ONLY, WRITE, type RegisterTools } from './context';
 
@@ -123,7 +123,7 @@ export async function addGroceryOps(user: UserApi, ops: unknown[]): Promise<{ re
   return { revision, added: ops.length - merged, merged };
 }
 
-export const registerMealPlanTools: RegisterTools = (server, { user, recipes, now }) => {
+export const registerMealPlanTools: RegisterTools = (server, { user, recipes, localDate, timeZone }) => {
   const planGuardOptions = { formatConflict: formatMealPlanConflict };
 
   server.registerTool('meal_plan_get', {
@@ -131,13 +131,14 @@ export const registerMealPlanTools: RegisterTools = (server, { user, recipes, no
     description: `Read the user's meal plan for a date range (default: the next 7 days, at most ${MAX_RANGE_DAYS} days). `
       + 'Each planned meal has an entry_id for meal_plan_move and meal_plan_remove. Set include_empty_days: false for compact output on wide ranges.',
     inputSchema: {
-      from: DATE.optional().describe('First day (YYYY-MM-DD), default today'),
+      from: DATE.optional().describe("First day (YYYY-MM-DD), default today in the user's time zone"),
       to: DATE.optional().describe('Last day (YYYY-MM-DD), default six days after from (max 31 days)'),
       include_empty_days: z.boolean().default(true).describe('Include days with no planned meals (default true)'),
     },
     annotations: READ_ONLY,
   }, ({ from, to, include_empty_days }) => guard(async () => {
-    const start = from ?? isoDate(0, now());
+    const today = localDate();
+    const start = from ?? today;
     const end = to ?? addDays(start, 6);
     const span = daysBetween(start, end);
     if (span < 0 || span >= MAX_RANGE_DAYS) {
@@ -158,7 +159,13 @@ export const registerMealPlanTools: RegisterTools = (server, { user, recipes, no
       }
     }
     const upNext = plan.upNext.filter(isRecord).map((recipe) => ({ recipe_id: String(recipe.id), name: String(recipe.name ?? 'Untitled') }));
-    return ok(`${meals} meal(s) planned from ${start} to ${end}.`, { revision: plan.revision, days, up_next: upNext });
+    return ok(`${meals} meal(s) planned from ${start} to ${end}.`, {
+      today,
+      time_zone: timeZone,
+      revision: plan.revision,
+      days,
+      up_next: upNext,
+    });
   }));
 
   server.registerTool('meal_plan_add', {

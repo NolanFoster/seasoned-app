@@ -4,7 +4,6 @@ import { fail, guard, isRecord, ok, ToolInputError } from '../result';
 import {
   addDays,
   daysBetween,
-  isoDate,
   normalizeName,
   PANTRY_STAPLES,
   pantryNamesMatch,
@@ -89,7 +88,7 @@ function notFound(results: OpResult[]): string[] {
   return results.flatMap((result) => result.notFound ?? []);
 }
 
-export const registerGroceryTools: RegisterTools = (server, { user, now }) => {
+export const registerGroceryTools: RegisterTools = (server, { user, localDate }) => {
   const groceryGuardOptions = { formatConflict: formatGroceryConflict };
 
   server.registerTool('grocery_list_get', {
@@ -105,7 +104,7 @@ export const registerGroceryTools: RegisterTools = (server, { user, now }) => {
       user.getGroceryList(),
       user.listPantry().catch(() => null),
     ]);
-    const activePantry = pantry ? usablePantry(pantry, isoDate(0, now())) : undefined;
+    const activePantry = pantry ? usablePantry(pantry, localDate()) : undefined;
     const items = list.items.map((item) => view(item, activePantry)).filter((item) => include_checked || !item.checked);
     const open = items.filter((item) => !item.checked).length;
     return ok(`${items.length} item(s) on the list, ${open} still to buy.`, { revision: list.revision, items });
@@ -146,7 +145,7 @@ export const registerGroceryTools: RegisterTools = (server, { user, now }) => {
     },
     annotations: WRITE,
   }, ({ from, to, skip_owned, confirm, expected_revision }) => guard(async () => {
-    const start = from ?? isoDate(0, now());
+    const start = from ?? localDate();
     const end = to ?? addDays(start, 6);
     const span = daysBetween(start, end);
     if (span < 0 || span >= MAX_PLAN_DAYS) {
@@ -157,7 +156,7 @@ export const registerGroceryTools: RegisterTools = (server, { user, now }) => {
       user.getMealPlan(),
       user.listPantry().catch(() => [] as PantryItem[]),
     ]);
-    const activePantry = usablePantry(pantry, isoDate(0, now()));
+    const activePantry = usablePantry(pantry, localDate());
 
     const extracted: Array<{
       name: string;

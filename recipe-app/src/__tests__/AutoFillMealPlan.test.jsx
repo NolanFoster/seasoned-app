@@ -1,6 +1,7 @@
 import React from 'react'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import AutoFillMealPlan from '../AutoFillMealPlan.jsx'
+import { toLocalDateString } from '../utils/localDate.js'
 
 const mockAddMeal = jest.fn()
 let mockMealPlan = {}
@@ -128,7 +129,7 @@ describe('AutoFillMealPlan', () => {
     for (let i = 0; i < 7; i += 1) {
       const d = new Date(today)
       d.setDate(today.getDate() + i)
-      filled[d.toISOString().split('T')[0]] = {
+      filled[toLocalDateString(d)] = {
         breakfast: [{ id: 'a', name: 'A' }],
         lunch: [{ id: 'b', name: 'B' }],
         dinner: [{ id: 'c', name: 'C' }],
