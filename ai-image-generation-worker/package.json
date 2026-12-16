@@ -27,6 +27,6 @@
     "typescript": "^5.0.0",
     "vitest": "^3.2.4",
     "vitest-environment-miniflare": "^2.12.0",
-    "wrangler": "^4.33.1"
+    "wrangler": "^4.174.0"
   }
 }
