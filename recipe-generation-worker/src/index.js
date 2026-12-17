@@ -14,6 +14,7 @@ import {
   handleKitchenWorkflowStart
 } from './handlers/kitchen-workflow-handler.js';
 import { handleFeedback } from './handlers/feedback-handler.js';
+import { handleRegenerateImage } from './handlers/image-handler.js';
 
 export default {
   async fetch(request, env) {
@@ -66,6 +67,11 @@ export default {
     // Grocery list aggregation endpoint
     if (url.pathname === '/grocery-list' && request.method === 'POST') {
       return handleGroceryList(request, env, corsHeaders);
+    }
+
+    // Fresh image for an existing recipe (the app's "New image" action)
+    if (url.pathname === '/image' && request.method === 'POST') {
+      return handleRegenerateImage(request, env, corsHeaders);
     }
 
     // Generation feedback endpoint (user signals logged onto generation traces)

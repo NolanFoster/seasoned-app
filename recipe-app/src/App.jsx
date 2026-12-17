@@ -287,6 +287,21 @@ export function buildGenerationRequest({
   return body
 }
 
+// Temporary ids the app gives a recipe before it is saved. Once such a recipe
+// is saved, its stored id lives in savedRecipeId instead.
+const UNSAVED_ID_PREFIXES = ['ai-', 'clip-', 'adapt-', 'elevate-']
+
+/**
+ * The stored id to write a recipe change back to, or null when the open
+ * recipe is not the one that was saved (for example a meal plan entry opened
+ * while an earlier recipe's save state is still set).
+ */
+export function storedIdFor(recipe, saveState, savedRecipeId) {
+  if (saveState !== 'saved' || !savedRecipeId || !recipe?.id) return null
+  if (recipe.id === savedRecipeId) return savedRecipeId
+  return UNSAVED_ID_PREFIXES.some((prefix) => recipe.id.startsWith(prefix)) ? savedRecipeId : null
+}
+
 export function buildAdaptRequest({ baseRecipe, profile = null, overrides = null }) {
   const body = { baseRecipe }
   if (profile) body.culinaryProfile = profile
@@ -370,7 +385,7 @@ export function annotateRecipeForProfile(recipe, profile, uncertaintyEnabled = f
 
 export default function App() {
   const auth = useAuth()
-  const { activeRecipe, setActiveRecipe, clearActiveRecipe, setSyncIdentity, mealPlan, upNext } = useMealPlan()
+  const { activeRecipe, setActiveRecipe, clearActiveRecipe, setSyncIdentity, mealPlan, upNext, updateMealImage } = useMealPlan()
   const mealPlannerEnabled = useFlag('meal-planner')
   const culinaryProfileEnabled = useFlag('culinary-profile')
   const constraintGenerateEnabled = useFlag('constraint-generate')
@@ -1368,6 +1383,62 @@ export default function App() {
     setEditorOpen(false)
   }
 
+  // --- New image ---
+  // Asks the generation worker for a fresh picture of the open recipe. A
+  // stored recipe also gets the picture written back, so it sticks after a
+  // reload; the save worker copies it to permanent storage and answers with
+  // that permanent address.
+  async function handleRegenerateImage() {
+    const sessionGen = authGenerationRef.current
+    const target = activeRecipe
+    if (!target?.name) throw new Error('No recipe is open')
+    const res = await fetch(`${RECIPE_GENERATION_URL}/image`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        recipe: {
+          name: target.name,
+          description: target.description || '',
+          ingredients: target.ingredients || [],
+          ...(target.cuisine ? { cuisine: target.cuisine } : {}),
+        },
+      }),
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok || !data.success || !data.imageUrl) {
+      throw new Error(data.error || `Image generation failed: ${res.status}`)
+    }
+    if (sessionGen !== authGenerationRef.current) return
+
+    let image = data.imageUrl
+    const storedId = storedIdFor(target, saveState, savedRecipeId)
+    if (storedId) {
+      try {
+        const update = await fetch(`${API_URL}/recipe/update`, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(auth.token ? { Authorization: `Bearer ${auth.token}` } : {}),
+          },
+          body: JSON.stringify({ recipeId: storedId, updates: { imageUrl: image } }),
+        })
+        if (update.ok) {
+          const body = await update.json().catch(() => ({}))
+          image = body?.recipe?.imageUrl || image
+        }
+      } catch {
+        // The new picture still shows; it just is not stored with the recipe.
+      }
+      if (sessionGen !== authGenerationRef.current) return
+    }
+
+    setActiveRecipe((current) => (current && current.id === target.id ? { ...current, image } : current))
+    // Refresh the Recently Viewed thumbnail, without adding planner entries
+    // (which carry their own per-entry ids) to that list.
+    if (recentRecipes.some((r) => r?.id === target.id)) addRecentRecipe({ ...target, image })
+    updateMealImage?.(target.id, image)
+  }
+
   function handleClose() {
     if (activeRecipe?.generationTraceId && saveState !== 'saved') {
       reportGenerationFeedback(activeRecipe, 'recipe_discarded')
@@ -1736,6 +1807,7 @@ export default function App() {
           <RecipeCard
             recipe={activeRecipe}
             onClose={handleClose}
+            onRegenerateImage={handleRegenerateImage}
             onElevate={() => setElevateComposerOpen(true)}
             onRevertElevation={preElevationRecipe && activeRecipe?.source === 'elevated' ? handleRevertElevation : undefined}
             onAdapt={recipeAdaptEnabled ? () => setAdaptComposerOpen(true) : undefined}

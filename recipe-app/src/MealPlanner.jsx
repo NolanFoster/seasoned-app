@@ -175,7 +175,10 @@ function MealPlannerContent({
     return () => window.removeEventListener('scroll', handleScroll)
   }, [])
 
-  const resolvedOpacity = isOpen ? 1 : opacity
+  // While the drawer is open the toggle would float over the drawer's own
+  // header buttons (it sat right on top of "Move week"), so it steps aside and
+  // the drawer's X button closes the planner instead.
+  const resolvedOpacity = isOpen ? 0 : opacity
   const hidden = resolvedOpacity === 0
 
   const handleDragStart = (start) => {
@@ -207,7 +210,12 @@ function MealPlannerContent({
         aria-label={isOpen ? 'Close meal planner' : 'Open meal planner'}
         aria-expanded={isOpen}
         data-testid="open-meal-planner-btn"
-        style={{ opacity: resolvedOpacity, pointerEvents: hidden ? 'none' : undefined }}
+        style={{
+          opacity: resolvedOpacity,
+          pointerEvents: hidden ? 'none' : undefined,
+          visibility: isOpen ? 'hidden' : undefined,
+        }}
+        tabIndex={isOpen ? -1 : undefined}
       >
         <CalendarIcon size={20} />
       </button>

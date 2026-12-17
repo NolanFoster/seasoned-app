@@ -164,7 +164,7 @@ describe('cross-account UI and localStorage isolation', () => {
     // PlannerSuggestions inside drawer must not show User A's recipes
     fireEvent.click(screen.getByTestId('open-meal-planner-btn'))
     expect(screen.queryByText('Alice Peanut Pad Thai')).not.toBeInTheDocument()
-    fireEvent.click(screen.getByTestId('open-meal-planner-btn'))
+    fireEvent.click(screen.getByRole('button', { name: /close meal planner/i }))
 
     // Offline search as User B must not surface User A's cached recipes
     Object.defineProperty(window.navigator, 'onLine', { value: false, configurable: true })

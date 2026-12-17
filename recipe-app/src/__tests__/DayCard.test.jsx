@@ -261,3 +261,43 @@ describe('DayCard — encodeDroppableId', () => {
     expect(encodeDroppableId('2026-10-24', 'breakfast')).toBe('2026-10-24::breakfast');
   });
 });
+
+describe('DayCard — meal pictures', () => {
+  test('shows the picture of a planned meal', () => {
+    renderDayCard({
+      ...EMPTY_MEALS,
+      dinner: [{ id: 'meal-img', name: 'Shakshuka', image: 'https://img.test/shakshuka.png' }],
+    });
+    const item = screen.getByTestId('meal-item-meal-img');
+    const img = item.querySelector('img.meal-item-thumb');
+    expect(img).not.toBeNull();
+    expect(img).toHaveAttribute('src', 'https://img.test/shakshuka.png');
+  });
+
+  test('reads the camelCase imageUrl field too', () => {
+    renderDayCard({
+      ...EMPTY_MEALS,
+      lunch: [{ id: 'meal-camel', name: 'Pho', imageUrl: 'https://img.test/pho.png' }],
+    });
+    const img = screen.getByTestId('meal-item-meal-camel').querySelector('img.meal-item-thumb');
+    expect(img).toHaveAttribute('src', 'https://img.test/pho.png');
+  });
+
+  test('shows a placeholder when the meal has no picture', () => {
+    renderDayCard();
+    const item = screen.getByTestId('meal-item-meal-1');
+    expect(item.querySelector('img')).toBeNull();
+    expect(item.querySelector('.meal-item-thumb--empty')).not.toBeNull();
+  });
+
+  test('falls back to the placeholder when the picture fails to load', () => {
+    renderDayCard({
+      ...EMPTY_MEALS,
+      dinner: [{ id: 'meal-broken', name: 'Ramen', image: 'https://img.test/expired.png' }],
+    });
+    const item = screen.getByTestId('meal-item-meal-broken');
+    fireEvent.error(item.querySelector('img.meal-item-thumb'));
+    expect(item.querySelector('img')).toBeNull();
+    expect(item.querySelector('.meal-item-thumb--empty')).not.toBeNull();
+  });
+});

@@ -188,8 +188,13 @@ describe('Recipe deep-linking: backwards compatibility', () => {
     fireEvent.click(toggleBtn);
     expect(drawer).toHaveClass('is-open');
 
-    // Close via toggle — use data-testid to avoid ambiguity with the drawer's own close button
-    fireEvent.click(screen.getByTestId('open-meal-planner-btn'));
+    // The floating toggle steps aside while the drawer is open so it cannot
+    // cover the drawer's header buttons (it used to sit on "Move week").
+    expect(screen.getByTestId('open-meal-planner-btn')).toHaveStyle({ visibility: 'hidden' });
+
+    // Close via the drawer's own close button
+    fireEvent.click(drawer.querySelector('.drawer-close-btn'));
     expect(drawer).not.toHaveClass('is-open');
+    expect(screen.getByTestId('open-meal-planner-btn')).not.toHaveStyle({ visibility: 'hidden' });
   });
 });

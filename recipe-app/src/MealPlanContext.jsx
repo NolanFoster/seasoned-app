@@ -4,6 +4,7 @@ import {
   migrateFromLegacy,
   isValidMealType,
   createEmptyDay,
+  MEAL_TYPES,
 } from './utils/mealPlanMigration.js';
 import {
   StaleWriteError,
@@ -815,6 +816,37 @@ export function MealPlanProvider({ children, apiUrl = USER_MANAGEMENT_URL }) {
   }, []);
 
   /**
+   * Swaps the picture on a planned or staged entry, for example after the
+   * person asks for a new image of a recipe they opened from the planner.
+   * Every entry has its own id, so only that one entry changes.
+   * @param {string} entryId
+   * @param {string} image
+   */
+  const updateMealImage = useCallback((entryId, image) => {
+    if (!entryId || !image) return;
+    setMealPlan((prev) => {
+      let changed = false;
+      const next = {};
+      for (const [dateString, day] of Object.entries(prev)) {
+        const nextDay = { ...day };
+        for (const mealType of MEAL_TYPES) {
+          const slot = day?.[mealType];
+          if (!Array.isArray(slot) || !slot.some((r) => r?.id === entryId)) continue;
+          changed = true;
+          nextDay[mealType] = slot.map((r) => (r?.id === entryId ? { ...r, image } : r));
+        }
+        next[dateString] = nextDay;
+      }
+      return changed ? next : prev;
+    });
+    setUpNext((prev) => (
+      prev.some((r) => r?.id === entryId)
+        ? prev.map((r) => (r?.id === entryId ? { ...r, image } : r))
+        : prev
+    ));
+  }, []);
+
+  /**
    * Removes a recipe from a specific date and meal type slot by ID.
    * @param {string} dateString
    * @param {string} mealType
@@ -1155,6 +1187,7 @@ export function MealPlanProvider({ children, apiUrl = USER_MANAGEMENT_URL }) {
       removeUpNext,
       removeMeal,
       moveMeal,
+      updateMealImage,
       activeRecipe,
       setActiveRecipe,
       clearActiveRecipe,
@@ -1184,7 +1217,7 @@ export function MealPlanProvider({ children, apiUrl = USER_MANAGEMENT_URL }) {
       retrySync,
     }),
     [
-      mealPlan, upNext, addMeal, addUpNext, removeUpNext, removeMeal, moveMeal,
+      mealPlan, upNext, addMeal, addUpNext, removeUpNext, removeMeal, moveMeal, updateMealImage,
       activeRecipe, clearActiveRecipe, replacePlan,
       groceryList, isGeneratingList, listGenerationError, lastListGeneratedAt,
       setGroceryList, addCustomItem, toggleItemCompletion, editItem, deleteItem,

@@ -38,6 +38,7 @@ export default function RecipeCard({
   pantryPlannerEnabled = false,
   onDepletePantry,
   onProposePantry,
+  onRegenerateImage,
 }) {
   const elevateRecipeEnabled = useFlag('elevate-recipe')
   const recipeAdaptEnabled = useFlag('recipe-adapt')
@@ -58,6 +59,9 @@ export default function RecipeCard({
   const [showDaySelector, setShowDaySelector] = useState(false)
   // null | 'success' | 'error' | 'blocked' | 'process-blocked' | 'uncertainty-blocked'
   const [plannerFeedback, setPlannerFeedback] = useState(null)
+  // null | 'working' | 'error' — progress of the "New image" action
+  const [imageRegenState, setImageRegenState] = useState(null)
+  const imageRegenTimerRef = useRef(null)
   const plannerFeedbackTimerRef = useRef(null)
   const cookBlockedTimerRef = useRef(null)
   const wakeLockRef = useRef(null)
@@ -99,11 +103,30 @@ export default function RecipeCard({
   const showAdaptAction = Boolean(recipeAdaptEnabled && onAdapt)
   const showEditAction = Boolean(recipeEditingEnabled && onEdit)
   const showNotesAction = Boolean(recipeNotesEnabled && onOpenNotes)
-  const hasCustomizeGroup = Boolean(elevateRecipeEnabled || showAdaptAction || showEditAction || showNotesAction)
+  const showImageAction = typeof onRegenerateImage === 'function'
+  const isRegeneratingImage = imageRegenState === 'working'
+  const hasCustomizeGroup = Boolean(
+    elevateRecipeEnabled || showAdaptAction || showEditAction || showNotesAction || showImageAction
+  )
   const hasWakeLock = typeof navigator !== 'undefined' && 'wakeLock' in navigator
 
   const recipeDurationMins =
     parseDurationToMinutes(recipe.prep_time) + parseDurationToMinutes(recipe.cook_time)
+
+  async function handleRegenerateImage() {
+    if (isRegeneratingImage) return
+    clearTimeout(imageRegenTimerRef.current)
+    setImageRegenState('working')
+    try {
+      await onRegenerateImage()
+      setImageRegenState(null)
+    } catch {
+      setImageRegenState('error')
+      imageRegenTimerRef.current = setTimeout(() => setImageRegenState(null), 5000)
+    }
+  }
+
+  useEffect(() => () => clearTimeout(imageRegenTimerRef.current), [])
 
   async function acquireWakeLock(autoOffMinutes = 0) {
     try {
@@ -412,6 +435,29 @@ export default function RecipeCard({
                     {isAdapting ? 'Adapting…' : 'Adapt'}
                   </button>
                 )}
+                {showImageAction && (
+                  <button
+                    type="button"
+                    className="action-menu-item regenerate-image-item"
+                    role="menuitem"
+                    onClick={() => { closeMenu({ restoreFocus: true }); handleRegenerateImage() }}
+                    disabled={isRegeneratingImage}
+                    title="Make a new picture for this recipe"
+                  >
+                    {isRegeneratingImage ? (
+                      <svg className="spinner" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                        <path d="M21 12a9 9 0 11-6.219-8.56"/>
+                      </svg>
+                    ) : (
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                        <rect x="3" y="3" width="18" height="18" rx="2"/>
+                        <circle cx="8.5" cy="8.5" r="1.5"/>
+                        <path d="M21 15l-5-5L5 21"/>
+                      </svg>
+                    )}
+                    {isRegeneratingImage ? 'Making image…' : 'New image'}
+                  </button>
+                )}
                 {showEditAction && (
                   <button
                     type="button"
@@ -495,7 +541,7 @@ export default function RecipeCard({
     </>
   )
 
-  const toastPortal = (cookBlocked || plannerFeedback) ? (
+  const toastPortal = (cookBlocked || plannerFeedback || imageRegenState === 'error') ? (
     <>
       {cookBlocked && (
         <div className="planner-feedback planner-feedback--process-blocked" role="alert">
@@ -507,6 +553,21 @@ export default function RecipeCard({
             type="button"
             className="planner-feedback-dismiss"
             onClick={() => setCookBlocked(false)}
+            aria-label="Dismiss alert"
+          >×</button>
+        </div>
+      )}
+
+      {imageRegenState === 'error' && (
+        <div className="planner-feedback planner-feedback--blocked" role="alert">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" width="16" height="16" aria-hidden="true">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+          <span>Could not make a new image. Try again.</span>
+          <button
+            type="button"
+            className="planner-feedback-dismiss"
+            onClick={() => setImageRegenState(null)}
             aria-label="Dismiss alert"
           >×</button>
         </div>
