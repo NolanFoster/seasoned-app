@@ -17,6 +17,37 @@ function checkIsToday(dateStr) {
  * Format: "${dateString}::${mealType}"
  * Parsed by MealPlanner's onDragEnd handler via split('::').
  */
+/**
+ * Small picture of a planned meal. Planner entries keep whatever image field
+ * the recipe arrived with, and generated pictures can expire, so a missing or
+ * broken image falls back to a plain placeholder instead of a broken icon.
+ */
+function MealThumb({ meal }) {
+  const src = meal?.image || meal?.imageUrl || meal?.image_url || ''
+  // Remember which address failed, so a new picture for the same entry
+  // (after New image) is tried instead of staying on the placeholder.
+  const [failedSrc, setFailedSrc] = useState(null)
+  if (!src || failedSrc === src) {
+    return (
+      <span className="meal-item-thumb meal-item-thumb--empty" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" width="18" height="18">
+          <path d="M3 2v7c0 1.1.9 2 2 2h2a2 2 0 002-2V2M6 2v20M21 15V2a5 5 0 00-5 5v6c0 1.1.9 2 2 2h3zm0 0v7"/>
+        </svg>
+      </span>
+    )
+  }
+  return (
+    <img
+      className="meal-item-thumb"
+      src={src}
+      alt=""
+      loading="lazy"
+      draggable={false}
+      onError={() => setFailedSrc(src)}
+    />
+  )
+}
+
 export function encodeDroppableId(dateString, mealType) {
   return `${dateString}::${mealType}`
 }
@@ -148,6 +179,7 @@ export default function DayCard({ day, date, dateString, meals, onRemoveMeal }) 
                             >
                               ⠿
                             </span>
+                            <MealThumb meal={meal} />
                             {meal.isLeftover && <span style={{ fontSize: '0.7em', padding: '0 4px', borderRadius: '4px', background: '#eaf4eb', color: '#1a5f2e', marginRight: '4px' }} title="Leftovers">🥡</span>}
                             <span
                               className="meal-item-name"
@@ -166,7 +198,7 @@ export default function DayCard({ day, date, dateString, meals, onRemoveMeal }) 
                                 aria-label={`View ${meal.name}`}
                                 title="View recipe"
                               >
-                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" width="12" height="12" aria-hidden="true">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" width="16" height="16" aria-hidden="true">
                                   <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
                                   <circle cx="12" cy="12" r="3"/>
                                 </svg>
@@ -181,7 +213,7 @@ export default function DayCard({ day, date, dateString, meals, onRemoveMeal }) 
                                 aria-label={`Move ${meal.name}`}
                                 title="Move to another slot"
                               >
-                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" width="12" height="12" aria-hidden="true">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" width="16" height="16" aria-hidden="true">
                                   <path d="M7 16V4m0 0L3 8m4-4l4 4M17 8v12m0 0l4-4m-4 4l-4-4"/>
                                 </svg>
                               </button>

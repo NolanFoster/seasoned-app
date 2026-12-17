@@ -243,7 +243,9 @@
 
 .day-cards-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  /* One day per row: two columns left each meal about 150px wide, which
+     forced tiny text and left no room for a picture of the meal. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
 }
 
@@ -320,7 +322,7 @@
 }
 
 .day-name {
-  font-size: 0.85rem;
+  font-size: 0.95rem;
   font-weight: 700;
   color: var(--text);
   text-transform: uppercase;
@@ -366,12 +368,13 @@
   align-items: center;
   justify-content: space-between;
   flex: 1;
-  gap: 4px;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  padding: 3px 8px;
-  font-size: 0.72rem;
+  gap: 8px;
+  padding: 6px 8px;
+  font-size: 0.92rem;
+  line-height: 1.3;
   color: var(--text);
   transition: border-color 0.12s ease;
   overflow: hidden;
@@ -406,10 +409,36 @@
 
 .meal-item-name {
   flex: 1;
+  min-width: 0;
+  font-weight: 500;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  /* Up to two lines, so longer dish names stay readable instead of being
+     cut off after a few words. */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow-wrap: anywhere;
   transition: color 0.12s ease;
+}
+
+/* Picture of the planned meal (or a placeholder when it has none) */
+.meal-item-thumb {
+  flex-shrink: 0;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius-sm);
+  object-fit: cover;
+  background: var(--surface2);
+  pointer-events: none;
+}
+
+.meal-item-thumb--empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  border: 1px solid var(--border);
 }
 
 .meal-item-actions {
@@ -488,7 +517,7 @@
 
 /* Section label — "Breakfast", "Lunch", etc. */
 .meal-type-label {
-  font-size: 0.68rem;
+  font-size: 0.75rem;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.07em;
@@ -504,7 +533,7 @@
 .meal-slot-empty {
   margin: 0;
   padding: var(--spacing-xs) 0;
-  font-size: 0.68rem;
+  font-size: 0.8rem;
   color: var(--text-muted);
   opacity: 0.5;
   font-style: italic;
@@ -567,7 +596,7 @@
   color: var(--text-muted);
   opacity: 0.4;
   cursor: grab;
-  font-size: 0.8rem;
+  font-size: 1rem;
   line-height: 1;
   padding: 0 2px;
   transition: opacity 0.12s ease;
@@ -828,11 +857,11 @@ body > .meal-item {
 
   /* Slightly larger section labels and "No meals" text for legibility */
   .meal-type-label {
-    font-size: 0.7rem;
+    font-size: 0.75rem;
   }
 
   .meal-slot-empty {
-    font-size: 0.7rem;
+    font-size: 0.8rem;
   }
 }
 

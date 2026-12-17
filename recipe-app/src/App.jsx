@@ -287,6 +287,19 @@ export function buildGenerationRequest({
   return body
 }
 
+/**
+ * The stored id to write a recipe change back to, or null when the open
+ * recipe is not the one that was saved. A generated or clipped recipe keeps
+ * its temporary id after saving, so savedFromId records which temporary id
+ * the save came from; any other recipe (for example a meal plan entry opened
+ * while an earlier recipe's save state is still set) gets null.
+ */
+export function storedIdFor(recipe, saveState, savedRecipeId, savedFromId = null) {
+  if (saveState !== 'saved' || !savedRecipeId || !recipe?.id) return null
+  if (recipe.id === savedRecipeId) return savedRecipeId
+  return savedFromId && recipe.id === savedFromId ? savedRecipeId : null
+}
+
 export function buildAdaptRequest({ baseRecipe, profile = null, overrides = null }) {
   const body = { baseRecipe }
   if (profile) body.culinaryProfile = profile
@@ -370,7 +383,7 @@ export function annotateRecipeForProfile(recipe, profile, uncertaintyEnabled = f
 
 export default function App() {
   const auth = useAuth()
-  const { activeRecipe, setActiveRecipe, clearActiveRecipe, setSyncIdentity, mealPlan, upNext } = useMealPlan()
+  const { activeRecipe, setActiveRecipe, clearActiveRecipe, setSyncIdentity, mealPlan, upNext, updateMealImage } = useMealPlan()
   const mealPlannerEnabled = useFlag('meal-planner')
   const culinaryProfileEnabled = useFlag('culinary-profile')
   const constraintGenerateEnabled = useFlag('constraint-generate')
@@ -462,6 +475,9 @@ export default function App() {
   const [activeOptionKey, setActiveOptionKey] = useState(null)
   const [saveState, setSaveState] = useState('idle') // idle | saving | saved | error
   const [savedRecipeId, setSavedRecipeId] = useState(null) // persisted KV id for share URL
+  // Id of the open recipe that produced savedRecipeId (a temporary ai-/clip- id
+  // before saving), so a later change is only written back to that recipe.
+  const savedFromIdRef = useRef(null)
   const [generatingName, setGeneratingName] = useState('')
   const [clippingFromYouTube, setClippingFromYouTube] = useState(false)
   const inputRef = useRef(null)
@@ -600,6 +616,7 @@ export default function App() {
     clearActiveRecipe()
     setPreElevationRecipe(null)
     setSavedRecipeId(null)
+    savedFromIdRef.current = null
     setSaveState('idle')
     setInput('')
     setSearchResults([])
@@ -1142,6 +1159,7 @@ export default function App() {
     addRecentRecipe(result)
     setSaveState('saved')
     setSavedRecipeId(result.id)
+    savedFromIdRef.current = null
     setShowDropdown(false)
     setActiveOptionKey(null)
     setInput('')
@@ -1158,6 +1176,7 @@ export default function App() {
     if (r.id && !r.id.startsWith('clip-') && !r.id.startsWith('ai-')) {
       setSaveState('saved')
       setSavedRecipeId(r.id)
+      savedFromIdRef.current = null
     } else {
       setSaveState('idle')
     }
@@ -1281,7 +1300,10 @@ export default function App() {
         if (sessionGen !== authGenerationRef.current) return
         // 409 = already exists — treat as saved
         if (res.status === 409) {
-          if (body.id) setSavedRecipeId(body.id)
+          if (body.id) {
+            setSavedRecipeId(body.id)
+            savedFromIdRef.current = r.id || null
+          }
           if (body.data) {
             setActiveRecipe({
               ...activeRecipe,
@@ -1296,7 +1318,10 @@ export default function App() {
       }
       const data = await res.json().catch(() => ({}))
       if (sessionGen !== authGenerationRef.current) return
-      if (data.id) setSavedRecipeId(data.id)
+      if (data.id) {
+        setSavedRecipeId(data.id)
+        savedFromIdRef.current = r.id || null
+      }
       if (data.data) {
         setActiveRecipe({
           ...activeRecipe,
@@ -1368,6 +1393,62 @@ export default function App() {
     setEditorOpen(false)
   }
 
+  // --- New image ---
+  // Asks the generation worker for a fresh picture of the open recipe. A
+  // stored recipe also gets the picture written back, so it sticks after a
+  // reload; the save worker copies it to permanent storage and answers with
+  // that permanent address.
+  async function handleRegenerateImage() {
+    const sessionGen = authGenerationRef.current
+    const target = activeRecipe
+    if (!target?.name) throw new Error('No recipe is open')
+    const res = await fetch(`${RECIPE_GENERATION_URL}/image`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        recipe: {
+          name: target.name,
+          description: target.description || '',
+          ingredients: target.ingredients || [],
+          ...(target.cuisine ? { cuisine: target.cuisine } : {}),
+        },
+      }),
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok || !data.success || !data.imageUrl) {
+      throw new Error(data.error || `Image generation failed: ${res.status}`)
+    }
+    if (sessionGen !== authGenerationRef.current) return
+
+    let image = data.imageUrl
+    const storedId = storedIdFor(target, saveState, savedRecipeId, savedFromIdRef.current)
+    if (storedId) {
+      try {
+        const update = await fetch(`${API_URL}/recipe/update`, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(auth.token ? { Authorization: `Bearer ${auth.token}` } : {}),
+          },
+          body: JSON.stringify({ recipeId: storedId, updates: { imageUrl: image } }),
+        })
+        if (update.ok) {
+          const body = await update.json().catch(() => ({}))
+          image = body?.recipe?.imageUrl || image
+        }
+      } catch {
+        // The new picture still shows; it just is not stored with the recipe.
+      }
+      if (sessionGen !== authGenerationRef.current) return
+    }
+
+    setActiveRecipe((current) => (current && current.id === target.id ? { ...current, image } : current))
+    // Refresh the Recently Viewed thumbnail, without adding planner entries
+    // (which carry their own per-entry ids) to that list.
+    if (recentRecipes.some((r) => r?.id === target.id)) addRecentRecipe({ ...target, image })
+    updateMealImage?.(target.id, image)
+  }
+
   function handleClose() {
     if (activeRecipe?.generationTraceId && saveState !== 'saved') {
       reportGenerationFeedback(activeRecipe, 'recipe_discarded')
@@ -1381,6 +1462,7 @@ export default function App() {
     setStatus('idle')
     setSaveState('idle')
     setSavedRecipeId(null)
+    savedFromIdRef.current = null
   }
 
   const shareUrl = savedRecipeId && RECIPE_VIEW_URL
@@ -1736,6 +1818,7 @@ export default function App() {
           <RecipeCard
             recipe={activeRecipe}
             onClose={handleClose}
+            onRegenerateImage={handleRegenerateImage}
             onElevate={() => setElevateComposerOpen(true)}
             onRevertElevation={preElevationRecipe && activeRecipe?.source === 'elevated' ? handleRevertElevation : undefined}
             onAdapt={recipeAdaptEnabled ? () => setAdaptComposerOpen(true) : undefined}
