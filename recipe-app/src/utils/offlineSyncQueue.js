@@ -6,6 +6,11 @@
 const QUEUE_KEY = 'seasoned_offline_sync_queue'
 const MAX_QUEUE_ITEMS = 50
 
+function normalizeUserId(userId) {
+  const normalized = userId ? String(userId).trim() : ''
+  return normalized || null
+}
+
 export function readSyncQueue() {
   if (typeof localStorage === 'undefined') return []
   try {
@@ -32,19 +37,27 @@ export function enqueueSyncAction(action) {
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     createdAt: Date.now(),
     ...action,
+    userId: normalizeUserId(action.userId),
   })
   writeSyncQueue(queue)
 }
 
-export async function flushSyncQueue(handler) {
+export async function flushSyncQueue(handler, options = {}) {
   const queue = readSyncQueue()
   if (queue.length === 0) return { flushed: 0, remaining: 0 }
+
+  const hasUserFilter = Boolean(options && Object.prototype.hasOwnProperty.call(options, 'userId'))
+  const targetUserId = hasUserFilter ? normalizeUserId(options.userId) : undefined
 
   const remaining = []
   let flushed = 0
 
   for (let i = 0; i < queue.length; i += 1) {
     const item = queue[i]
+    if (hasUserFilter && normalizeUserId(item?.userId) !== targetUserId) {
+      remaining.push(item)
+      continue
+    }
     try {
       const handled = await handler(item)
       if (handled === false) {

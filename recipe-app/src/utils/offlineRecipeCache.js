@@ -6,20 +6,25 @@
 const CACHE_KEY = 'seasoned_cached_recipes'
 const MAX_CACHED_RECIPES = 50
 
-function readRawCache() {
+export function offlineRecipeCacheKey(userId) {
+  const scope = userId ? String(userId).trim() : ''
+  return scope ? `${CACHE_KEY}::${scope}` : CACHE_KEY
+}
+
+function readRawCache(userId = null) {
   if (typeof localStorage === 'undefined') return []
   try {
-    const parsed = JSON.parse(localStorage.getItem(CACHE_KEY) || '[]')
+    const parsed = JSON.parse(localStorage.getItem(offlineRecipeCacheKey(userId)) || '[]')
     return Array.isArray(parsed) ? parsed.filter((r) => r && typeof r === 'object' && r.name) : []
   } catch {
     return []
   }
 }
 
-function writeRawCache(recipes) {
+function writeRawCache(recipes, userId = null) {
   if (typeof localStorage === 'undefined') return
   try {
-    localStorage.setItem(CACHE_KEY, JSON.stringify(recipes.slice(0, MAX_CACHED_RECIPES)))
+    localStorage.setItem(offlineRecipeCacheKey(userId), JSON.stringify(recipes.slice(0, MAX_CACHED_RECIPES)))
   } catch {
     // Best-effort storage (quota exceeded or private browsing)
   }
@@ -34,28 +39,31 @@ function recipeIdentity(recipe) {
 
 /**
  * Returns cached recipes ordered most-recently-cached first.
+ * @param {string|null} [userId]
  * @returns {Array<Object>}
  */
-export function getCachedRecipes() {
-  return readRawCache()
+export function getCachedRecipes(userId = null) {
+  return readRawCache(userId)
 }
 
 /**
  * Inserts or updates a single recipe in the offline cache.
  * @param {Object} recipe
+ * @param {string|null} [userId]
  */
-export function cacheRecipe(recipe) {
+export function cacheRecipe(recipe, userId = null) {
   if (!recipe || typeof recipe !== 'object' || !recipe.name) return
-  cacheRecipes([recipe])
+  cacheRecipes([recipe], userId)
 }
 
 /**
  * Inserts or updates multiple recipes in the offline cache.
  * @param {Array<Object>} recipes
+ * @param {string|null} [userId]
  */
-export function cacheRecipes(recipes) {
+export function cacheRecipes(recipes, userId = null) {
   if (!Array.isArray(recipes) || recipes.length === 0) return
-  const existing = readRawCache()
+  const existing = readRawCache(userId)
   const byIdentity = new Map()
 
   for (const item of recipes) {
@@ -71,7 +79,7 @@ export function cacheRecipes(recipes) {
     byIdentity.set(key, item)
   }
 
-  writeRawCache(Array.from(byIdentity.values()).slice(0, MAX_CACHED_RECIPES))
+  writeRawCache(Array.from(byIdentity.values()).slice(0, MAX_CACHED_RECIPES), userId)
 }
 
 /**
@@ -80,9 +88,10 @@ export function cacheRecipes(recipes) {
  *
  * @param {string} query
  * @param {Array<Object>} extraRecipes
+ * @param {string|null} [userId]
  * @returns {Array<Object>}
  */
-export function searchCachedRecipes(query, extraRecipes = []) {
+export function searchCachedRecipes(query, extraRecipes = [], userId = null) {
   const normalized = String(query || '').trim().toLowerCase()
   if (normalized.length < 2) return []
 
@@ -100,7 +109,7 @@ export function searchCachedRecipes(query, extraRecipes = []) {
     pool.push(recipe)
   }
 
-  for (const r of readRawCache()) addCandidate(r)
+  for (const r of readRawCache(userId)) addCandidate(r)
   if (Array.isArray(extraRecipes)) {
     for (const r of extraRecipes) addCandidate(r)
   }
