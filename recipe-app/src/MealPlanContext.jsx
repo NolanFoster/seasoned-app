@@ -225,6 +225,7 @@ export function MealPlanProvider({ children, apiUrl = USER_MANAGEMENT_URL }) {
   const planPendingSyncRef = useRef(false);
   const groceryPendingSyncRef = useRef(false);
   const hydrationFailedRef = useRef(false);
+  const prevIdentityUserIdRef = useRef(null);
 
   const identityUserId = identity?.userId ?? null;
   const syncAvailable = Boolean(apiUrl && identity?.token && identityUserId);
@@ -401,6 +402,13 @@ export function MealPlanProvider({ children, apiUrl = USER_MANAGEMENT_URL }) {
   useEffect(() => {
     const userId = identityUserId;
     scopeRef.current = userId;
+
+    if (prevIdentityUserIdRef.current !== userId) {
+      setActiveRecipe(null);
+      setIsGeneratingList(false);
+      setListGenerationError(null);
+      prevIdentityUserIdRef.current = userId;
+    }
 
     // A push queued for the previous account must not fire against this one.
     if (planTimerRef.current) {

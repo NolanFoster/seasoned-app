@@ -541,4 +541,47 @@ describe('offline sync on reconnect', () => {
     expect(putBodies[0].parsed.expectedRevision).toBe(4);
     expect(screen.getByTestId('grocery')).toHaveTextContent('Milk,Agent Bread');
   });
+
+  it('clears activeRecipe on sign-out and account switch while preserving it on token refresh', async () => {
+    mockWorker({});
+    const view = renderPlanner({ token: 'token-a', userId: 'user-a' });
+    await settle();
+
+    await act(async () => {
+      controls.setActiveRecipe({ id: 'r1', name: 'Private Pasta' });
+    });
+    expect(controls.activeRecipe?.name).toBe('Private Pasta');
+
+    // Sliding-expiration token refresh for the same user keeps activeRecipe
+    view.rerender(
+      <MealPlanProvider apiUrl={API}>
+        <Harness identity={{ token: 'token-a-refreshed', userId: 'user-a' }} />
+      </MealPlanProvider>
+    );
+    await settle();
+    expect(controls.activeRecipe?.name).toBe('Private Pasta');
+
+    // Switching to another account clears activeRecipe
+    view.rerender(
+      <MealPlanProvider apiUrl={API}>
+        <Harness identity={{ token: 'token-b', userId: 'user-b' }} />
+      </MealPlanProvider>
+    );
+    await settle();
+    expect(controls.activeRecipe).toBeNull();
+
+    // Opening a recipe as user-b then signing out clears activeRecipe
+    await act(async () => {
+      controls.setActiveRecipe({ id: 'r2', name: 'User B Soup' });
+    });
+    expect(controls.activeRecipe?.name).toBe('User B Soup');
+
+    view.rerender(
+      <MealPlanProvider apiUrl={API}>
+        <Harness identity={null} />
+      </MealPlanProvider>
+    );
+    await settle();
+    expect(controls.activeRecipe).toBeNull();
+  });
 });

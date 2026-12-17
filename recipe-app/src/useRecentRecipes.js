@@ -1,30 +1,64 @@
-import { useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 const STORAGE_KEY = 'seasoned_recent_recipes'
 const MAX_ENTRIES = 10
 
-export function useRecentRecipes() {
-  const [recents, setRecents] = useState(() => {
-    try {
-      return JSON.parse(localStorage.getItem(STORAGE_KEY)) || []
-    } catch {
-      return []
-    }
-  })
+export function recentRecipesStorageKey(userId) {
+  const scope = userId ? String(userId).trim() : ''
+  return scope ? `${STORAGE_KEY}::${scope}` : STORAGE_KEY
+}
 
-  function add(recipe) {
-    setRecents((prev) => {
-      const filtered = prev.filter((r) => r.id !== recipe.id)
+function readRecents(key) {
+  if (typeof localStorage === 'undefined') return []
+  try {
+    const parsed = JSON.parse(localStorage.getItem(key) || '[]')
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    return []
+  }
+}
+
+export function useRecentRecipes(userId = null) {
+  const key = recentRecipesStorageKey(userId)
+  const keyRef = useRef(key)
+  keyRef.current = key
+
+  const [state, setState] = useState(() => ({
+    key,
+    items: readRecents(key),
+  }))
+
+  useEffect(() => {
+    setState((prev) => (prev.key === key ? prev : { key, items: readRecents(key) }))
+  }, [key])
+
+  const recents = state.key === key ? state.items : readRecents(key)
+
+  const add = useCallback((recipe) => {
+    if (!recipe || typeof recipe !== 'object') return
+    const activeKey = keyRef.current
+    setState((prev) => {
+      const base = prev.key === activeKey ? prev.items : readRecents(activeKey)
+      const filtered = base.filter((r) => r.id !== recipe.id)
       const next = [recipe, ...filtered].slice(0, MAX_ENTRIES)
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(next))
-      return next
+      try {
+        localStorage.setItem(activeKey, JSON.stringify(next))
+      } catch {
+        // Best effort
+      }
+      return { key: activeKey, items: next }
     })
-  }
+  }, [])
 
-  function clear() {
-    localStorage.removeItem(STORAGE_KEY)
-    setRecents([])
-  }
+  const clear = useCallback(() => {
+    const activeKey = keyRef.current
+    try {
+      localStorage.removeItem(activeKey)
+    } catch {
+      // Best effort
+    }
+    setState({ key: activeKey, items: [] })
+  }, [])
 
   return [recents, add, clear]
 }

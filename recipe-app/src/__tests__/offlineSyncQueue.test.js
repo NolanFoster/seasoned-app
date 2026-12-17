@@ -21,6 +21,35 @@ describe('offlineSyncQueue', () => {
     expect(readSyncQueue()).toEqual([]);
   });
 
+  test('flushes only items matching the specified userId while leaving other accounts untouched', async () => {
+    enqueueSyncAction({ type: 'culinary_event', userId: 'user-a', payload: { seq: 1 } });
+    enqueueSyncAction({ type: 'culinary_event', userId: 'user-b', payload: { seq: 2 } });
+    enqueueSyncAction({ type: 'culinary_event', payload: { seq: 3 } });
+
+    const processedForB = [];
+    const resB = await flushSyncQueue(async (item) => {
+      processedForB.push(item.payload.seq);
+      return true;
+    }, { userId: 'user-b' });
+
+    expect(resB).toEqual({ flushed: 1, remaining: 2 });
+    expect(processedForB).toEqual([2]);
+    expect(readSyncQueue().map((i) => ({ userId: i.userId, seq: i.payload.seq }))).toEqual([
+      { userId: 'user-a', seq: 1 },
+      { userId: null, seq: 3 },
+    ]);
+
+    const processedForNull = [];
+    const resNull = await flushSyncQueue(async (item) => {
+      processedForNull.push(item.payload.seq);
+      return true;
+    }, { userId: null });
+
+    expect(resNull).toEqual({ flushed: 1, remaining: 1 });
+    expect(processedForNull).toEqual([3]);
+    expect(readSyncQueue().map((i) => i.userId)).toEqual(['user-a']);
+  });
+
   test('preserves remaining items if a network error interrupts flushing', async () => {
     enqueueSyncAction({ type: 'culinary_event', payload: { seq: 1 } });
     enqueueSyncAction({ type: 'culinary_event', payload: { seq: 2 } });

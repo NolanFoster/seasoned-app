@@ -3,12 +3,19 @@ import {
   cacheRecipes,
   collectPlannedRecipes,
   getCachedRecipes,
+  offlineRecipeCacheKey,
   searchCachedRecipes,
 } from '../utils/offlineRecipeCache.js';
 
 describe('offlineRecipeCache', () => {
   beforeEach(() => {
     localStorage.clear();
+  });
+
+  test('computes guest and per-user cache keys', () => {
+    expect(offlineRecipeCacheKey()).toBe('seasoned_cached_recipes');
+    expect(offlineRecipeCacheKey('')).toBe('seasoned_cached_recipes');
+    expect(offlineRecipeCacheKey('user-a')).toBe('seasoned_cached_recipes::user-a');
   });
 
   test('caches and deduplicates recipes by id while keeping most recent first', () => {
@@ -22,6 +29,19 @@ describe('offlineRecipeCache', () => {
     expect(cached).toHaveLength(2);
     expect(cached[0].id).toBe('r2');
     expect(cached[1].name).toBe('Miso Soup Updated');
+  });
+
+  test('isolates cached recipes and offline search results per userId', () => {
+    cacheRecipe({ id: 'a1', name: 'User A Peanut Pad Thai', ingredients: ['peanuts'] }, 'user-a');
+    cacheRecipes([{ id: 'b1', name: 'User B Berry Oats', ingredients: ['oats'] }], 'user-b');
+
+    expect(getCachedRecipes('user-a').map((r) => r.id)).toEqual(['a1']);
+    expect(getCachedRecipes('user-b').map((r) => r.id)).toEqual(['b1']);
+    expect(getCachedRecipes()).toEqual([]);
+
+    expect(searchCachedRecipes('peanut', [], 'user-b')).toEqual([]);
+    expect(searchCachedRecipes('peanut', [], 'user-a').map((r) => r.id)).toEqual(['a1']);
+    expect(searchCachedRecipes('berry', [], 'user-b').map((r) => r.id)).toEqual(['b1']);
   });
 
   test('ignores invalid recipes and handles corrupt localStorage gracefully', () => {

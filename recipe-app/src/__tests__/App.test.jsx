@@ -1233,7 +1233,7 @@ describe('Recipe card lifecycle', () => {
 
 // ── Recently viewed recipes ─────────────────────────────────────────────────
 
-const RECENT_STORAGE_KEY = 'seasoned_recent_recipes';
+const RECENT_STORAGE_KEY = 'seasoned_recent_recipes::test-user';
 
 function seedLocalStorage(recipes) {
   localStorage.setItem(RECENT_STORAGE_KEY, JSON.stringify(recipes));
@@ -1486,7 +1486,7 @@ describe('offline recipe search fallback', () => {
   });
 
   test('searches cached and recent recipes when offline instead of failing', async () => {
-    localStorage.setItem('seasoned_recent_recipes', JSON.stringify([
+    localStorage.setItem(RECENT_STORAGE_KEY, JSON.stringify([
       { id: 'r-off-1', name: 'Offline Chickpea Curry', description: 'Warm spiced stew', ingredients: ['chickpeas'], instructions: ['Simmer.'] },
     ]));
     Object.defineProperty(window.navigator, 'onLine', { value: false, configurable: true });
