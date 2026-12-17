@@ -300,4 +300,16 @@ describe('DayCard — meal pictures', () => {
     expect(item.querySelector('img')).toBeNull();
     expect(item.querySelector('.meal-item-thumb--empty')).not.toBeNull();
   });
+
+  test('tries a new picture for the same meal after the old one failed', () => {
+    const props = { day: 'Monday', date: 'Mar 25', dateString: '2026-03-25', onRemoveMeal: jest.fn() };
+    const meals = (image) => ({ ...EMPTY_MEALS, dinner: [{ id: 'meal-new', name: 'Ramen', image }] });
+    const { rerender } = render(<DayCard {...props} meals={meals('https://img.test/expired.png')} />);
+    fireEvent.error(screen.getByTestId('meal-item-meal-new').querySelector('img.meal-item-thumb'));
+    expect(screen.getByTestId('meal-item-meal-new').querySelector('img')).toBeNull();
+
+    rerender(<DayCard {...props} meals={meals('https://img.test/fresh.png')} />);
+    const img = screen.getByTestId('meal-item-meal-new').querySelector('img.meal-item-thumb');
+    expect(img).toHaveAttribute('src', 'https://img.test/fresh.png');
+  });
 });

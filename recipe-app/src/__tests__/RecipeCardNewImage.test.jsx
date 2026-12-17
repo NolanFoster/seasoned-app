@@ -77,8 +77,14 @@ describe('storedIdFor', () => {
   })
 
   test('maps a just-saved generated recipe to its stored id', () => {
-    expect(storedIdFor({ id: 'ai-123' }, 'saved', 'stored-1')).toBe('stored-1')
-    expect(storedIdFor({ id: 'clip-9' }, 'saved', 'stored-2')).toBe('stored-2')
+    expect(storedIdFor({ id: 'ai-123' }, 'saved', 'stored-1', 'ai-123')).toBe('stored-1')
+    expect(storedIdFor({ id: 'clip-9' }, 'saved', 'stored-2', 'clip-9')).toBe('stored-2')
+  })
+
+  test('does not write back a different temporary recipe', () => {
+    // A generated recipe staged in the plan before another recipe was saved.
+    expect(storedIdFor({ id: 'ai-other' }, 'saved', 'stored-1', 'ai-123')).toBeNull()
+    expect(storedIdFor({ id: 'ai-other' }, 'saved', 'stored-1')).toBeNull()
   })
 
   test('does not write back for an unrelated recipe such as a planner entry', () => {

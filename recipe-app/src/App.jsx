@@ -287,19 +287,17 @@ export function buildGenerationRequest({
   return body
 }
 
-// Temporary ids the app gives a recipe before it is saved. Once such a recipe
-// is saved, its stored id lives in savedRecipeId instead.
-const UNSAVED_ID_PREFIXES = ['ai-', 'clip-', 'adapt-', 'elevate-']
-
 /**
  * The stored id to write a recipe change back to, or null when the open
- * recipe is not the one that was saved (for example a meal plan entry opened
- * while an earlier recipe's save state is still set).
+ * recipe is not the one that was saved. A generated or clipped recipe keeps
+ * its temporary id after saving, so savedFromId records which temporary id
+ * the save came from; any other recipe (for example a meal plan entry opened
+ * while an earlier recipe's save state is still set) gets null.
  */
-export function storedIdFor(recipe, saveState, savedRecipeId) {
+export function storedIdFor(recipe, saveState, savedRecipeId, savedFromId = null) {
   if (saveState !== 'saved' || !savedRecipeId || !recipe?.id) return null
   if (recipe.id === savedRecipeId) return savedRecipeId
-  return UNSAVED_ID_PREFIXES.some((prefix) => recipe.id.startsWith(prefix)) ? savedRecipeId : null
+  return savedFromId && recipe.id === savedFromId ? savedRecipeId : null
 }
 
 export function buildAdaptRequest({ baseRecipe, profile = null, overrides = null }) {
@@ -477,6 +475,9 @@ export default function App() {
   const [activeOptionKey, setActiveOptionKey] = useState(null)
   const [saveState, setSaveState] = useState('idle') // idle | saving | saved | error
   const [savedRecipeId, setSavedRecipeId] = useState(null) // persisted KV id for share URL
+  // Id of the open recipe that produced savedRecipeId (a temporary ai-/clip- id
+  // before saving), so a later change is only written back to that recipe.
+  const savedFromIdRef = useRef(null)
   const [generatingName, setGeneratingName] = useState('')
   const [clippingFromYouTube, setClippingFromYouTube] = useState(false)
   const inputRef = useRef(null)
@@ -615,6 +616,7 @@ export default function App() {
     clearActiveRecipe()
     setPreElevationRecipe(null)
     setSavedRecipeId(null)
+    savedFromIdRef.current = null
     setSaveState('idle')
     setInput('')
     setSearchResults([])
@@ -1157,6 +1159,7 @@ export default function App() {
     addRecentRecipe(result)
     setSaveState('saved')
     setSavedRecipeId(result.id)
+    savedFromIdRef.current = null
     setShowDropdown(false)
     setActiveOptionKey(null)
     setInput('')
@@ -1173,6 +1176,7 @@ export default function App() {
     if (r.id && !r.id.startsWith('clip-') && !r.id.startsWith('ai-')) {
       setSaveState('saved')
       setSavedRecipeId(r.id)
+      savedFromIdRef.current = null
     } else {
       setSaveState('idle')
     }
@@ -1296,7 +1300,10 @@ export default function App() {
         if (sessionGen !== authGenerationRef.current) return
         // 409 = already exists — treat as saved
         if (res.status === 409) {
-          if (body.id) setSavedRecipeId(body.id)
+          if (body.id) {
+            setSavedRecipeId(body.id)
+            savedFromIdRef.current = r.id || null
+          }
           if (body.data) {
             setActiveRecipe({
               ...activeRecipe,
@@ -1311,7 +1318,10 @@ export default function App() {
       }
       const data = await res.json().catch(() => ({}))
       if (sessionGen !== authGenerationRef.current) return
-      if (data.id) setSavedRecipeId(data.id)
+      if (data.id) {
+        setSavedRecipeId(data.id)
+        savedFromIdRef.current = r.id || null
+      }
       if (data.data) {
         setActiveRecipe({
           ...activeRecipe,
@@ -1411,7 +1421,7 @@ export default function App() {
     if (sessionGen !== authGenerationRef.current) return
 
     let image = data.imageUrl
-    const storedId = storedIdFor(target, saveState, savedRecipeId)
+    const storedId = storedIdFor(target, saveState, savedRecipeId, savedFromIdRef.current)
     if (storedId) {
       try {
         const update = await fetch(`${API_URL}/recipe/update`, {
@@ -1452,6 +1462,7 @@ export default function App() {
     setStatus('idle')
     setSaveState('idle')
     setSavedRecipeId(null)
+    savedFromIdRef.current = null
   }
 
   const shareUrl = savedRecipeId && RECIPE_VIEW_URL
