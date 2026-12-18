@@ -214,4 +214,27 @@ describe('renderRecipeCard ingredient sub-sections (#642)', () => {
     expect(html).not.toContain('<script>bad</script>');
     expect(html).toContain('&lt;script&gt;bad&lt;/script&gt;');
   });
+
+  it('renders quantity, unit, and name for structured ingredient objects and respects header flags', () => {
+    const html = renderRecipeCard({
+      name: 'Structured Stir Fry',
+      ingredients: [
+        { text: 'For the sauce:' },
+        { quantity: 2, unit: 'tbsp', name: 'soy sauce' },
+        { amount: 1, measure: 'cup', ingredient: 'broth' },
+        { raw: '1 tsp sesame oil' },
+        { isHeader: false, name: 'kosher salt' },
+        { quantity: 2, unit: 'cups', name: '2 cups water' },
+        42,
+      ],
+    });
+
+    expect(html).toContain('<h4 class="recipe-ingredient-subheading">For the sauce</h4>');
+    expect(html).toContain('<li>2 tbsp soy sauce</li>');
+    expect(html).toContain('<li>1 cup broth</li>');
+    expect(html).toContain('<li>1 tsp sesame oil</li>');
+    expect(html).toContain('<li>kosher salt</li>');
+    expect(html).toContain('<li>2 cups water</li>');
+    expect(html).toContain('<li>42</li>');
+  });
 });

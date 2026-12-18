@@ -425,4 +425,26 @@ describe('generateRecipeHTML', () => {
       expect(fakeDocument.title).toBe('Timer Pasta - Recipe');
     });
   });
+
+  it('formats structured ingredients and excludes section headers from Cooking Navigator rawIngredients', () => {
+    const recipe = {
+      name: 'Sectioned Soup',
+      ingredients: [
+        'For the broth:',
+        { amount: 4, unit: 'cups', ingredient: 'dashi' },
+        { quantity: 2, unit: 'tbsp', name: 'miso paste' },
+        { isHeader: true, label: 'Toppings' },
+        '2 scallions',
+      ],
+      instructions: ['Simmer dashi and whisk in miso paste.'],
+    };
+
+    const html = generateRecipeHTML(recipe);
+    const match = html.match(/var rawIngredients = (\[.*?\]);/);
+    expect(match).not.toBeNull();
+    const rawIngredients = JSON.parse(match[1]);
+    expect(rawIngredients).toEqual(['4 cups dashi', '2 tbsp miso paste', '2 scallions']);
+    expect(html).toContain('<h4 class="recipe-ingredient-subheading">For the broth</h4>');
+    expect(html).toContain('<h4 class="recipe-ingredient-subheading">Toppings</h4>');
+  });
 });

@@ -112,15 +112,17 @@ export function formatIngredientLine(ingredient) {
   if (ingredient && typeof ingredient === 'object' && !Array.isArray(ingredient)) {
     if (typeof ingredient.raw === 'string' && ingredient.raw.trim()) return ingredient.raw;
     if (typeof ingredient.text === 'string' && ingredient.text.trim()) return ingredient.text;
-    if (typeof ingredient.name === 'string' && ingredient.name.trim()) {
+    const itemName = [ingredient.name, ingredient.ingredient, ingredient.item]
+      .find((val) => typeof val === 'string' && val.trim());
+    if (itemName) {
       const quantity = ingredient.quantity ?? ingredient.amount ?? ingredient.value;
       const unit = typeof (ingredient.unit || ingredient.measure) === 'string'
         ? (ingredient.unit || ingredient.measure).trim()
         : '';
-      if (quantity !== undefined && quantity !== null && String(quantity).trim() !== '' && !/^\d/.test(ingredient.name.trim())) {
-        return `${quantity}${unit ? ` ${unit}` : ''} ${ingredient.name}`.trim();
+      if (quantity !== undefined && quantity !== null && String(quantity).trim() !== '' && !/^\d/.test(itemName.trim())) {
+        return `${quantity}${unit ? ` ${unit}` : ''} ${itemName}`.trim();
       }
-      return ingredient.name;
+      return itemName;
     }
     return JSON.stringify(ingredient);
   }

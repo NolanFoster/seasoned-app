@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react'
 import { PANTRY_LOCATIONS } from './usePantry.js'
 import PantryPhotoScan from './PantryPhotoScan.jsx'
 import PantryBarcodeScan from './PantryBarcodeScan.jsx'
+import { formatIngredientLine, parseIngredientHeader } from '../../shared/ingredient-sections.js'
 
 const LOCATION_LABELS = {
   fridge: 'Fridge',
@@ -42,11 +43,22 @@ function parseQuantity(value) {
 
 export function parsePantryIngredient(ingredient) {
   if (ingredient && typeof ingredient === 'object') {
-    return {
-      name: String(ingredient.name || ingredient.ingredient || ingredient.text || '').trim(),
-      quantity: ingredient.quantity ?? '',
-      unit: ingredient.unit || '',
+    const quantity = ingredient.quantity ?? ingredient.amount ?? ingredient.value
+    const unit = typeof (ingredient.unit || ingredient.measure) === 'string'
+      ? (ingredient.unit || ingredient.measure).trim()
+      : ''
+    const hasQuantity = quantity !== undefined && quantity !== null && String(quantity).trim() !== ''
+    if (hasQuantity || unit) {
+      return {
+        name: String(ingredient.name || ingredient.ingredient || ingredient.item || ingredient.text || ingredient.raw || '').trim(),
+        quantity: hasQuantity ? quantity : '',
+        unit,
+      }
     }
+    const line = formatIngredientLine(ingredient).trim()
+    const match = line.match(/^((?:\d+\s+)?\d+(?:\.\d+)?(?:\/\d+)?)\s+([a-zA-Z]+)\s+(.+)$/)
+    if (!match || !KNOWN_UNITS.has(match[2].toLowerCase())) return { name: line, quantity: '', unit: '' }
+    return { name: match[3].trim(), quantity: parseQuantity(match[1]) ?? '', unit: match[2].toLowerCase() }
   }
   const value = String(ingredient || '').trim()
   const match = value.match(/^((?:\d+\s+)?\d+(?:\.\d+)?(?:\/\d+)?)\s+([a-zA-Z]+)\s+(.+)$/)
@@ -169,16 +181,22 @@ export default function PantryModal({
   }
 
   async function addRecipeIngredients() {
-    const ingredients = activeRecipe?.ingredients || []
+    const ingredients = (activeRecipe?.ingredients || []).filter((ingredient) => (
+      ingredient !== null && ingredient !== undefined && !parseIngredientHeader(ingredient)
+    ))
     if (!ingredients.length) return
     setWorking(true)
     setMessage('')
     try {
+      let addedCount = 0
       for (const ingredient of ingredients) {
         const parsed = parsePantryIngredient(ingredient)
-        if (parsed.name) await onAdd({ ...parsed, location: 'pantry' })
+        if (parsed.name) {
+          await onAdd({ ...parsed, location: 'pantry' })
+          addedCount += 1
+        }
       }
-      setMessage(`${ingredients.length} ingredient${ingredients.length === 1 ? '' : 's'} added to your pantry.`)
+      setMessage(`${addedCount} ingredient${addedCount === 1 ? '' : 's'} added to your pantry.`)
     } catch {
       setMessage('Some ingredients were saved locally and will sync when available.')
     } finally {

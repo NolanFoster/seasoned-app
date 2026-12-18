@@ -341,6 +341,8 @@ describe('ingredient sub-sections and header parsing (#642)', () => {
     expect(formatIngredientLine({ raw: '1 tsp salt' })).toBe('1 tsp salt');
     expect(formatIngredientLine({ text: '2 eggs' })).toBe('2 eggs');
     expect(formatIngredientLine({ amount: 2 })).toBe('{"amount":2}');
+    expect(formatIngredientLine({ quantity: 2, unit: 'tbsp', ingredient: 'soy sauce' })).toBe('2 tbsp soy sauce');
+    expect(formatIngredientLine({ amount: 1, measure: 'cup', item: 'broth' })).toBe('1 cup broth');
     expect(groupIngredientsBySection([])).toEqual([]);
   });
 

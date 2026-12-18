@@ -1,7 +1,20 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useMealPlan } from './MealPlanContext.jsx'
 import { getLocalizedIngredientName } from '../../shared/ingredient-locale-graph.js'
-import { parseIngredientHeader } from '../../shared/ingredient-sections.js'
+import { formatIngredientLine, parseIngredientHeader } from '../../shared/ingredient-sections.js'
+
+function extractIngredientLine(ing) {
+  if (ing === null || ing === undefined || typeof ing === 'boolean') return ''
+  if (parseIngredientHeader(ing)) return ''
+  if (typeof ing === 'string') return ing.trim() ? ing : ''
+  if (typeof ing === 'object' && !Array.isArray(ing)) {
+    const hasReadable = [ing.raw, ing.text, ing.name, ing.ingredient, ing.item]
+      .some((val) => typeof val === 'string' && val.trim())
+    if (!hasReadable) return ''
+    return formatIngredientLine(ing).trim()
+  }
+  return ''
+}
 
 // ── Utility exports (preserved for backward-compatibility and tests) ──────────
 
@@ -28,9 +41,9 @@ export function aggregateIngredients(mealPlan, upNext) {
   allRecipes.forEach((recipe) => {
     if (!recipe || !Array.isArray(recipe.ingredients)) return
     recipe.ingredients.forEach((ing) => {
-      if (parseIngredientHeader(ing)) return
-      if (typeof ing === 'string' && ing.trim() !== '') {
-        countMap.set(ing, (countMap.get(ing) ?? 0) + 1)
+      const line = extractIngredientLine(ing)
+      if (line !== '') {
+        countMap.set(line, (countMap.get(line) ?? 0) + 1)
       }
     })
   })
@@ -65,9 +78,9 @@ export function flattenIngredients(mealPlan, upNext) {
   allRecipes.forEach((recipe) => {
     if (!recipe || !Array.isArray(recipe.ingredients)) return
     recipe.ingredients.forEach((ing) => {
-      if (parseIngredientHeader(ing)) return
-      if (typeof ing === 'string' && ing.trim() !== '') {
-        result.push(ing)
+      const line = extractIngredientLine(ing)
+      if (line !== '') {
+        result.push(line)
       }
     })
   })

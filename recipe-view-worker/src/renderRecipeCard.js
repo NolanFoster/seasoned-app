@@ -61,7 +61,29 @@ function stripHeaderDecoration(value) {
   return label.replace(/:+\s*$/, '').trim();
 }
 
-function parseIngredientHeader(ingredient) {
+export function formatIngredientLine(ingredient) {
+  if (typeof ingredient === 'string') return ingredient;
+  if (ingredient && typeof ingredient === 'object' && !Array.isArray(ingredient)) {
+    if (typeof ingredient.raw === 'string' && ingredient.raw.trim()) return ingredient.raw;
+    if (typeof ingredient.text === 'string' && ingredient.text.trim()) return ingredient.text;
+    const itemName = [ingredient.name, ingredient.ingredient, ingredient.item]
+      .find((val) => typeof val === 'string' && val.trim());
+    if (itemName) {
+      const quantity = ingredient.quantity ?? ingredient.amount ?? ingredient.value;
+      const unit = typeof (ingredient.unit || ingredient.measure) === 'string'
+        ? (ingredient.unit || ingredient.measure).trim()
+        : '';
+      if (quantity !== undefined && quantity !== null && String(quantity).trim() !== '' && !/^\d/.test(itemName.trim())) {
+        return `${quantity}${unit ? ` ${unit}` : ''} ${itemName}`.trim();
+      }
+      return itemName;
+    }
+    return JSON.stringify(ingredient);
+  }
+  return String(ingredient ?? '');
+}
+
+export function parseIngredientHeader(ingredient) {
   if (typeof ingredient === 'string') {
     const trimmed = ingredient.trim().replace(/\s+/g, ' ');
     if (!trimmed || /https?:\/\//i.test(trimmed)) return null;
@@ -90,6 +112,7 @@ function parseIngredientHeader(ingredient) {
   }
 
   if (ingredient && typeof ingredient === 'object' && !Array.isArray(ingredient)) {
+    if (ingredient.isHeader === false) return null;
     const explicitType = String(ingredient.type || ingredient.kind || '').trim().toLowerCase();
     const isExplicit = ingredient.isHeader === true
       || ingredient.header === true
@@ -98,6 +121,14 @@ function parseIngredientHeader(ingredient) {
     if (isExplicit) {
       const label = stripHeaderDecoration(ingredient.label ?? ingredient.title ?? ingredient.text ?? ingredient.name ?? '');
       return label || null;
+    }
+    const hasQuantity = (ingredient.quantity !== undefined && ingredient.quantity !== null && String(ingredient.quantity).trim() !== '')
+      || (ingredient.amount !== undefined && ingredient.amount !== null && String(ingredient.amount).trim() !== '')
+      || (ingredient.value !== undefined && ingredient.value !== null && String(ingredient.value).trim() !== '');
+    if (!hasQuantity) {
+      const text = [ingredient.raw, ingredient.text, ingredient.name, ingredient.ingredient, ingredient.item]
+        .find((val) => typeof val === 'string' && val.trim());
+      if (text) return parseIngredientHeader(text);
     }
   }
   return null;
@@ -125,8 +156,7 @@ function groupIngredientSections(ingredients) {
       current = { title: null, items: [] };
       sections.push(current);
     }
-    const text = typeof ing === 'string' ? ing : (ing.name || ing.text || JSON.stringify(ing));
-    current.items.push(text);
+    current.items.push(formatIngredientLine(ing));
   }
   return sections.filter((section) => section.items.length > 0);
 }
