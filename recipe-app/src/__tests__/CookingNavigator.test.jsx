@@ -1303,6 +1303,7 @@ describe('CookingNavigator — wall-clock timers, shared AudioContext & notifica
         { isHeader: true, label: 'For the marinade' },
         { quantity: 2, unit: 'tbsp', name: 'soy sauce' },
         { amount: 1, unit: 'cup', ingredient: 'chicken broth' },
+        { quantity: 1, unit: 'cup', name: '2% milk' },
         '### Garnish',
         '2 scallions',
       ],
@@ -1317,6 +1318,7 @@ describe('CookingNavigator — wall-clock timers, shared AudioContext & notifica
 
     expect(screen.getByRole('button', { name: '2 tbsp soy sauce' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '1 cup chicken broth' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '1 cup 2% milk' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '2 scallions' })).toBeInTheDocument()
 
     // Step 1 tray also excludes headers and highlights structured ingredients

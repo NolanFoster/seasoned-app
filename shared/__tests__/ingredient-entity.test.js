@@ -343,6 +343,11 @@ describe('ingredient sub-sections and header parsing (#642)', () => {
     expect(formatIngredientLine({ amount: 2 })).toBe('{"amount":2}');
     expect(formatIngredientLine({ quantity: 2, unit: 'tbsp', ingredient: 'soy sauce' })).toBe('2 tbsp soy sauce');
     expect(formatIngredientLine({ amount: 1, measure: 'cup', item: 'broth' })).toBe('1 cup broth');
+    expect(formatIngredientLine({ quantity: 1, unit: 'cup', name: '2% milk' })).toBe('1 cup 2% milk');
+    expect(formatIngredientLine({ quantity: 250, unit: 'g', name: '00 flour' })).toBe('250 g 00 flour');
+    expect(formatIngredientLine({ quantity: 1, unit: 'tsp', name: '5-spice powder' })).toBe('1 tsp 5-spice powder');
+    expect(formatIngredientLine({ quantity: 2, unit: 'cups', name: '2 cups water' })).toBe('2 cups water');
+    expect(formatIngredientLine({ quantity: 2, name: '2 eggs' })).toBe('2 eggs');
     expect(groupIngredientsBySection([])).toEqual([]);
   });
 

@@ -225,6 +225,8 @@ describe('renderRecipeCard ingredient sub-sections (#642)', () => {
         { raw: '1 tsp sesame oil' },
         { isHeader: false, name: 'kosher salt' },
         { quantity: 2, unit: 'cups', name: '2 cups water' },
+        { quantity: 1, unit: 'cup', name: '2% milk' },
+        { quantity: 2, name: '2 eggs' },
         42,
       ],
     });
@@ -235,6 +237,8 @@ describe('renderRecipeCard ingredient sub-sections (#642)', () => {
     expect(html).toContain('<li>1 tsp sesame oil</li>');
     expect(html).toContain('<li>kosher salt</li>');
     expect(html).toContain('<li>2 cups water</li>');
+    expect(html).toContain('<li>1 cup 2% milk</li>');
+    expect(html).toContain('<li>2 eggs</li>');
     expect(html).toContain('<li>42</li>');
   });
 });

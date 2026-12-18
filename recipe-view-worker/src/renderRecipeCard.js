@@ -61,6 +61,16 @@ function stripHeaderDecoration(value) {
   return label.replace(/:+\s*$/, '').trim();
 }
 
+function hasLeadingMeasurement(itemName, quantity, unit) {
+  const trimmedName = itemName.trim();
+  const escapedQty = String(quantity).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (unit) {
+    const unitBase = unit.replace(/s$/i, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`^(?:${escapedQty}|\\d+(?:\\s+\\d+)?\\/\\d+)\\s+${unitBase}s?\\b`, 'i').test(trimmedName);
+  }
+  return new RegExp(`^${escapedQty}(?:\\s|$)`, 'i').test(trimmedName);
+}
+
 export function formatIngredientLine(ingredient) {
   if (typeof ingredient === 'string') return ingredient;
   if (ingredient && typeof ingredient === 'object' && !Array.isArray(ingredient)) {
@@ -73,7 +83,7 @@ export function formatIngredientLine(ingredient) {
       const unit = typeof (ingredient.unit || ingredient.measure) === 'string'
         ? (ingredient.unit || ingredient.measure).trim()
         : '';
-      if (quantity !== undefined && quantity !== null && String(quantity).trim() !== '' && !/^\d/.test(itemName.trim())) {
+      if (quantity !== undefined && quantity !== null && String(quantity).trim() !== '' && !hasLeadingMeasurement(itemName, quantity, unit)) {
         return `${quantity}${unit ? ` ${unit}` : ''} ${itemName}`.trim();
       }
       return itemName;
