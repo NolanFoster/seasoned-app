@@ -1,63 +1,38 @@
-## Pull Request Best Practices
+---
+name: Pull Request Guidelines
+glob: "**/*"
+priority: 1
+type: always
+---
 
-When creating pull requests, follow these guidelines to maintain a clean and focused codebase:
+# Pull request guidelines
 
-### Files to Exclude from Pull Requests
+Make each PR easy to understand and safe to review. Prefer a small, focused change with a clear purpose. Use the repository's `.github/PULL_REQUEST_TEMPLATE.md` so reviewers can see the intent, review focus, risks, and test evidence at a glance.
 
-#### 1. Documentation Files
-- **NEVER** include `.md` (Markdown) files in pull requests unless they are:
-  - Critical API documentation that is part of the codebase
-  - README files specifically requested by the project maintainers
-  - Part of the application's functionality (e.g., content served by the app)
+## Review-ready description
 
-#### 2. One-Time Operation Scripts
-- **EXCLUDE** all temporary or one-time scripts such as:
-  - Data migration scripts that have already been run
-  - Database seed scripts for development
-  - Temporary debugging or analysis scripts
-  - Quick fix scripts that won't be reused
-  - Personal utility scripts
+- Explain the problem or goal, what changed, and the user/operational impact in a concise opening summary.
+- Identify the most important files or review order and say what feedback is needed.
+- State migration/deployment/configuration implications, risks, and rollback. If there are none, verify that before saying so.
+- Link the relevant issue or discussion when available; use closing keywords only when the PR fully resolves the issue.
+- Keep the patch focused. Exclude one-time scripts, generated artifacts, debug output, personal notes, and unrelated changes.
+- Markdown is not categorically excluded: include requested, maintained documentation, agent guidance, or PR templates when they are the deliverable. Do not add unrelated documentation merely to describe a code change.
 
-### What Should Be in a Pull Request
+## Test matrix
 
-Focus your pull requests on:
-- Source code changes that implement features or fix bugs
-- Configuration files necessary for the application
-- Test files that validate the changes
-- Dependencies updates in package files
-- CI/CD workflow updates (only if part of the feature)
+Use the template's compact table to report unit, integration, build, local run/smoke, browser/E2E, and applicable accessibility/responsive levels separately. List the exact command or environment and an observed outcome. Use `PASS`, `FAIL`, or `NOT RUN — reason`; a skipped command is never a pass. Choose the relevant package-specific commands from its `package.json`, local instructions, and `.github/workflows/`. There is no single root test/build command that validates every Seasoned app and worker. For the frontend, `recipe-app/package.json` currently provides `npm test -- --runInBand`, `npm run build`, and `npm run dev`; confirm the package's current scripts and use the appropriate worker/shared package's tests for other paths. Link the latest CI run and update the matrix after each fix.
 
-### Handling Temporary Files
+## UI screenshots and accessibility
 
-If you need temporary scripts or documentation during development:
-1. Add them to `.gitignore` before creating them
-2. Use a dedicated `temp/` or `scripts/temp/` directory that's gitignored
-3. Document their purpose in PR comments if they're needed for review
-4. Delete them before finalizing the PR
+For any visible UI or interaction change, include genuine before/after screenshots in the PR body or a supported GitHub artifact. Keep route, sample state, theme, zoom, and CSS-pixel viewport consistent; include desktop and narrow/mobile views when responsive behavior changes. Label each image with alt text/captions and tell reviewers what to compare. If a baseline cannot be reproduced, include the after image and explain why. Mask private, personal, or secret data. For no visible UI change, state “Not applicable — no visible UI change.” Screenshots are visual evidence, not a substitute for functional tests, keyboard checks, or accessibility review.
 
-### Documentation Strategy
+## Before and after review
 
-Instead of adding .md files to PRs:
-1. Use PR description to document changes thoroughly
-2. Add inline code comments for complex logic
-3. Update existing documentation in separate PRs
-4. Use commit messages to explain the "why" behind changes
+Before requesting review, inspect the complete diff for scope, secrets, generated files, and accidental changes. After opening the PR, check its CI results and review threads/comments. Investigate actionable failures and comments, make focused changes, rerun relevant tests/build/local smoke, and respond with the fix and evidence. Ask rather than guessing when a comment requires a product decision. Do not dismiss blocking feedback without a fix or maintainer-accepted rationale. Never merge unless explicitly authorized; when authorized, first confirm required checks are green and blocking comments are resolved.
 
-### Pre-PR Checklist
+## Sources
 
-Before creating a pull request:
-- [ ] Remove all `.md` files unless explicitly required
-- [ ] Delete one-time scripts and temporary files
-- [ ] Ensure `.gitignore` excludes temporary directories
-- [ ] Verify only production code is included
-- [ ] Check that no debug logs or personal notes are committed
-
-### Exception Process
-
-If you absolutely must include documentation or scripts:
-1. Justify in the PR description why it's necessary
-2. Get explicit approval from maintainers
-3. Ensure they're placed in appropriate directories
-4. Consider if they should be in a separate PR
-
-Remember: **Keep PRs focused on the code that will run in production!**
+- [GitHub: Helping others review your changes](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/getting-started/helping-others-review-your-changes)
+- [GitHub: Creating a pull request template](https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/creating-a-pull-request-template-for-your-repository)
+- [GitHub: Pull request artifacts](https://docs.github.com/en/pull-requests/reference/pull-request-artifacts)
+- [Playwright: Screenshots](https://playwright.dev/docs/screenshots)
