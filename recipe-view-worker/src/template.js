@@ -1,10 +1,4 @@
-import { renderRecipeCard } from './renderRecipeCard.js';
-
-// Normalise an ingredient to a plain string (mirrors RecipeCardDisplay logic)
-function ingredientToString(ing) {
-  if (typeof ing === 'string') return ing;
-  return ing.name || ing.text || JSON.stringify(ing);
-}
+import { formatIngredientLine, parseIngredientHeader, renderRecipeCard } from './renderRecipeCard.js';
 
 // Generate the HTML template for the recipe page
 export function generateRecipeHTML(recipe) {
@@ -137,7 +131,9 @@ export function generateRecipeHTML(recipe) {
       if (!cookBtn) return;
 
       var rawIngredients = ${JSON.stringify(
-        ingredients.map(ing => ingredientToString(ing))
+        ingredients
+          .filter(ing => ing != null && !parseIngredientHeader(ing))
+          .map(ing => formatIngredientLine(ing))
       )};
       var rawInstructions = ${JSON.stringify(
         instructions.map(inst => typeof inst === 'string' ? inst : (inst.text || inst.name || String(inst)))

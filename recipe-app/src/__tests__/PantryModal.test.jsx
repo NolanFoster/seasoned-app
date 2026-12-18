@@ -176,4 +176,30 @@ describe('PantryModal', () => {
     expect(screen.queryByText('Scan a pantry photo')).not.toBeInTheDocument()
     expect(screen.getByText('Scan a barcode')).toBeInTheDocument()
   })
+
+  test('Add leftovers skips sub-section headers and preserves structured ingredient quantities', async () => {
+    const onAdd = jest.fn().mockResolvedValue({})
+    render(<PantryModal
+      {...baseProps}
+      onAdd={onAdd}
+      activeRecipe={{
+        name: 'Tofu Bowl',
+        ingredients: [
+          'For the sauce:',
+          { isHeader: true, label: 'Base' },
+          '### Garnish',
+          { quantity: 2, unit: 'tbsp', name: 'soy sauce' },
+          { amount: 1, unit: 'cup', ingredient: 'brown rice' },
+          { text: '1/2 cup oats' },
+        ],
+      }}
+    />)
+
+    fireEvent.click(screen.getByRole('button', { name: /Add leftovers from/ }))
+    await waitFor(() => expect(screen.getByText('3 ingredients added to your pantry.')).toBeInTheDocument())
+    expect(onAdd).toHaveBeenCalledTimes(3)
+    expect(onAdd).toHaveBeenNthCalledWith(1, { name: 'soy sauce', quantity: 2, unit: 'tbsp', location: 'pantry' })
+    expect(onAdd).toHaveBeenNthCalledWith(2, { name: 'brown rice', quantity: 1, unit: 'cup', location: 'pantry' })
+    expect(onAdd).toHaveBeenNthCalledWith(3, { name: 'oats', quantity: 0.5, unit: 'cup', location: 'pantry' })
+  })
 })

@@ -605,4 +605,39 @@ describe('grocery modal a11y', () => {
     expect(screen.getByRole('status')).toHaveTextContent(/saved locally/i);
     Object.defineProperty(window.navigator, 'onLine', { value: originalOnline, configurable: true });
   });
+
+  it('preserves structured object ingredients and skips section headers in aggregateIngredients and flattenIngredients', () => {
+    const structuredPlan = {
+      '2024-01-15': {
+        dinner: [
+          {
+            id: 'r-struct',
+            name: 'Stir Fry',
+            ingredients: [
+              'For the sauce:',
+              { isHeader: true, label: 'Protein' },
+              { quantity: 2, unit: 'tbsp', name: 'soy sauce' },
+              { amount: 1, unit: 'lb', ingredient: 'tofu' },
+              { text: '2 cloves garlic' },
+              { raw: '1 tsp sesame oil' },
+              {},
+            ],
+          },
+        ],
+      },
+    };
+    const aggregated = aggregateIngredients(structuredPlan, []);
+    expect(aggregated.map((item) => item.ingredient)).toEqual([
+      '2 tbsp soy sauce',
+      '1 lb tofu',
+      '2 cloves garlic',
+      '1 tsp sesame oil',
+    ]);
+    expect(flattenIngredients(structuredPlan, [])).toEqual([
+      '2 tbsp soy sauce',
+      '1 lb tofu',
+      '2 cloves garlic',
+      '1 tsp sesame oil',
+    ]);
+  });
 });

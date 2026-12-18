@@ -5,6 +5,7 @@ import useNaturalVoice from './useNaturalVoice.js'
 import RecipeCardDisplay, { AllergenSafetyNotice, ProcessSafetyNotice } from './RecipeCardDisplay.jsx'
 import UncertaintyBanner from './UncertaintyBanner.jsx'
 import { buildPantryDepletionPlan } from '../../shared/pantry-planning.js'
+import { formatIngredientLine, parseIngredientHeader } from '../../shared/ingredient-sections.js'
 import { getNavigatorSteps } from '../../shared/recipe-process-graph.js'
 import { inferStepVisionHint, formatVisionFeedback } from '../../shared/vision-coach.js'
 import { detectEquipmentConflicts, normalizeMultiDishSession } from '../../shared/multi-dish.js'
@@ -19,19 +20,20 @@ import {
 
 // ── Normalization helpers ─────────────────────────────────────────────────────
 
-function normalizeIngredients(ingredients) {
+function normalizeIngredientEntries(ingredients) {
   if (!Array.isArray(ingredients)) return []
-  return ingredients.map((ing) => {
-    if (typeof ing === 'string') return ing
-    if (ing && typeof ing === 'object') {
-      const name = ing.name || ing.ingredient || ing.text || ''
-      const amount = ing.quantity ?? ing.amount
-      const unit = ing.unit || ''
-      if (amount !== undefined && amount !== null && amount !== '') return [amount, unit, name].filter(Boolean).join(' ')
-      return name || JSON.stringify(ing)
-    }
-    return String(ing)
+  const entries = []
+  ingredients.forEach((ing, sourceIndex) => {
+    if (ing === null || ing === undefined) return
+    if (parseIngredientHeader(ing)) return
+    const text = formatIngredientLine(ing).trim()
+    if (text) entries.push({ text, sourceIndex })
   })
+  return entries
+}
+
+function normalizeIngredients(ingredients) {
+  return normalizeIngredientEntries(ingredients).map((entry) => entry.text)
 }
 
 function normalizeInstructions(instructions) {
@@ -333,7 +335,7 @@ function formatTime(secs) {
 
 // ── Component ─────────────────────────────────────────────────────────────────
 
-function matchGraphIngredients(graph, graphSteps, ingredients, stepIndex, fallbackText) {
+function matchGraphIngredients(graph, graphSteps, ingredients, stepIndex, fallbackText, sourceIndices = null) {
   const graphStep = graphSteps[stepIndex]
   if (!graphStep || !Array.isArray(graphStep.ingredientRefs) || graphStep.ingredientRefs.length === 0) {
     return matchIngredientsToStep(ingredients, fallbackText)
@@ -342,9 +344,10 @@ function matchGraphIngredients(graph, graphSteps, ingredients, stepIndex, fallba
   const refs = new Set(graphStep.ingredientRefs)
   const graphIngredients = graphStep.ingredients || []
   return ingredients.map((text, index) => {
+    const originalIndex = Array.isArray(sourceIndices) ? sourceIndices[index] : index
     const relevant = graphIngredients.some((ingredient) => (
       refs.has(ingredient.id) && (
-        ingredient.sourceIndex === index
+        ingredient.sourceIndex === originalIndex
         || ingredient.line === text
         || ingredient.name === text
         || (ingredient.name && text.toLocaleLowerCase().includes(ingredient.name.toLocaleLowerCase()))
@@ -374,7 +377,9 @@ export default function CookingNavigator({
 
   const activeDish = dishes[activeDishIndex] || dishes[0]
   const processGraphFeatureEnabled = useFlag('recipe-process-graph-v1')
-  const ingredients = normalizeIngredients(activeDish.ingredients)
+  const ingredientEntries = normalizeIngredientEntries(activeDish.ingredients)
+  const ingredients = ingredientEntries.map((entry) => entry.text)
+  const ingredientSourceIndices = ingredientEntries.map((entry) => entry.sourceIndex)
   // The API emits processGraph only for the server rollout, and the client
   // flag independently gates consumption. Legacy recipes retain the existing
   // text matcher and never pay a migration cost in the browser.
@@ -392,6 +397,7 @@ export default function CookingNavigator({
     ingredients,
     stepIndex,
     fallbackText,
+    ingredientSourceIndices,
   )
   const hardAllergens = activeDish.appliedConstraints?.hardAllergens
     || activeDish.appliedConstraints?.hard_allergens
@@ -429,8 +435,8 @@ export default function CookingNavigator({
   const [ingredientTrackers, setIngredientTrackers] = useState(() => {
     return dishes.map((d) =>
       createIngredientStateTracker({
-        recipe: d,
-        ingredients: d.ingredients,
+        recipe: { ...d, ingredients: normalizeIngredients(d.ingredients) },
+        ingredients: normalizeIngredients(d.ingredients),
         steps: d.instructions,
         equipment: extractEquipment(normalizeInstructions(d.instructions)),
       })
