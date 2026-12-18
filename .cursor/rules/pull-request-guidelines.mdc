@@ -1,63 +1,77 @@
+---
+name: Pull Request Guidelines
+glob: "**/*"
+priority: 1
+type: always
+---
+
 ## Pull Request Best Practices
 
-When creating pull requests, follow these guidelines to maintain a clean and focused codebase:
+Make each PR easy to understand and safe to review. Prefer a small, focused change with a clear purpose. Use the repository's `.github/PULL_REQUEST_TEMPLATE.md` so reviewers can see the intent, review focus, risks, and test evidence at a glance.
 
 ### Files to Exclude from Pull Requests
 
 #### 1. Documentation Files
-- **NEVER** include `.md` (Markdown) files in pull requests unless they are:
-  - Critical API documentation that is part of the codebase
-  - README files specifically requested by the project maintainers
-  - Part of the application's functionality (e.g., content served by the app)
+
+Do not add unrelated or one-off Markdown files to a PR. Include maintained documentation, agent skills/rules, or a PR template when the task or project requires them, and put them in the existing project location. Explain their purpose in the PR summary.
 
 #### 2. One-Time Operation Scripts
-- **EXCLUDE** all temporary or one-time scripts such as:
-  - Data migration scripts that have already been run
-  - Database seed scripts for development
-  - Temporary debugging or analysis scripts
-  - Quick fix scripts that won't be reused
-  - Personal utility scripts
+
+Exclude temporary or one-time scripts, including:
+- Data migration scripts that have already been run
+- Database seed scripts for development
+- Temporary debugging or analysis scripts
+- Quick-fix scripts that will not be reused
+- Personal utility scripts
 
 ### What Should Be in a Pull Request
 
-Focus your pull requests on:
-- Source code changes that implement features or fix bugs
-- Configuration files necessary for the application
-- Test files that validate the changes
-- Dependencies updates in package files
-- CI/CD workflow updates (only if part of the feature)
+Focus PRs on source changes, necessary configuration, tests, dependencies, and CI/CD updates that support the change. Include only documentation that is maintained or explicitly requested. Keep the patch focused; exclude generated artifacts, debug output, personal notes, and unrelated formatting.
 
 ### Handling Temporary Files
 
-If you need temporary scripts or documentation during development:
-1. Add them to `.gitignore` before creating them
-2. Use a dedicated `temp/` or `scripts/temp/` directory that's gitignored
-3. Document their purpose in PR comments if they're needed for review
-4. Delete them before finalizing the PR
+If temporary scripts or documentation are needed during development:
+1. Add them to `.gitignore` before creating them.
+2. Use a dedicated `temp/` or `scripts/temp/` directory that's gitignored.
+3. Document temporary evidence in the PR only when reviewers need it.
+4. Delete temporary files before finalizing the PR.
 
-### Documentation Strategy
+### Review-Ready Description
 
-Instead of adding .md files to PRs:
-1. Use PR description to document changes thoroughly
-2. Add inline code comments for complex logic
-3. Update existing documentation in separate PRs
-4. Use commit messages to explain the "why" behind changes
+- Open with the problem or goal, what changed, and user/operational impact.
+- Identify the important files or review order and the feedback reviewers should focus on.
+- State migration, deployment, configuration, risks, rollout/rollback, limitations, and unresolved questions.
+- Link the motivating issue or discussion when available; use a closing keyword only when the PR fully resolves it.
+- Self-review the final diff for scope, secrets, generated files, and accidental changes.
+
+### Test Matrix
+
+Use the template's compact table to report unit, integration, build, local run/smoke, browser/E2E, and applicable accessibility/responsive levels separately. List the exact command or environment and an observed outcome. Use `PASS`, `FAIL`, or `NOT RUN — reason`; a skipped command is never a pass. Choose package-specific commands from its `package.json`, local instructions, and `.github/workflows/`. There is no single root test/build command that validates every Seasoned app and worker. For the frontend, `recipe-app/package.json` currently provides `npm test -- --runInBand`, `npm run build`, and `npm run dev`; confirm the package's current scripts and use the appropriate worker/shared package's tests for other paths. Link the latest CI run and update the matrix after each fix.
+
+### UI Screenshots and Accessibility
+
+For any visible UI or interaction change, include genuine before/after screenshots in the PR body or a supported GitHub artifact. Keep route, sample state, theme, zoom, and CSS-pixel viewport consistent; include desktop and narrow/mobile views when responsive behavior changes. Label each image with alt text/captions and tell reviewers what to compare. If a baseline cannot be reproduced, include the after image and explain why. Mask private, personal, or secret data. For no visible UI change, state “Not applicable — no visible UI change.” Screenshots are visual evidence, not a substitute for functional tests, keyboard checks, or accessibility review.
+
+### After Opening the PR
+
+Check CI results and review threads/comments. Investigate actionable failures and feedback, make focused fixes, rerun relevant tests/build/local smoke, and reply with the fix and evidence. Ask rather than guessing when a comment requires a product decision. Do not dismiss blocking feedback without a fix or maintainer-accepted rationale. Never merge unless explicitly authorized; when authorized, first confirm required checks are green and blocking comments are resolved.
 
 ### Pre-PR Checklist
 
-Before creating a pull request:
-- [ ] Remove all `.md` files unless explicitly required
-- [ ] Delete one-time scripts and temporary files
-- [ ] Ensure `.gitignore` excludes temporary directories
-- [ ] Verify only production code is included
-- [ ] Check that no debug logs or personal notes are committed
+- [ ] The PR is focused and the title/summary explain the change and why it matters.
+- [ ] Important files, reviewer focus, and risk/rollout notes are clear.
+- [ ] Tests and checks are accurately recorded in the verification table; unrun levels have reasons.
+- [ ] No temporary scripts, generated artifacts, debug output, private data, or unrelated files remain.
+- [ ] UI changes include comparable screenshots and relevant keyboard/accessibility and responsive checks.
+- [ ] CI status and actionable review feedback have been checked after opening the PR.
 
 ### Exception Process
 
-If you absolutely must include documentation or scripts:
-1. Justify in the PR description why it's necessary
-2. Get explicit approval from maintainers
-3. Ensure they're placed in appropriate directories
-4. Consider if they should be in a separate PR
+If documentation or a script is needed, explain why it is part of the requested deliverable, keep it in the appropriate maintained location, and get maintainer approval when the change is outside the explicit task scope.
 
-Remember: **Keep PRs focused on the code that will run in production!**
+## Sources
+
+- [GitHub: Helping others review your changes](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/getting-started/helping-others-review-your-changes)
+- [GitHub: Creating a pull request template](https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/creating-a-pull-request-template-for-your-repository)
+- [GitHub: Pull request artifacts](https://docs.github.com/en/pull-requests/reference/pull-request-artifacts)
+- [Playwright: Screenshots](https://playwright.dev/docs/screenshots)
