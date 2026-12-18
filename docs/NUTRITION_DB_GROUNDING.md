@@ -78,6 +78,12 @@ Recommended rollout:
 3. Dogfood with the flag enabled and show source/coverage badges.
 4. Enable by environment only after evaluation and safety review pass.
 
+## Household measures
+
+The opt-in household-measure resolver uses exact, versioned food/form/unit rows and abstains on unsupported
+measures. See [Household measure grams v1](./HOUSEHOLD_MEASURE_GRAMS.md) for its static table, rollout modes,
+and fixture expectations.
+
 ## Updating the database
 
 When the provider's source snapshot changes:

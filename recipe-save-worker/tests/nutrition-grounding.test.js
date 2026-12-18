@@ -69,6 +69,59 @@ describe('recipe-save nutrition grounding rollout', () => {
     expect(global.fetch).toHaveBeenCalledTimes(1);
   });
 
+  test('persists measure abstention and removes stale nutrition when measure mode is on', async () => {
+    const env = {
+      FDC_API_KEY: 'test-key',
+      NUTRITION_DB_GROUNDING_V1: 'true',
+      HOUSEHOLD_MEASURE_GRAMS_V1: 'on'
+    };
+    const saver = new RecipeSaver({ id: { toString: () => 'test-state' } }, env);
+    const recipe = {
+      id: 'recipe-unlocked-measure',
+      nutrition: { calories: '999' },
+      ingredients: ['1 cup unknown herb']
+    };
+
+    const result = await saver.calculateAndAddNutrition(recipe);
+
+    expect(result).not.toHaveProperty('nutrition');
+    expect(result.nutritionProvenance).toMatchObject({
+      coverage_pct: 0,
+      uncertain_ingredients: [
+        { index: 0, name: 'unknown herb', reason: 'measure_unlocked' }
+      ]
+    });
+  });
+
+  test('logs household measure shadow decisions without changing grounded nutrition', async () => {
+    const env = {
+      FDC_API_KEY: 'test-key',
+      NUTRITION_DB_GROUNDING_V1: 'true',
+      HOUSEHOLD_MEASURE_GRAMS_V1: 'shadow'
+    };
+    const saver = new RecipeSaver({ id: { toString: () => 'test-state' } }, env);
+    const recipe = {
+      id: 'recipe-measure-shadow',
+      ingredients: ['100 g apple']
+    };
+
+    const result = await saver.calculateAndAddNutrition(recipe, 'req-measure-shadow');
+
+    expect(result.nutrition.calories).toBe('52');
+    const shadowLog = console.log.mock.calls
+      .map(([entry]) => JSON.parse(entry))
+      .find((entry) => entry.message === 'Household measure shadow decision');
+    expect(shadowLog).toMatchObject({
+      requestId: 'req-measure-shadow',
+      recipeId: 'recipe-measure-shadow',
+      worker: 'recipe-save-worker',
+      rawName: '100 g apple',
+      canonicalId: '123',
+      legacyGrams: 100,
+      decision: 'mass'
+    });
+  });
+
   test('persists entities and links a grounding hit without a second lookup', async () => {
     const env = {
       FDC_API_KEY: 'test-key',
@@ -175,4 +228,63 @@ test('uses the opt-in injected AI sampler and namespaced KV cache for eligible m
     expect.any(String),
     { expirationTtl: 90 * 24 * 60 * 60 }
   );
+});
+
+test('queues a composition gap fill abstention for human review', async () => {
+  const sampleByField = {
+    calories: 350,
+    proteinContent: 40,
+    carbohydrateContent: 40,
+    fatContent: 30,
+    saturatedFatContent: 10,
+    sugarContent: 10,
+    sodiumContent: 100,
+    fiberContent: 5
+  };
+  const kv = {
+    get: vi.fn(async () => null),
+    put: vi.fn(async () => undefined)
+  };
+  const env = {
+    FDC_API_KEY: 'test-key',
+    NUTRITION_DB_GROUNDING_V1: 'true',
+    COMPOSITION_GAP_FILL_V1: 'on',
+    RECIPE_STORAGE: kv,
+    AI: {
+      run: vi.fn(async (_model, options) => {
+        const { field } = JSON.parse(options.messages[1].content);
+        return { response: JSON.stringify({ value: sampleByField[field] }) };
+      })
+    }
+  };
+  global.fetch = vi.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({ foods: [] })
+  });
+  const saver = new RecipeSaver({ id: { toString: () => 'test-state' } }, env);
+  const recipe = {
+    id: 'recipe-review-queue',
+    ingredients: [{ name: 'mystery blend', quantity: 100, unit: 'g' }]
+  };
+
+  const result = await saver.calculateAndAddNutrition(recipe);
+
+  expect(result).not.toHaveProperty('nutrition');
+  expect(env.AI.run).toHaveBeenCalledTimes(40);
+  const reviewWrite = kv.put.mock.calls.find(([key]) =>
+    key.startsWith('composition-gap-fill-review:v1:')
+  );
+  expect(reviewWrite).toBeDefined();
+  expect(JSON.parse(reviewWrite[1])).toMatchObject({
+    input: {
+      name: 'mystery blend',
+      form: 'as listed',
+      missReason: 'unmatched'
+    },
+    reason: 'atwater_bounds',
+    record: {
+      candidateNutrientsPer100g: sampleByField
+    }
+  });
+  expect(reviewWrite[2]).toEqual({ expirationTtl: 30 * 24 * 60 * 60 });
 });
