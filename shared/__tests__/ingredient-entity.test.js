@@ -217,6 +217,29 @@ describe('computable ingredient entities', () => {
     });
   });
 
+  it('preserves raw lines and model gram notes in grounding inputs', () => {
+    const lines = [{
+      name: 'all-purpose flour',
+      quantity: 1,
+      unit: 'cup',
+      grams: 120,
+      weightGrams: 121,
+      modelGrams: 122,
+      raw: '1 cup all-purpose flour (120 g)'
+    }];
+    const entities = parseIngredientEntities(lines);
+    const [groundingInput] = prepareGroundingIngredients(lines, entities);
+
+    expect(groundingInput).toMatchObject({
+      quantity: 1,
+      unit: 'cup',
+      grams: 120,
+      weightGrams: 121,
+      modelGrams: 122,
+      raw: '1 cup all-purpose flour (120 g)'
+    });
+  });
+
   it('does not let category classification bypass the allergen graph', () => {
     const peanutButter = parseOne('1 tbsp peanut butter');
     expect(peanutButter.category.id).toBe('legume');

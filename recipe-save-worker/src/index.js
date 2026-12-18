@@ -3,6 +3,7 @@
 
 import { compressData, generateRecipeId, decompressData } from '../../shared/kv-storage.js';
 import { calculateNutritionalFacts, extractServingsFromYield } from '../../shared/nutrition-calculator.js';
+import { getHouseholdMeasureGramsMode } from '../../shared/household-measure-v1.js';
 import { refreshUncertaintyNutrition } from '../../shared/uncertainty.js';
 import {
   getIngredientEntityMode,
@@ -1325,6 +1326,7 @@ export class RecipeSaver {
       // repeating work for an already-grounded record.
       const groundingEnabled = isNutritionGroundingEnabled(this.env);
       const compositionGapFillMode = getCompositionGapFillMode(this.env);
+      const householdMeasureMode = getHouseholdMeasureGramsMode(this.env);
       const hasNutrition = recipe.nutrition && Object.keys(recipe.nutrition).length > 0;
       const existingProvenance = recipe.nutritionProvenance;
       const alreadyGrounded = existingProvenance?.schemaVersion === 'NutritionGroundingV1'
@@ -1411,7 +1413,13 @@ export class RecipeSaver {
           servings,
           coverageThreshold: this.env.NUTRITION_DB_COVERAGE_THRESHOLD,
           compositionGapFillFlag: compositionGapFillMode,
-          compositionGapFill
+          compositionGapFill,
+          householdMeasureGramsFlag: householdMeasureMode,
+          measureLogger: (event) => log(
+            'info',
+            'Household measure shadow decision',
+            { requestId, recipeId: recipe.id, ...event }
+          )
         });
         if (nutritionResult.success && nutritionResult.nutrition) {
           recipe.nutrition = nutritionResult.nutrition;
@@ -1426,6 +1434,11 @@ export class RecipeSaver {
                 : {}
             }).recipe;
           }
+        } else if (householdMeasureMode === 'on') {
+          if (nutritionResult.nutritionProvenance) {
+            recipe.nutritionProvenance = nutritionResult.nutritionProvenance;
+          }
+          delete recipe.nutrition;
         }
       } else {
         nutritionResult = await calculateNutritionalFacts(

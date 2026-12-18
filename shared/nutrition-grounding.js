@@ -20,6 +20,10 @@ import {
   fillCompositionGap,
   getCompositionGapFillMode
 } from './composition-gap-fill.js';
+import {
+  getHouseholdMeasureGramsMode,
+  resolveMeasureGrams
+} from './household-measure-v1.js';
 
 export const NUTRITION_GROUNDING_VERSION = 'NutritionGroundingV1';
 export const NUTRITION_GROUNDING_FLAG = 'nutrition_db_grounding_v1';
@@ -287,6 +291,65 @@ function uniqueValues(items) {
   return [...new Set(items.filter((item) => typeof item === 'string' && item))];
 }
 
+function originalIngredientName(ingredient, fallbackName) {
+  if (typeof ingredient === 'string') return normalizedName(ingredient);
+  if (ingredient && typeof ingredient === 'object' && !Array.isArray(ingredient)) {
+    const raw = normalizedName(ingredient.raw || ingredient.label || ingredient.text);
+    if (raw) return raw;
+    const name = normalizedName(ingredient.name || ingredient.ingredient || ingredient.item);
+    const quantity = ingredient.quantity ?? ingredient.amount ?? ingredient.value;
+    const rawUnit = normalizedName(ingredient.unit || ingredient.measure);
+    const unit = rawUnit === 'unit' ? '' : rawUnit;
+    return [quantity, unit, name].filter((part) => part !== undefined && part !== null && part !== '').join(' ')
+      || fallbackName;
+  }
+  return fallbackName;
+}
+
+function resolveEntryMeasure(entry, originalIngredient, candidate) {
+  return resolveMeasureGrams({
+    canonicalId: candidate?.foodCode ?? null,
+    form: originalIngredient?.form ?? originalIngredient?.preparation ?? 'as_listed',
+    quantity: entry.quantity,
+    unit: entry.unit,
+    rawLine: originalIngredientName(originalIngredient, entry.name),
+    grams: originalIngredient?.grams,
+    weightGrams: originalIngredient?.weightGrams,
+    modelGrams: originalIngredient?.modelGrams
+  });
+}
+
+function logHouseholdMeasureShadow({
+  entry,
+  originalIngredient,
+  candidate,
+  measure,
+  logger
+}) {
+  if (typeof logger !== 'function') return;
+  let legacyGrams = null;
+  try {
+    legacyGrams = UnitConverter.convertToGrams(entry.quantity, entry.unit, entry.name);
+  } catch {
+    // The diagnostic path must not change whether the legacy path succeeds.
+  }
+  const event = {
+    index: entry.index,
+    unit: entry.unit,
+    rawName: originalIngredientName(originalIngredient, entry.name),
+    canonicalId: candidate?.foodCode ?? null,
+    matchedRowId: measure.row_id ?? null,
+    legacyGrams: Number.isFinite(legacyGrams) ? roundNumber(legacyGrams, 2) : null,
+    decision: measure.measure_basis === 'measure_unlocked' ? 'measure_unlocked' : measure.measure_basis
+  };
+  try {
+    const result = logger(event);
+    if (result && typeof result.catch === 'function') result.catch(() => {});
+  } catch {
+    // Shadow telemetry is best effort and must never block nutrition grounding.
+  }
+}
+
 /**
  * Ground ingredients and recompute per-serving nutrition from provider data.
  * Unknown or low-confidence ingredients are never assigned invented nutrient
@@ -299,7 +362,9 @@ export async function groundRecipeNutrition(ingredients, {
   minimumConfidence = 0.8,
   aggregator = new NutritionAggregator(),
   compositionGapFill = null,
-  compositionGapFillFlag = undefined
+  compositionGapFillFlag = undefined,
+  householdMeasureGramsFlag = undefined,
+  measureLogger = null
 } = {}) {
   assertNutritionGroundingProvider(provider);
   if (!Array.isArray(ingredients) || ingredients.length === 0) {
@@ -309,6 +374,7 @@ export async function groundRecipeNutrition(ingredients, {
   const normalizedServings = extractServingsFromYield(servings) || 1;
   const threshold = Math.max(0, Math.min(100, finiteNumber(coverageThreshold) ?? DEFAULT_NUTRITION_COVERAGE_THRESHOLD));
   const confidenceFloor = Math.max(0, Math.min(1, finiteNumber(minimumConfidence) ?? 0.8));
+  const householdMeasureMode = getHouseholdMeasureGramsMode(householdMeasureGramsFlag);
   const entries = ingredients.map(normalizeGroundingIngredient);
   const groundedNutrition = [];
   const groundedIngredients = [];
@@ -317,6 +383,16 @@ export async function groundRecipeNutrition(ingredients, {
 
   for (const entry of entries) {
     if (!entry.valid) {
+      if (householdMeasureMode === 'shadow') {
+        const measure = resolveEntryMeasure(entry, ingredients[entry.index], null);
+        logHouseholdMeasureShadow({
+          entry,
+          originalIngredient: ingredients[entry.index],
+          candidate: null,
+          measure,
+          logger: measureLogger
+        });
+      }
       uncertainIngredients.push({
         index: entry.index,
         name: entry.name || `ingredient_${entry.index + 1}`,
@@ -325,6 +401,22 @@ export async function groundRecipeNutrition(ingredients, {
       continue;
     }
     if (entry.quantityEstimated) {
+      const measure = householdMeasureMode === 'off'
+        ? null
+        : resolveEntryMeasure(entry, ingredients[entry.index], null);
+      if (householdMeasureMode === 'shadow') {
+        logHouseholdMeasureShadow({
+          entry,
+          originalIngredient: ingredients[entry.index],
+          candidate: null,
+          measure,
+          logger: measureLogger
+        });
+      }
+      if (householdMeasureMode === 'on' && measure.measure_basis === 'measure_unlocked') {
+        uncertainIngredients.push({ index: entry.index, name: entry.name, reason: 'measure_unlocked' });
+        continue;
+      }
       uncertainIngredients.push({ index: entry.index, name: entry.name, reason: 'ambiguous_quantity' });
       continue;
     }
@@ -333,6 +425,22 @@ export async function groundRecipeNutrition(ingredients, {
     try {
       candidates = await provider.resolveIngredient(entry);
     } catch {
+      const measure = householdMeasureMode === 'off'
+        ? null
+        : resolveEntryMeasure(entry, ingredients[entry.index], null);
+      if (householdMeasureMode === 'shadow') {
+        logHouseholdMeasureShadow({
+          entry,
+          originalIngredient: ingredients[entry.index],
+          candidate: null,
+          measure,
+          logger: measureLogger
+        });
+      }
+      if (householdMeasureMode === 'on' && measure.measure_basis === 'measure_unlocked') {
+        uncertainIngredients.push({ index: entry.index, name: entry.name, reason: 'measure_unlocked' });
+        continue;
+      }
       uncertainIngredients.push({
         index: entry.index,
         name: entry.name,
@@ -344,6 +452,7 @@ export async function groundRecipeNutrition(ingredients, {
         form: String(ingredients[entry.index]?.form || ingredients[entry.index]?.preparation || 'as listed'),
         quantity: entry.quantity,
         unit: entry.unit,
+        ...(householdMeasureMode === 'on' ? { weightGrams: measure.grams } : {}),
         missReason: 'provider_error'
       });
       continue;
@@ -353,22 +462,49 @@ export async function groundRecipeNutrition(ingredients, {
       .map((candidate) => normalizeGroundingCandidate(candidate))
       .filter(Boolean);
     const candidate = selectCandidate(candidateList, confidenceFloor);
+    const measure = householdMeasureMode === 'off'
+      ? null
+      : resolveEntryMeasure(entry, ingredients[entry.index], candidate);
+    if (householdMeasureMode === 'shadow') {
+      logHouseholdMeasureShadow({
+        entry,
+        originalIngredient: ingredients[entry.index],
+        candidate,
+        measure,
+        logger: measureLogger
+      });
+    }
     if (!candidate) {
-      uncertainIngredients.push({ index: entry.index, name: entry.name, reason: 'no_confident_match' });
+      const measureUnlocked = householdMeasureMode === 'on'
+        && measure.measure_basis === 'measure_unlocked';
+      uncertainIngredients.push({
+        index: entry.index,
+        name: entry.name,
+        reason: measureUnlocked ? 'measure_unlocked' : 'no_confident_match'
+      });
+      if (measureUnlocked) continue;
       fillableMisses.push({
         index: entry.index,
         name: entry.name,
         form: String(ingredients[entry.index]?.form || ingredients[entry.index]?.preparation || 'as listed'),
         quantity: entry.quantity,
         unit: entry.unit,
+        ...(householdMeasureMode === 'on' ? { weightGrams: measure.grams } : {}),
         missReason: candidateList.length > 0 ? 'low_confidence' : 'unmatched'
       });
       continue;
     }
 
+    if (householdMeasureMode === 'on' && measure.measure_basis === 'measure_unlocked') {
+      uncertainIngredients.push({ index: entry.index, name: entry.name, reason: 'measure_unlocked' });
+      continue;
+    }
+
     let weightGrams;
     try {
-      weightGrams = UnitConverter.convertToGrams(entry.quantity, entry.unit, entry.name);
+      weightGrams = householdMeasureMode === 'on'
+        ? measure.grams
+        : UnitConverter.convertToGrams(entry.quantity, entry.unit, entry.name);
     } catch {
       // A returned database hit with an unconvertible quantity is still not a
       // composition miss. Keep the row visible rather than sampling a value.
@@ -383,6 +519,12 @@ export async function groundRecipeNutrition(ingredients, {
       foodName: candidate.foodName,
       confidence: candidate.confidence,
       weightGrams: roundNumber(weightGrams, 2),
+      ...(householdMeasureMode === 'on'
+        ? {
+            measure_basis: measure.measure_basis,
+            ...(measure.table_version ? { table_version: measure.table_version } : {})
+          }
+        : {}),
       source: candidate.source,
       dbVersion: candidate.dbVersion
     });
@@ -407,7 +549,9 @@ export async function groundRecipeNutrition(ingredients, {
       if (fillResult.attempted) fillAttemptCount += 1;
       if (mode === 'shadow') continue;
       if (fillResult.status === 'admitted' && fillResult.nutrientsPer100g) {
-        const weightGrams = UnitConverter.convertToGrams(miss.quantity, miss.unit, miss.name);
+        const weightGrams = householdMeasureMode === 'on'
+          ? miss.weightGrams
+          : UnitConverter.convertToGrams(miss.quantity, miss.unit, miss.name);
         const scaled = scaleNutrients(fillResult.nutrientsPer100g, weightGrams);
         filledIngredients.push({
           index: miss.index,
@@ -450,12 +594,14 @@ export async function groundRecipeNutrition(ingredients, {
     coverage_pct: coveragePct,
     estimated: coveragePct < threshold || filledIngredients.length > 0,
     uncertain_ingredients: displayedUncertainIngredients,
-    grounded_ingredients: groundedIngredients.map(({ index, name, foodCode, foodName, confidence }) => ({
-      index,
-      name,
-      foodCode,
-      foodName,
-      confidence
+    grounded_ingredients: groundedIngredients.map((ingredient) => ({
+      index: ingredient.index,
+      name: ingredient.name,
+      foodCode: ingredient.foodCode,
+      foodName: ingredient.foodName,
+      confidence: ingredient.confidence,
+      ...(ingredient.measure_basis ? { measure_basis: ingredient.measure_basis } : {}),
+      ...(ingredient.table_version ? { table_version: ingredient.table_version } : {})
     }))
   };
 

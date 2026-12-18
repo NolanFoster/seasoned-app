@@ -18,6 +18,7 @@
     "./food-process-safety": "./food-process-safety.js",
     "./pantry-planning": "./pantry-planning.js",
     "./nutrition-grounding": "./nutrition-grounding.js",
+    "./household-measure-v1": "./household-measure-v1.js",
     "./ingredient-state": "./ingredient-state.js",
     "./uncertainty": "./uncertainty.js",
     "./recipe-process-graph": "./recipe-process-graph.js",

@@ -69,6 +69,30 @@ describe('recipe-save nutrition grounding rollout', () => {
     expect(global.fetch).toHaveBeenCalledTimes(1);
   });
 
+  test('persists measure abstention and removes stale nutrition when measure mode is on', async () => {
+    const env = {
+      FDC_API_KEY: 'test-key',
+      NUTRITION_DB_GROUNDING_V1: 'true',
+      HOUSEHOLD_MEASURE_GRAMS_V1: 'on'
+    };
+    const saver = new RecipeSaver({ id: { toString: () => 'test-state' } }, env);
+    const recipe = {
+      id: 'recipe-unlocked-measure',
+      nutrition: { calories: '999' },
+      ingredients: ['1 cup unknown herb']
+    };
+
+    const result = await saver.calculateAndAddNutrition(recipe);
+
+    expect(result).not.toHaveProperty('nutrition');
+    expect(result.nutritionProvenance).toMatchObject({
+      coverage_pct: 0,
+      uncertain_ingredients: [
+        { index: 0, name: 'unknown herb', reason: 'measure_unlocked' }
+      ]
+    });
+  });
+
   test('persists entities and links a grounding hit without a second lookup', async () => {
     const env = {
       FDC_API_KEY: 'test-key',

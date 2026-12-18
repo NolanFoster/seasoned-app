@@ -621,6 +621,9 @@ export function prepareGroundingIngredients(ingredients, entities) {
     const prepared = { name: attributes.name, quantity: attributes.quantity, unit: attributes.unit };
     if (typeof ingredient?.form === 'string') prepared.form = ingredient.form;
     if (typeof ingredient?.preparation === 'string') prepared.preparation = ingredient.preparation;
+    for (const field of ['raw', 'grams', 'weightGrams', 'modelGrams']) {
+      if (Object.hasOwn(ingredient, field)) prepared[field] = ingredient[field];
+    }
     return prepared;
   });
 }
