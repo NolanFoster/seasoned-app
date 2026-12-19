@@ -46,7 +46,7 @@ The user's downstream token is sent only to `user-management-worker`. Recipe and
 | Area | Tool | Notes |
 |---|---|---|
 | Pantry | `pantry_list` | Filter by location, name, or expiring within N days |
-| | `pantry_add_items` | Merges into a matching item (same name, unit, location) unless `merge: false` |
+| | `pantry_add_items` | Merges into a matching item (same name, unit, location) unless `merge: false`. Names, unit spelling and the default location are normalized exactly as in the app (shared `user-management-worker/src/services/pantry-normalize.ts`) |
 | | `pantry_update_item` | Edit fields or clear nullable fields with `clear_fields` |
 | | `pantry_delete_item` | Remove an item added by mistake without writing a ledger event |
 | | `pantry_plan_for_recipe` | Match recipe ingredients to pantry (with unit conversion & scaling) into ready-to-confirm usage lines |
