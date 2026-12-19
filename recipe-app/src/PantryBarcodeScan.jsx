@@ -1,4 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  isValidExplicitLocation,
+  normalizePantryName,
+  normalizePantryUnit,
+} from './pantryNormalize.js'
 
 const LOCATIONS = ['fridge', 'freezer', 'pantry', 'other']
 const LOCATION_LABELS = {
@@ -17,11 +22,11 @@ export function normalizeBarcodeInput(raw) {
 function draftFromProduct(product, fallbackBarcode = '') {
   return {
     barcode: product?.barcode || fallbackBarcode,
-    name: product?.name || '',
+    name: normalizePantryName(product?.name || ''),
     brand: product?.brand || '',
     quantity: product?.quantity === null || product?.quantity === undefined ? '' : String(product.quantity),
-    unit: product?.unit || '',
-    location: LOCATIONS.includes(product?.location) ? product.location : 'pantry',
+    unit: normalizePantryUnit(product?.unit) || '',
+    location: LOCATIONS.includes(product?.location) ? product.location : 'auto',
     expiresOn: '',
     imageUrl: product?.imageUrl || '',
     found: Boolean(product),
@@ -215,7 +220,7 @@ export default function PantryBarcodeScan({ open, onLookup, onAdd, onClose }) {
   async function handleAddDraft(event) {
     event.preventDefault()
     if (!draft) return
-    const name = draft.name.trim()
+    const name = normalizePantryName(draft.name)
     if (!name) {
       setStatus('Enter an ingredient name before adding.')
       return
@@ -223,14 +228,17 @@ export default function PantryBarcodeScan({ open, onLookup, onAdd, onClose }) {
     setSaving(true)
     setStatus(`Adding ${name}…`)
     try {
-      await onAdd({
+      const payload = {
         name,
         quantity: draft.quantity === '' ? null : Number(draft.quantity),
-        unit: draft.unit.trim() || null,
-        location: draft.location,
+        unit: normalizePantryUnit(draft.unit),
         expiresOn: draft.expiresOn || null,
         tags: [],
-      })
+      }
+      if (isValidExplicitLocation(draft.location)) {
+        payload.location = draft.location.trim().toLowerCase()
+      }
+      await onAdd(payload)
       setAddedCount((count) => count + 1)
       setDraft(null)
       setManualCode('')
@@ -359,6 +367,7 @@ export default function PantryBarcodeScan({ open, onLookup, onAdd, onClose }) {
                 onChange={(event) => updateDraft('location', event.target.value)}
                 disabled={saving}
               >
+                <option value="auto">Auto (from name)</option>
                 {LOCATIONS.map((location) => (
                   <option key={location} value={location}>{LOCATION_LABELS[location]}</option>
                 ))}

@@ -9,6 +9,10 @@ function PantryHarness() {
       <output data-testid="count">{pantry.items.length}</output>
       <output data-testid="error">{pantry.syncError}</output>
       <button type="button" onClick={() => pantry.addItem({ name: 'Rice', location: 'pantry' })}>Add rice</button>
+      <button type="button" onClick={() => pantry.addItem({ name: 'VANILLA ICE CREAM', quantity: 1, unit: 'Pint' })}>Add ice cream</button>
+      <button type="button" onClick={() => pantry.addItem({ name: 'EL PATO SCE CHILI', quantity: 2, unit: 'Cans' })}>Add chili</button>
+      <output data-testid="first-location">{pantry.items[0]?.location || ''}</output>
+      <output data-testid="first-unit">{pantry.items[0]?.unit || ''}</output>
       <button type="button" onClick={() => void pantry.updateItem(7, { name: 'Brown rice', location: 'pantry' }).catch(() => {})}>Rename rice</button>
       <button type="button" onClick={() => void pantry.removeItem(7).catch(() => {})}>Remove rice</button>
       <button type="button" onClick={() => pantry.scanPhoto(new File(['image'], 'pantry.jpg', { type: 'image/jpeg' }))}>Scan pantry</button>
@@ -161,5 +165,39 @@ describe('usePantry', () => {
     window.dispatchEvent(new Event('online'));
     await waitFor(() => expect(global.fetch).toHaveBeenCalledWith('https://test-user.example.com/me/pantry-items', expect.objectContaining({ method: 'POST' })));
     Object.defineProperty(window.navigator, 'onLine', { value: true, configurable: true });
+  });
+
+  test('normalizes names/units and infers optimistic storage location without forcing pantry in POST body', async () => {
+    global.fetch.mockImplementation((url, options = {}) => {
+      if (!options.method) {
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ success: true, data: [] }) });
+      }
+      const parsed = JSON.parse(options.body);
+      return Promise.resolve({
+        ok: true,
+        status: 201,
+        json: () => Promise.resolve({
+          success: true,
+          data: { id: 55, ...parsed, location: parsed.name === 'Vanilla Ice Cream' ? 'freezer' : 'pantry', tags: [] },
+        }),
+      });
+    });
+
+    render(<PantryHarness />);
+    await waitFor(() => expect(global.fetch).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add ice cream' }));
+    await waitFor(() => expect(screen.getByTestId('first-location')).toHaveTextContent('freezer'));
+    const iceCreamPost = global.fetch.mock.calls.find(([, options]) => options?.method === 'POST');
+    expect(JSON.parse(iceCreamPost[1].body)).toEqual({
+      name: 'Vanilla Ice Cream',
+      quantity: 1,
+      unit: 'pint',
+      expiresOn: null,
+      tags: [],
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add chili' }));
+    await waitFor(() => expect(screen.getByTestId('first-unit')).toHaveTextContent('can'));
   });
 });

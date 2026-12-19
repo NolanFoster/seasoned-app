@@ -7,7 +7,7 @@ describe('parsePantryIngredient', () => {
     expect(parsePantryIngredient('1 1/2 cups chickpeas')).toEqual({
       name: 'chickpeas',
       quantity: 1.5,
-      unit: 'cups',
+      unit: 'cup',
     })
   })
 
@@ -51,8 +51,7 @@ describe('PantryModal', () => {
     await waitFor(() => expect(baseProps.onAdd).toHaveBeenCalledWith({
       name: 'chickpeas',
       quantity: 2,
-      unit: 'cans',
-      location: 'pantry',
+      unit: 'can',
       expiresOn: null,
       tags: [],
     }))
@@ -110,10 +109,10 @@ describe('PantryModal', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Add leftovers from/ }))
     await waitFor(() => expect(baseProps.onAdd).toHaveBeenNthCalledWith(1, {
-      name: 'rice', quantity: 1, unit: 'cup', location: 'pantry',
+      name: 'rice', quantity: 1, unit: 'cup',
     }))
     expect(baseProps.onAdd).toHaveBeenNthCalledWith(2, {
-      name: 'lime juice', quantity: '', unit: '', location: 'pantry',
+      name: 'lime juice', quantity: '', unit: '',
     })
   })
 
@@ -198,8 +197,27 @@ describe('PantryModal', () => {
     fireEvent.click(screen.getByRole('button', { name: /Add leftovers from/ }))
     await waitFor(() => expect(screen.getByText('3 ingredients added to your pantry.')).toBeInTheDocument())
     expect(onAdd).toHaveBeenCalledTimes(3)
-    expect(onAdd).toHaveBeenNthCalledWith(1, { name: 'soy sauce', quantity: 2, unit: 'tbsp', location: 'pantry' })
-    expect(onAdd).toHaveBeenNthCalledWith(2, { name: 'brown rice', quantity: 1, unit: 'cup', location: 'pantry' })
-    expect(onAdd).toHaveBeenNthCalledWith(3, { name: 'oats', quantity: 0.5, unit: 'cup', location: 'pantry' })
+    expect(onAdd).toHaveBeenNthCalledWith(1, { name: 'soy sauce', quantity: 2, unit: 'tbsp' })
+    expect(onAdd).toHaveBeenNthCalledWith(2, { name: 'brown rice', quantity: 1, unit: 'cup' })
+    expect(onAdd).toHaveBeenNthCalledWith(3, { name: 'oats', quantity: 0.5, unit: 'cup' })
+  })
+  test('defaults location to Auto (from name), normalizes names/units, and keeps explicit location overrides', async () => {
+    render(<PantryModal {...baseProps} />)
+
+    expect(screen.getByLabelText('Location')).toHaveValue('auto')
+    fireEvent.change(screen.getByLabelText('Ingredient'), { target: { value: 'EL PATO SCE CHILI' } })
+    fireEvent.change(screen.getByLabelText('Quantity'), { target: { value: '2' } })
+    fireEvent.change(screen.getByLabelText('Unit'), { target: { value: 'Cans' } })
+    fireEvent.change(screen.getByLabelText('Location'), { target: { value: 'fridge' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add to pantry' }))
+
+    await waitFor(() => expect(baseProps.onAdd).toHaveBeenCalledWith({
+      name: 'El Pato Sauce Chili',
+      quantity: 2,
+      unit: 'can',
+      location: 'fridge',
+      expiresOn: null,
+      tags: [],
+    }))
   })
 })

@@ -3,6 +3,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import app from '../../src/index';
 import { PantryService, normalizePantryItemInput, validatePantryItemInput } from '../../src/services/pantry';
 import {
+  extractTrailingScanSize,
+  inferPantryLocation,
+  normalizePantryName,
+  normalizePantryUnit,
+  resolvePantryLocation,
+} from '../../src/services/pantry-normalize';
+import {
   PANTRY_SCAN_MODEL,
   PANTRY_SCAN_PROMPT,
   RECEIPT_SCAN_PROMPT,
@@ -47,7 +54,7 @@ function env(overrides: Partial<Bindings> = {}): Bindings {
 describe('pantry validation and normalization', () => {
   it('normalizes tags, location, and optional values', () => {
     expect(normalizePantryItemInput({ name: '  Chickpeas  ', quantity: '2', unit: ' cans ', tags: ['Staple', 'staple'] })).toEqual({
-      name: 'Chickpeas', quantity: 2, unit: 'cans', location: 'pantry', expires_on: null, tags: ['staple'],
+      name: 'Chickpeas', quantity: 2, unit: 'can', location: 'pantry', expires_on: null, tags: ['staple'],
     });
   });
 
@@ -159,8 +166,8 @@ describe('pantry photo scanning', () => {
 
   it('parses, normalizes, and deduplicates model candidates', () => {
     expect(parsePantryScanResponse('```json\n{"items":[{"name":"  Spinach ","quantity":"2","unit":"bags","location":"fridge","confidence":85},{"name":"spinach","location":"fridge","confidence":0.4},{"name":"unknown"}]}\n```')).toEqual([
-      expect.objectContaining({ name: 'Spinach', quantity: 2, unit: 'bags', location: 'fridge', confidence: 0.85, needsReview: true }),
-      expect.objectContaining({ name: 'unknown', location: 'other', confidence: 0.5 }),
+      expect.objectContaining({ name: 'Spinach', quantity: 2, unit: 'bag', location: 'fridge', confidence: 0.85, needsReview: true }),
+      expect.objectContaining({ name: 'unknown', location: 'pantry', confidence: 0.5 }),
     ]);
   });
 
@@ -180,7 +187,7 @@ describe('pantry photo scanning', () => {
         },
       ],
     }));
-    expect(items[0]).toMatchObject({ name: 'Tomatoes', quantity: 3, unit: 'cans', location: 'pantry', needsReview: true });
+    expect(items[0]).toMatchObject({ name: 'Tomatoes', quantity: 3, unit: 'can', location: 'pantry', needsReview: true });
   });
 
   it('uses the receipt prompt when mode is receipt and parses OpenAI-style choices responses', async () => {
@@ -269,7 +276,7 @@ describe('pantry barcode lookup', () => {
   it('parses single and multi-pack product quantities', () => {
     expect(parseQuantityText('16 oz')).toEqual({ quantity: 16, unit: 'oz' });
     expect(parseQuantityText('12 fl. oz')).toEqual({ quantity: 12, unit: 'fl oz' });
-    expect(parseQuantityText('1,5 L')).toEqual({ quantity: 1.5, unit: 'L' });
+    expect(parseQuantityText('1,5 L')).toEqual({ quantity: 1.5, unit: 'l' });
     expect(parseQuantityText('6 x 12 fl oz')).toEqual({ quantity: 72, unit: 'fl oz' });
     expect(parseQuantityText('no numbers here')).toEqual({ quantity: null, unit: null });
     expect(parseQuantityText('')).toEqual({ quantity: null, unit: null });
@@ -397,5 +404,133 @@ describe('pantry barcode lookup', () => {
       headers: { authorization: `Bearer ${agentNoScope}` },
     }), env());
     expect(forbidden.status).toBe(403);
+  });
+});
+
+describe('pantry normalization helpers and import consistency', () => {
+  it('cleans receipt names and expands unambiguous abbreviations without inventing missing words', () => {
+    expect(normalizePantryName('  ORG   BBY  SPNCH  ')).toBe('Organic Baby Spinach');
+    expect(normalizePantryName('EL PATO SCE CHILI')).toBe('El Pato Sauce Chili');
+    expect(normalizePantryName('El Pato SCE Chili')).toBe('El Pato Sauce Chili');
+    expect(normalizePantryName('PEDIALYTE ADVANCED')).toBe('Pedialyte Advanced');
+    expect(normalizePantryName('Snoqualmie Danish')).toBe('Snoqualmie Danish');
+    expect(normalizePantryName('  Whole\u00A0Milk  ')).toBe('Whole Milk');
+    expect(normalizePantryName(null)).toBe('');
+  });
+
+  it('canonicalizes unit spellings and casing while leaving empty units null', () => {
+    expect(normalizePantryUnit('Cans')).toBe('can');
+    expect(normalizePantryUnit('Box')).toBe('box');
+    expect(normalizePantryUnit('FL. OZ.')).toBe('fl oz');
+    expect(normalizePantryUnit('Fluid Ounces')).toBe('fl oz');
+    expect(normalizePantryUnit('Liters')).toBe('l');
+    expect(normalizePantryUnit('lbs.')).toBe('lb');
+    expect(normalizePantryUnit('Pkg')).toBe('package');
+    expect(normalizePantryUnit('Sachet')).toBe('sachet');
+    expect(normalizePantryUnit('constructor')).toBe('constructor');
+    expect(normalizePantryName('toString constructor')).toBe('toString constructor');
+    expect(normalizePantryUnit('   ')).toBeNull();
+    expect(normalizePantryUnit(undefined)).toBeNull();
+  });
+
+  it('extracts trailing package size only when unambiguous', () => {
+    expect(extractTrailingScanSize('ORG BBY SPNCH 5OZ')).toEqual({ name: 'ORG BBY SPNCH', quantity: 5, unit: 'oz' });
+    expect(extractTrailingScanSize('Sparkling Water 12 fl oz')).toEqual({ name: 'Sparkling Water', quantity: 12, unit: 'fl oz' });
+    expect(extractTrailingScanSize('Vitamin C')).toEqual({ name: 'Vitamin C', quantity: null, unit: null });
+  });
+
+  it('infers storage locations accurately while preserving explicit user choices', () => {
+    expect(inferPantryLocation('Vanilla Ice Cream')).toBe('freezer');
+    expect(inferPantryLocation('Frozen Peas')).toBe('freezer');
+    expect(inferPantryLocation('Pedialyte Advanced')).toBe('pantry');
+    expect(inferPantryLocation('El Pato Sauce Chili')).toBe('pantry');
+    expect(inferPantryLocation('Peanut Butter')).toBe('pantry');
+    expect(inferPantryLocation('Chicken Broth')).toBe('pantry');
+    expect(inferPantryLocation('Ice Cream Cones')).toBe('pantry');
+    expect(inferPantryLocation('Organic Baby Spinach')).toBe('fridge');
+    expect(inferPantryLocation('Whole Milk')).toBe('fridge');
+
+    expect(resolvePantryLocation(undefined, 'Vanilla Ice Cream')).toBe('freezer');
+    expect(resolvePantryLocation('auto', 'Pedialyte Advanced')).toBe('pantry');
+    expect(resolvePantryLocation('fridge', 'Vanilla Ice Cream')).toBe('fridge');
+    expect(resolvePantryLocation('other', 'Pedialyte Advanced')).toBe('other');
+  });
+
+  it('normalizes names, units, and auto locations on POST and PATCH pantry inputs', () => {
+    expect(validatePantryItemInput({ name: 'Vanilla Ice Cream', location: 'auto', unit: 'Pints' })).toEqual([]);
+    expect(validatePantryItemInput({ name: 'Vanilla Ice Cream', location: null })).toEqual([]);
+    expect(normalizePantryItemInput({
+      name: '  EL PATO SCE CHILI ',
+      quantity: 2,
+      unit: 'Cans',
+      location: 'auto',
+    })).toEqual({
+      name: 'El Pato Sauce Chili',
+      quantity: 2,
+      unit: 'can',
+      location: 'pantry',
+      expires_on: null,
+      tags: [],
+    });
+
+    expect(normalizePantryItemInput({
+      name: 'Vanilla Ice Cream',
+      quantity: 1,
+      unit: 'Pint',
+    })).toEqual({
+      name: 'Vanilla Ice Cream',
+      quantity: 1,
+      unit: 'pint',
+      location: 'freezer',
+      expires_on: null,
+      tags: [],
+    });
+
+    // Partial update without location leaves existing location alone; auto re-infers from name
+    expect(normalizePantryItemInput({ unit: 'Box' }, { partial: true })).toEqual({ unit: 'box' });
+    expect(normalizePantryItemInput({ name: 'Vanilla Ice Cream', location: 'auto' }, { partial: true })).toEqual({
+      name: 'Vanilla Ice Cream',
+      location: 'freezer',
+    });
+  });
+
+  it('fixes receipt scan misclassifications (ice cream -> freezer, Pedialyte -> pantry, trailing size units)', () => {
+    const items = parsePantryScanResponse({
+      items: [
+        { name: 'PEDIALYTE ADVANCED', quantity: 1, unit: 'Bottle', location: 'other', confidence: 0.9 },
+        { name: 'VANILLA ICE CREAM', quantity: 1, unit: 'Pint', location: 'fridge', confidence: 0.95 },
+        { name: 'ORG BBY SPNCH 5OZ', quantity: null, unit: null, location: 'other', confidence: 0.88 },
+        { name: 'EL PATO SCE CHILI', quantity: 2, unit: 'Cans', location: 'other', confidence: 0.92 },
+      ],
+    });
+    expect(items).toEqual([
+      expect.objectContaining({ name: 'Pedialyte Advanced', quantity: 1, unit: 'bottle', location: 'pantry' }),
+      expect.objectContaining({ name: 'Vanilla Ice Cream', quantity: 1, unit: 'pint', location: 'freezer' }),
+      expect.objectContaining({ name: 'Organic Baby Spinach', quantity: 5, unit: 'oz', location: 'fridge' }),
+      expect.objectContaining({ name: 'El Pato Sauce Chili', quantity: 2, unit: 'can', location: 'pantry' }),
+    ]);
+  });
+
+  it('infers barcode location from product name when categories_tags are empty and normalizes units', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      status: 1,
+      product: {
+        product_name_en: 'VANILLA ICE CREAM',
+        brands: 'Snoqualmie',
+        product_quantity: '1',
+        product_quantity_unit: 'Pints',
+        categories_tags: [],
+      },
+    }), { status: 200 }));
+    const res = await lookupBarcodeProduct('0076808280098', fetchMock as unknown as typeof fetch);
+    expect(res).toEqual({
+      found: true,
+      product: expect.objectContaining({
+        name: 'Vanilla Ice Cream',
+        quantity: 1,
+        unit: 'pint',
+        location: 'freezer',
+      }),
+    });
   });
 });

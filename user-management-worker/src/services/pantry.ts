@@ -1,10 +1,18 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import type { PantryItem, PantryItemInput, PantryLocation } from '../types/database';
+import {
+  MAX_NAME_LENGTH,
+  MAX_UNIT_LENGTH,
+  PANTRY_LOCATIONS,
+  isAutoLocation,
+  isValidExplicitLocation,
+  normalizePantryName,
+  normalizePantryUnit,
+  resolvePantryLocation,
+} from './pantry-normalize';
 
-export const PANTRY_LOCATIONS = ['fridge', 'freezer', 'pantry', 'other'] as const;
+export { PANTRY_LOCATIONS };
 
-const MAX_NAME_LENGTH = 200;
-const MAX_UNIT_LENGTH = 40;
 const MAX_TAGS = 20;
 const MAX_TAG_LENGTH = 40;
 
@@ -59,7 +67,7 @@ export function validatePantryItemInput(input: unknown, { partial = false } = {}
   }
 
   const location = valueFor(input, 'location', 'location');
-  if (location !== undefined && !PANTRY_LOCATIONS.includes(location as PantryLocation)) {
+  if (location !== undefined && !isAutoLocation(location) && !isValidExplicitLocation(location)) {
     errors.push(`location must be one of ${PANTRY_LOCATIONS.join(', ')}`);
   }
 
@@ -85,10 +93,16 @@ export function normalizePantryItemInput(input: PantryItemInput | Record<string,
   const expiresOn = valueFor(source, 'expires_on', 'expiresOn');
   const tags = valueFor(source, 'tags', 'tags');
 
-  if (!partial || name !== undefined) normalized.name = typeof name === 'string' ? name.trim().slice(0, MAX_NAME_LENGTH) : '';
+  if (!partial || name !== undefined) normalized.name = normalizePantryName(name);
   if (!partial || quantity !== undefined) normalized.quantity = quantity === null || quantity === '' || quantity === undefined ? null : Number(quantity);
-  if (!partial || unit !== undefined) normalized.unit = typeof unit === 'string' && unit.trim() ? unit.trim().slice(0, MAX_UNIT_LENGTH) : null;
-  if (!partial || location !== undefined) normalized.location = PANTRY_LOCATIONS.includes(location as PantryLocation) ? location : 'pantry';
+  if (!partial || unit !== undefined) normalized.unit = normalizePantryUnit(unit);
+  if (!partial) {
+    normalized.location = resolvePantryLocation(location, normalized.name);
+  } else if (location !== undefined) {
+    normalized.location = isValidExplicitLocation(location)
+      ? location.trim().toLowerCase()
+      : resolvePantryLocation('auto', normalized.name ?? '');
+  }
   if (!partial || expiresOn !== undefined) normalized.expires_on = normalizeDate(expiresOn);
   if (!partial || tags !== undefined) normalized.tags = normalizeTags(tags);
   return normalized;

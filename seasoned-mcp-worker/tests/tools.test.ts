@@ -80,6 +80,50 @@ describe('pantry tools', () => {
     expect(user.calls[0]).toMatchObject({ method: 'DELETE', path: '/me/pantry-items/9' });
   });
 
+  it('normalizes receipt names, unit casing, and inferred storage locations on pantry_add_items and pantry_update_item', async () => {
+    const existingChili = { id: 20, name: 'El Pato Sauce Chili', quantity: 1, unit: 'can', location: 'pantry', expires_on: null, tags: [] };
+    const user = userService({
+      'POST /me/pantry-items': ({ body }) => ({ success: true, data: { id: 101, tags: [], expires_on: null, quantity: null, unit: null, ...body } }),
+      'PATCH /me/pantry-items/20': ({ body }) => ({ success: true, data: { ...existingChili, ...body } }),
+      'PATCH /me/pantry-items/9': ({ body }) => ({ success: true, data: { ...rice, ...body } }),
+    }, [milk, eggs, rice, salt, existingChili]);
+    const client = await connect(makeEnv({ USER_MGMT: user.binding }));
+
+    const result = await callTool(client, 'pantry_add_items', {
+      items: [
+        { name: 'EL PATO SCE CHILI', quantity: 2, unit: 'Cans' },
+        { name: 'VANILLA ICE CREAM', quantity: 1, unit: 'Pint' },
+        { name: 'PEDIALYTE ADVANCED', quantity: 1, unit: 'Bottle' },
+        { name: 'Vanilla Ice Cream', quantity: 1, unit: 'Pint', location: 'fridge' },
+      ],
+    });
+    expect(result.isError).toBe(false);
+    expect(result.data.results.map((r: any) => r.action)).toEqual(['merged', 'created', 'created', 'created']);
+    expect(result.data.results[0].item).toMatchObject({ id: 20, quantity: 3, unit: 'can', location: 'pantry' });
+    expect(result.data.results[1].item).toMatchObject({ name: 'Vanilla Ice Cream', unit: 'pint', location: 'freezer' });
+    expect(result.data.results[2].item).toMatchObject({ name: 'Pedialyte Advanced', unit: 'bottle', location: 'pantry' });
+    // Explicit location override stays separate and is preserved
+    expect(result.data.results[3].item).toMatchObject({ name: 'Vanilla Ice Cream', unit: 'pint', location: 'fridge' });
+
+    // Omitting location merges with an existing matching name+unit item even if stored in another location
+    const existingCustomMilk = { id: 30, name: 'Oat Milk', quantity: 1, unit: 'carton', location: 'pantry', expires_on: null, tags: [] };
+    const user2 = userService({
+      'PATCH /me/pantry-items/30': ({ body }) => ({ success: true, data: { ...existingCustomMilk, ...body } }),
+    }, [existingCustomMilk]);
+    const client2 = await connect(makeEnv({ USER_MGMT: user2.binding }));
+    const mergedWithoutLoc = await callTool(client2, 'pantry_add_items', {
+      items: [{ name: 'oat milk', quantity: 2, unit: 'Cartons' }],
+    });
+    expect(mergedWithoutLoc.data.results[0]).toMatchObject({
+      action: 'merged',
+      item: { id: 30, quantity: 3, unit: 'carton', location: 'pantry' },
+    });
+
+    const updated = await callTool(client, 'pantry_update_item', { id: 9, name: 'ORG BRN RICE', unit: 'Box' });
+    expect(updated.isError).toBe(false);
+    expect(user.calls.at(-1)?.body).toEqual({ name: 'Organic Brown Rice', unit: 'box' });
+  });
+
   describe('pantry_record_usage', () => {
     function ledgerService(pantry = [milk, eggs, rice, salt], history: unknown[] = []) {
       return userService({
@@ -429,7 +473,7 @@ describe('grocery tools', () => {
       .toEqual([{ op: 'set_completed', ids: ['g1', 'g3'], completed: true }]);
     // "2" l of milk merges into the 1 l already in the fridge.
     expect(user.calls.find((call) => call.path === '/me/pantry-items/7')?.body).toEqual({ quantity: 3 });
-    expect(user.calls.find((call) => call.method === 'POST')?.body).toEqual({ name: 'Flour', quantity: 1, unit: 'kg' });
+    expect(user.calls.find((call) => call.method === 'POST')?.body).toEqual({ name: 'Flour', quantity: 1, unit: 'kg', location: 'pantry' });
     expect(result.data.pantry.map((entry: any) => entry.action)).toEqual(['merged', 'created']);
   });
 
@@ -449,8 +493,8 @@ describe('grocery tools', () => {
     const result = await callTool(client, 'grocery_mark_purchased', { items: [{ id: 'g10' }, { id: 'g11' }] });
     expect(result.isError).toBe(false);
     const posts = user.calls.filter((call) => call.method === 'POST' && call.path === '/me/pantry-items');
-    expect(posts[0].body).toEqual({ name: 'Pasture Eggs', quantity: 1, unit: 'dozen' });
-    expect(posts[1].body).toEqual({ name: 'Fresh Herbs' });
+    expect(posts[0].body).toEqual({ name: 'Pasture Eggs', quantity: 1, unit: 'dozen', location: 'fridge' });
+    expect(posts[1].body).toEqual({ name: 'Fresh Herbs', location: 'fridge' });
     expect(result.data.warnings).toHaveLength(1);
     expect(result.data.warnings[0]).toContain('a handful');
     expect(result.summary).toContain('1 quantity warning');

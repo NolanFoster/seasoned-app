@@ -138,4 +138,25 @@ describe('PantryBarcodeScan', () => {
     playSpy.mockRestore()
     jest.useRealTimers()
   })
+  test('uses Auto (from name) for manual barcode fallback and normalizes unit casing', async () => {
+    const onLookup = jest.fn().mockResolvedValue(null)
+    const onAdd = jest.fn().mockResolvedValue(undefined)
+
+    render(<PantryBarcodeScan open onLookup={onLookup} onAdd={onAdd} onClose={jest.fn()} />)
+    fireEvent.change(screen.getByLabelText('Barcode number'), { target: { value: '00000000' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Look up' }))
+
+    expect(await screen.findByLabelText('Location')).toHaveValue('auto')
+    fireEvent.change(screen.getByLabelText('Ingredient'), { target: { value: 'VANILLA ICE CREAM' } })
+    fireEvent.change(screen.getByLabelText('Unit'), { target: { value: 'Box' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add to pantry' }))
+
+    await waitFor(() => expect(onAdd).toHaveBeenCalledWith({
+      name: 'Vanilla Ice Cream',
+      quantity: null,
+      unit: 'box',
+      expiresOn: null,
+      tags: [],
+    }))
+  })
 })

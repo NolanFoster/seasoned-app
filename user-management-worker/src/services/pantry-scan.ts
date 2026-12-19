@@ -1,3 +1,12 @@
+import {
+  PANTRY_LOCATIONS,
+  type PantryLocation,
+  extractTrailingScanSize,
+  inferPantryLocation,
+  normalizePantryName,
+  normalizePantryUnit,
+} from './pantry-normalize';
+
 export const PANTRY_SCAN_MODEL = '@cf/meta/llama-4-scout-17b-16e-instruct';
 export const MAX_PANTRY_PHOTO_BYTES = 10 * 1024 * 1024;
 export const MAX_PANTRY_SCAN_ITEMS = 50;
@@ -5,23 +14,24 @@ export const MAX_PANTRY_SCAN_ITEMS = 50;
 export type PantryScanMode = 'photo' | 'receipt';
 
 const ALLOWED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
-const PANTRY_LOCATIONS = new Set(['fridge', 'freezer', 'pantry', 'other']);
-const MAX_NAME_LENGTH = 200;
-const MAX_UNIT_LENGTH = 40;
+const PANTRY_LOCATION_SET = new Set<string>(PANTRY_LOCATIONS);
 const MAX_TAG_LENGTH = 40;
 
 export const PANTRY_SCAN_PROMPT = `You identify food items in a refrigerator, freezer, pantry, or kitchen shelf photo.
 Return ONLY valid JSON with this shape: {"items":[{"name":"string","quantity":number|null,"unit":"string|null","location":"fridge|freezer|pantry|other","confidence":number}]}
-Include only food or cooking ingredients that are visibly present. Do not infer hidden items, brands, expiration dates, allergens, or safety. Quantity is an estimate only; use null when it cannot be read. Use confidence from 0 to 1. Keep names short and specific. If no items are visible, return {"items":[]}.`;
+Include only food or cooking ingredients that are visibly present. Do not infer hidden items, brands, expiration dates, allergens, or safety.
+Use consistent singular lowercase units (e.g. "can", "box", "bag", "bottle", "oz", "fl oz", "lb", "g", "ml", "l", "dozen") or null when none applies.
+Use "freezer" for ice cream/frozen items, "fridge" for dairy/meat/eggs/fresh produce, "pantry" for shelf-stable items, and "other" only if genuinely nonstandard.
+Quantity is an estimate only; use null when it cannot be read. Use confidence from 0 to 1. Keep names short, natural, and specific. If no items are visible, return {"items":[]}.`;
 
-export const RECEIPT_SCAN_PROMPT = `You extract food and cooking ingredient purchases from a grocery store receipt photo.
+export const RECEIPT_SCAN_PROMPT = `You extract food and grocery ingredient purchases from a grocery store receipt photo.
 Return ONLY valid JSON with this shape: {"items":[{"name":"string","quantity":number|null,"unit":"string|null","location":"fridge|freezer|pantry|other","confidence":number}]}
 Rules:
-- Expand abbreviated receipt item names into clean, natural ingredient names (e.g. "ORG BBY SPNCH 5OZ" -> "organic baby spinach", quantity 5, unit "oz", location "fridge").
+- Expand abbreviated receipt item names into clean, full, natural product/ingredient names whenever readable from the receipt without inventing details that are not present (e.g. "ORG BBY SPNCH 5OZ" -> "Organic Baby Spinach", quantity 5, unit "oz", location "fridge"; "EL PATO SCE CHILI" -> "El Pato Sauce Chili", location "pantry").
 - Include ONLY food, beverages, spices, and cooking ingredients.
 - IGNORE non-food items (bags, paper towels, soap, cleaning supplies), store headers, tax, subtotals, totals, discounts, coupons, loyalty points, and payment lines.
-- Infer the most likely storage location ("fridge", "freezer", "pantry", or "other") for each food item.
-- Use quantity and unit when shown on the receipt (weight, count, volume); otherwise quantity 1 and unit null (or null if unclear).
+- Use consistent singular lowercase units ("can", "box", "bag", "bottle", "carton", "jar", "pack", "oz", "fl oz", "lb", "g", "kg", "ml", "l", "dozen") when shown on the receipt; otherwise quantity 1 and unit null (or null if unclear).
+- Choose storage location carefully: "freezer" for ice cream, gelato, sorbet, popsicles, and frozen foods; "fridge" for milk, dairy, yogurt, eggs, fresh meat/seafood, and fresh produce; "pantry" for shelf-stable foods, canned goods, sauces, snacks, and shelf-stable drinks (e.g. Pedialyte); use "other" only for genuinely nonstandard items.
 - Use confidence from 0 to 1. If no food items are readable, return {"items":[]}.`;
 
 export function normalizeScanMode(raw: unknown): PantryScanMode {
@@ -53,7 +63,7 @@ export interface PantryScanItem {
   name: string;
   quantity: number | null;
   unit: string | null;
-  location: 'fridge' | 'freezer' | 'pantry' | 'other';
+  location: PantryLocation;
   tags: string[];
   confidence: number;
   needsReview: true;
@@ -135,17 +145,43 @@ function candidateArray(value: unknown): unknown[] {
   return Array.isArray(object.items) ? object.items : Array.isArray(object.ingredients) ? object.ingredients : [];
 }
 
+function resolveScanLocation(rawLocation: string, name: string): PantryLocation {
+  const inferred = inferPantryLocation(name);
+  if (!rawLocation || rawLocation === 'auto' || rawLocation === 'other' || !PANTRY_LOCATION_SET.has(rawLocation)) {
+    return inferred;
+  }
+  if (rawLocation === 'fridge' && inferred === 'freezer') {
+    return 'freezer';
+  }
+  return rawLocation as PantryLocation;
+}
+
 function normalizedCandidate(value: unknown): PantryScanItem | null {
   if (!value || typeof value !== 'object') return null;
   const object = value as Record<string, unknown>;
   const rawName = object.name ?? object.item ?? object.ingredient;
   if (typeof rawName !== 'string') return null;
-  const name = rawName.trim().replace(/\s+/g, ' ').slice(0, MAX_NAME_LENGTH);
+  const trimmedName = rawName.trim().replace(/\s+/g, ' ');
+  if (!trimmedName) return null;
+
+  let quantity = quantityValue(object.quantity);
+  let unit = normalizePantryUnit(object.unit);
+  let nameInput = trimmedName;
+  if (quantity === null && unit === null) {
+    const extracted = extractTrailingScanSize(trimmedName);
+    if (extracted.quantity !== null && extracted.unit !== null) {
+      nameInput = extracted.name;
+      quantity = extracted.quantity;
+      unit = extracted.unit;
+    }
+  }
+
+  const name = normalizePantryName(nameInput);
   if (!name) return null;
-  const rawLocation = typeof object.location === 'string' ? object.location.toLowerCase() : '';
-  const location = PANTRY_LOCATIONS.has(rawLocation) ? rawLocation as PantryScanItem['location'] : 'other';
-  const rawUnit = object.unit;
-  const unit = typeof rawUnit === 'string' && rawUnit.trim() ? rawUnit.trim().replace(/\s+/g, ' ').slice(0, MAX_UNIT_LENGTH) : null;
+
+  const rawLocation = typeof object.location === 'string' ? object.location.trim().toLowerCase() : '';
+  const location = resolveScanLocation(rawLocation, name);
+
   const rawTags = Array.isArray(object.tags) ? object.tags : [];
   const tags = rawTags
     .filter((tag): tag is string => typeof tag === 'string')
@@ -154,7 +190,7 @@ function normalizedCandidate(value: unknown): PantryScanItem | null {
     .slice(0, 10);
   return {
     name,
-    quantity: quantityValue(object.quantity),
+    quantity,
     unit,
     location,
     tags,

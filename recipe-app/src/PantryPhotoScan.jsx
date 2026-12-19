@@ -1,4 +1,10 @@
 import React, { useEffect, useState } from 'react'
+import {
+  isValidExplicitLocation,
+  normalizePantryName,
+  normalizePantryUnit,
+  resolvePantryLocation,
+} from './pantryNormalize.js'
 
 const MAX_PHOTO_BYTES = 10 * 1024 * 1024
 const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp'])
@@ -19,12 +25,17 @@ export function validatePantryPhotoFile(file) {
 }
 
 function normalizedCandidate(item, index) {
+  const name = normalizePantryName(String(item.name || ''))
+  const rawLocation = typeof item.location === 'string' ? item.location.trim().toLowerCase() : ''
+  const location = rawLocation === 'other' || !isValidExplicitLocation(rawLocation)
+    ? resolvePantryLocation('auto', name)
+    : rawLocation
   return {
-    id: `${item.name || 'item'}-${index}`,
-    name: String(item.name || '').trim(),
+    id: `${name || 'item'}-${index}`,
+    name,
     quantity: item.quantity === null || item.quantity === undefined ? '' : item.quantity,
-    unit: item.unit || '',
-    location: LOCATIONS.includes(item.location) ? item.location : 'other',
+    unit: normalizePantryUnit(item.unit) || '',
+    location,
     expiresOn: '',
     confidence: Number.isFinite(Number(item.confidence)) ? Number(item.confidence) : 0.5,
     selected: true,
@@ -110,11 +121,12 @@ export default function PantryPhotoScan({ open, onScan, onAdd, onClose }) {
     setStatus('Adding selected items…')
     try {
       for (const item of selected) {
+        const name = normalizePantryName(item.name)
         await onAdd({
-          name: item.name.trim(),
+          name,
           quantity: item.quantity === '' ? null : Number(item.quantity),
-          unit: item.unit.trim() || null,
-          location: item.location,
+          unit: normalizePantryUnit(item.unit),
+          location: resolvePantryLocation(item.location, name),
           expiresOn: null,
           tags: [],
         })
@@ -203,6 +215,7 @@ export default function PantryPhotoScan({ open, onScan, onAdd, onClose }) {
                   </label>
                   <label className="pantry-field">Location
                     <select value={item.location} onChange={(event) => updateCandidate(index, 'location', event.target.value)}>
+                      <option value="auto">Auto (from name)</option>
                       {LOCATIONS.map((location) => <option key={location} value={location}>{LOCATION_LABELS[location]}</option>)}
                     </select>
                   </label>

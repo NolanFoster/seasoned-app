@@ -3,6 +3,12 @@ import { PANTRY_LOCATIONS } from './usePantry.js'
 import PantryPhotoScan from './PantryPhotoScan.jsx'
 import PantryBarcodeScan from './PantryBarcodeScan.jsx'
 import { formatIngredientLine, parseIngredientHeader } from '../../shared/ingredient-sections.js'
+import {
+  PANTRY_UNIT_ALIASES,
+  isValidExplicitLocation,
+  normalizePantryName,
+  normalizePantryUnit,
+} from './pantryNormalize.js'
 
 const LOCATION_LABELS = {
   fridge: 'Fridge',
@@ -15,16 +21,12 @@ const EMPTY_FORM = {
   name: '',
   quantity: '',
   unit: '',
-  location: 'pantry',
+  location: 'auto',
   expiresOn: '',
   tags: '',
 }
 
-const KNOWN_UNITS = new Set([
-  'bag', 'bags', 'bottle', 'bottles', 'box', 'boxes', 'can', 'cans', 'cup', 'cups',
-  'g', 'gram', 'grams', 'kg', 'lb', 'lbs', 'ounce', 'ounces', 'oz', 'pinch', 'pound',
-  'pounds', 'tbsp', 'tablespoon', 'tablespoons', 'tsp', 'teaspoon', 'teaspoons',
-])
+const KNOWN_UNITS = new Set(Object.keys(PANTRY_UNIT_ALIASES))
 
 function parseQuantity(value) {
   const parts = value.trim().split(/\s+/)
@@ -44,26 +46,38 @@ function parseQuantity(value) {
 export function parsePantryIngredient(ingredient) {
   if (ingredient && typeof ingredient === 'object') {
     const quantity = ingredient.quantity ?? ingredient.amount ?? ingredient.value
-    const unit = typeof (ingredient.unit || ingredient.measure) === 'string'
+    const rawUnit = typeof (ingredient.unit || ingredient.measure) === 'string'
       ? (ingredient.unit || ingredient.measure).trim()
       : ''
     const hasQuantity = quantity !== undefined && quantity !== null && String(quantity).trim() !== ''
-    if (hasQuantity || unit) {
+    if (hasQuantity || rawUnit) {
       return {
-        name: String(ingredient.name || ingredient.ingredient || ingredient.item || ingredient.text || ingredient.raw || '').trim(),
+        name: normalizePantryName(String(ingredient.name || ingredient.ingredient || ingredient.item || ingredient.text || ingredient.raw || '')),
         quantity: hasQuantity ? quantity : '',
-        unit,
+        unit: normalizePantryUnit(rawUnit) || '',
       }
     }
     const line = formatIngredientLine(ingredient).trim()
     const match = line.match(/^((?:\d+\s+)?\d+(?:\.\d+)?(?:\/\d+)?)\s+([a-zA-Z]+)\s+(.+)$/)
-    if (!match || !KNOWN_UNITS.has(match[2].toLowerCase())) return { name: line, quantity: '', unit: '' }
-    return { name: match[3].trim(), quantity: parseQuantity(match[1]) ?? '', unit: match[2].toLowerCase() }
+    if (!match || !KNOWN_UNITS.has(match[2].toLowerCase())) {
+      return { name: normalizePantryName(line), quantity: '', unit: '' }
+    }
+    return {
+      name: normalizePantryName(match[3]),
+      quantity: parseQuantity(match[1]) ?? '',
+      unit: normalizePantryUnit(match[2]) || '',
+    }
   }
   const value = String(ingredient || '').trim()
   const match = value.match(/^((?:\d+\s+)?\d+(?:\.\d+)?(?:\/\d+)?)\s+([a-zA-Z]+)\s+(.+)$/)
-  if (!match || !KNOWN_UNITS.has(match[2].toLowerCase())) return { name: value, quantity: '', unit: '' }
-  return { name: match[3].trim(), quantity: parseQuantity(match[1]) ?? '', unit: match[2].toLowerCase() }
+  if (!match || !KNOWN_UNITS.has(match[2].toLowerCase())) {
+    return { name: normalizePantryName(value), quantity: '', unit: '' }
+  }
+  return {
+    name: normalizePantryName(match[3]),
+    quantity: parseQuantity(match[1]) ?? '',
+    unit: normalizePantryUnit(match[2]) || '',
+  }
 }
 
 function formFromItem(item) {
@@ -78,14 +92,17 @@ function formFromItem(item) {
 }
 
 function inputFromForm(form) {
-  return {
-    name: form.name.trim(),
+  const payload = {
+    name: normalizePantryName(form.name),
     quantity: form.quantity === '' ? null : Number(form.quantity),
-    unit: form.unit.trim() || null,
-    location: form.location,
+    unit: normalizePantryUnit(form.unit),
     expiresOn: form.expiresOn || null,
     tags: form.tags.split(',').map((tag) => tag.trim()).filter(Boolean),
   }
+  if (isValidExplicitLocation(form.location)) {
+    payload.location = form.location.trim().toLowerCase()
+  }
+  return payload
 }
 
 function expiryState(value) {
@@ -170,8 +187,12 @@ export default function PantryModal({
     setWorking(true)
     setMessage('')
     try {
-      if (editingId !== null) await onUpdate(editingId, inputFromForm(form))
-      else await onAdd(inputFromForm(form))
+      const payload = inputFromForm(form)
+      if (editingId !== null) {
+        await onUpdate(editingId, isValidExplicitLocation(form.location) ? payload : { ...payload, location: 'auto' })
+      } else {
+        await onAdd(payload)
+      }
       cancelEdit()
     } catch {
       setMessage('Could not sync that pantry change. It is still available locally.')
@@ -192,7 +213,7 @@ export default function PantryModal({
       for (const ingredient of ingredients) {
         const parsed = parsePantryIngredient(ingredient)
         if (parsed.name) {
-          await onAdd({ ...parsed, location: 'pantry' })
+          await onAdd(parsed)
           addedCount += 1
         }
       }
@@ -319,6 +340,7 @@ export default function PantryModal({
             </label>
             <label className="pantry-field">Location
               <select value={form.location} onChange={(event) => updateField('location', event.target.value)}>
+                <option value="auto">Auto (from name)</option>
                 {PANTRY_LOCATIONS.map((location) => <option key={location} value={location}>{LOCATION_LABELS[location]}</option>)}
               </select>
             </label>

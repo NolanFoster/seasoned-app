@@ -35,7 +35,7 @@ describe('PantryPhotoScan', () => {
     await waitFor(() => expect(onAdd).toHaveBeenCalledWith({
       name: 'baby spinach',
       quantity: 2,
-      unit: 'bags',
+      unit: 'bag',
       location: 'fridge',
       expiresOn: null,
       tags: [],
@@ -66,5 +66,39 @@ describe('PantryPhotoScan', () => {
 
     await waitFor(() => expect(onScan).toHaveBeenCalledWith(file, 'receipt'))
     expect(await screen.findByDisplayValue('organic baby spinach')).toBeInTheDocument()
+  })
+  test('normalizes receipt candidates and upgrades fallback locations while allowing user overrides', async () => {
+    const onScan = jest.fn().mockResolvedValue([
+      { name: 'EL PATO SCE CHILI', quantity: 2, unit: 'Cans', location: 'other', confidence: 0.9 },
+      { name: 'VANILLA ICE CREAM', quantity: 1, unit: 'Pint', location: 'auto', confidence: 0.92 },
+    ])
+    const onAdd = jest.fn().mockResolvedValue(undefined)
+    render(<PantryPhotoScan open onScan={onScan} onAdd={onAdd} onClose={jest.fn()} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Grocery Receipt' }))
+    const file = new File(['receipt'], 'receipt.jpg', { type: 'image/jpeg' })
+    fireEvent.change(screen.getByLabelText('Choose a grocery receipt photo'), { target: { files: [file] } })
+    fireEvent.click(screen.getByRole('button', { name: 'Scan receipt' }))
+
+    expect(await screen.findByDisplayValue('El Pato Sauce Chili')).toBeInTheDocument()
+    expect(screen.getByDisplayValue('Vanilla Ice Cream')).toBeInTheDocument()
+    const selects = screen.getAllByLabelText('Location')
+    expect(selects[0]).toHaveValue('pantry')
+    expect(selects[1]).toHaveValue('freezer')
+
+    // User can still explicitly override location to "other"
+    fireEvent.change(selects[0], { target: { value: 'other' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add selected items' }))
+
+    await waitFor(() => expect(onAdd).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      name: 'El Pato Sauce Chili',
+      unit: 'can',
+      location: 'other',
+    })))
+    expect(onAdd).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      name: 'Vanilla Ice Cream',
+      unit: 'pint',
+      location: 'freezer',
+    }))
   })
 })

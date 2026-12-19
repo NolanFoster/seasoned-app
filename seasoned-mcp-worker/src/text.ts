@@ -1,4 +1,8 @@
 /** Name, unit, and quantity helpers kept in step with shared/pantry-planning.js and user-management-worker. */
+import {
+  PANTRY_UNIT_ALIASES,
+  normalizePantryUnit,
+} from '../../user-management-worker/src/services/pantry-normalize';
 
 export function normalizeName(value: string): string {
   return value
@@ -10,23 +14,7 @@ export function normalizeName(value: string): string {
     .trim();
 }
 
-const UNIT_ALIASES: Record<string, string> = {
-  bag: 'bag', bags: 'bag', bottle: 'bottle', bottles: 'bottle', box: 'box', boxes: 'box',
-  can: 'can', cans: 'can', cup: 'cup', cups: 'cup', c: 'cup',
-  dozen: 'dozen', doz: 'dozen',
-  gram: 'g', grams: 'g', g: 'g', kilogram: 'kg', kilograms: 'kg', kg: 'kg',
-  pound: 'lb', pounds: 'lb', lb: 'lb', lbs: 'lb', ounce: 'oz', ounces: 'oz', oz: 'oz',
-  tablespoon: 'tbsp', tablespoons: 'tbsp', tbsp: 'tbsp', teaspoon: 'tsp', teaspoons: 'tsp', tsp: 'tsp',
-  milliliter: 'ml', milliliters: 'ml', millilitre: 'ml', millilitres: 'ml', ml: 'ml',
-  liter: 'l', liters: 'l', litre: 'l', litres: 'l', l: 'l',
-  pinch: 'pinch', pinches: 'pinch', bunch: 'bunch', bunches: 'bunch',
-  clove: 'clove', cloves: 'clove', slice: 'slice', slices: 'slice',
-  piece: 'piece', pieces: 'piece', sprig: 'sprig', sprigs: 'sprig',
-  rack: 'rack', racks: 'rack', head: 'head', heads: 'head', stalk: 'stalk', stalks: 'stalk',
-  stick: 'stick', sticks: 'stick', jar: 'jar', jars: 'jar', pkg: 'package', package: 'package', packages: 'package',
-};
-
-const KNOWN_UNITS = new Set(Object.keys(UNIT_ALIASES));
+const KNOWN_UNITS = new Set(Object.keys(PANTRY_UNIT_ALIASES));
 const STOP_WORDS = new Set(['a', 'an', 'and', 'of', 'or', 'the', 'to', 'for', 'with', 'divided', 'as', 'needed']);
 export const PANTRY_STAPLES = new Set(['salt', 'water', 'ice', 'pepper', 'black pepper', 'kosher salt', 'sea salt']);
 
@@ -34,12 +22,15 @@ const UNICODE_FRACTIONS: Record<string, number> = {
   '¼': 0.25, '½': 0.5, '¾': 0.75, '⅓': 1 / 3, '⅔': 2 / 3, '⅛': 0.125, '⅜': 0.375, '⅝': 0.625, '⅞': 0.875,
 };
 
-const NUMBER_TOKEN = '(?:\\d+\\s+\\d+\\s*\\/\\s*\\d+|\\d+\\s*\\/\\s*\\d+|\\d+(?:\\.\\d+)?|\\.\\d+|[¼½¾⅓⅔⅛⅜⅝⅞])';
-const LEADING_QTY_RE = new RegExp(`^\\s*(${NUMBER_TOKEN})(?:\\s*[-–]\\s*${NUMBER_TOKEN})?\\s*(.*)$`);
+const NUMBER_PATTERN = '(?:\\d+\\s+\\d+\\s*\\/\\s*\\d+|\\d+\\s*\\/\\s*\\d+|\\d+(?:\\.\\d+)?|\\.\\d+|[¼½¾⅓⅔⅛⅜⅝⅞])';
+const LEADING_QTY_RE = new RegExp(`^\\s*(${NUMBER_TOKEN(NUMBER_PATTERN)})(?:\\s*[-–]\\s*${NUMBER_PATTERN})?\\s*(.*)$`);
+
+function NUMBER_TOKEN(pattern: string): string {
+  return pattern;
+}
 
 export function normalizeUnit(value: string | null | undefined): string {
-  const unit = (value ?? '').trim().toLowerCase();
-  return UNIT_ALIASES[unit] ?? unit;
+  return normalizePantryUnit(value) ?? '';
 }
 
 /** Used when the user has not chosen a time zone (legacy tokens, grants made before the setting existed). */
@@ -116,7 +107,7 @@ export function parseQuantityAndUnit(
   rawQuantity: unknown,
   rawUnit?: string | null,
 ): { quantity: number | null; unit: string | null } {
-  const fallbackUnit = rawUnit?.trim() ? rawUnit.trim() : null;
+  const fallbackUnit = normalizePantryUnit(rawUnit);
   if (typeof rawQuantity === 'number' && Number.isFinite(rawQuantity) && rawQuantity >= 0) {
     return { quantity: rawQuantity, unit: fallbackUnit };
   }
@@ -128,9 +119,12 @@ export function parseQuantityAndUnit(
   const quantity = parseNumericToken(match[1]);
   if (quantity === null || quantity < 0) return { quantity: null, unit: fallbackUnit };
   const rest = match[2].trim();
-  // Accept a trailing single-word unit (e.g. "dozen", "oz", "cans") if no explicit unit was provided.
-  const parsedUnit = !fallbackUnit && /^[a-zA-Z]{1,24}$/.test(rest) ? normalizeUnit(rest) : fallbackUnit;
-  if (rest && !fallbackUnit && !/^[a-zA-Z]{1,24}$/.test(rest)) {
+  const normalizedRestKey = rest.toLowerCase().replace(/\./g, '').replace(/\s+/g, ' ').trim();
+  const isKnownMultiWordUnit = Boolean(normalizedRestKey && Object.hasOwn(PANTRY_UNIT_ALIASES, normalizedRestKey));
+  const isSingleWordUnit = /^[a-zA-Z]{1,24}$/.test(rest);
+  // Accept a trailing unit ("dozen", "oz", "cans", or known alias like "fl oz") if no explicit unit was provided.
+  const parsedUnit = !fallbackUnit && (isSingleWordUnit || isKnownMultiWordUnit) ? normalizeUnit(rest) : fallbackUnit;
+  if (rest && !fallbackUnit && !isSingleWordUnit && !isKnownMultiWordUnit) {
     return { quantity: null, unit: fallbackUnit };
   }
   return { quantity: Math.round(quantity * 1000) / 1000, unit: parsedUnit };

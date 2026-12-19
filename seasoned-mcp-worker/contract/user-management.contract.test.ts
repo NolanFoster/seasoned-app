@@ -251,4 +251,45 @@ describe('MCP tools against the real user-management-worker', () => {
     expect(groceryRes.status).toBe(403);
     expect(await groceryRes.json()).toMatchObject({ code: 'forbidden_scope', requiredScope: 'grocery:read' });
   });
+
+  it('normalizes receipt-style pantry imports and grocery restocks consistently against user-management-worker', async () => {
+    const { env } = backend();
+    const client = await connect(env);
+
+    const added = await callTool(client, 'pantry_add_items', {
+      items: [
+        { name: 'EL PATO SCE CHILI', quantity: 2, unit: 'Cans' },
+        { name: 'PEDIALYTE ADVANCED', quantity: 1, unit: 'Bottle' },
+        { name: 'VANILLA ICE CREAM', quantity: 1, unit: 'Pint' },
+      ],
+    });
+    expect(added.isError).toBe(false);
+    expect(added.data.results.map((r: any) => [r.item.name, r.item.unit, r.item.location])).toEqual([
+      ['El Pato Sauce Chili', 'can', 'pantry'],
+      ['Pedialyte Advanced', 'bottle', 'pantry'],
+      ['Vanilla Ice Cream', 'pint', 'freezer'],
+    ]);
+
+    // A second import with consistent casing/spelling merges instead of creating a duplicate.
+    const merged = await callTool(client, 'pantry_add_items', {
+      items: [{ name: 'El Pato Sauce Chili', quantity: 1, unit: 'can' }],
+    });
+    expect(merged.data.results[0]).toMatchObject({
+      action: 'merged',
+      item: { name: 'El Pato Sauce Chili', quantity: 3, unit: 'can', location: 'pantry' },
+    });
+
+    // Restocking from grocery_mark_purchased infers location and normalizes units end-to-end.
+    await callTool(client, 'grocery_add_items', {
+      items: [{ name: 'ORG BBY SPNCH', quantity: '5', unit: 'OZ' }],
+    });
+    const list = await callTool(client, 'grocery_list_get');
+    const spinach = list.data.items.find((item: any) => item.name === 'ORG BBY SPNCH');
+    const restocked = await callTool(client, 'grocery_mark_purchased', { items: [{ id: spinach.id }] });
+    expect(restocked.isError).toBe(false);
+    expect(restocked.data.pantry[0]).toMatchObject({
+      action: 'created',
+      item: { name: 'Organic Baby Spinach', quantity: 5, unit: 'oz', location: 'fridge' },
+    });
+  });
 });

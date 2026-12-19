@@ -1,10 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { buildPantryDebitProposal, buildPantryWasteEvent } from '../../shared/pantry-ledger.js'
+import {
+  PANTRY_LOCATIONS,
+  isValidExplicitLocation,
+  normalizePantryName,
+  normalizePantryUnit,
+  resolvePantryLocation,
+} from './pantryNormalize.js'
 
 const USER_MANAGEMENT_URL = import.meta.env.VITE_USER_MANAGEMENT_URL
 const CACHE_PREFIX = 'seasoned_pantry_'
 
-export const PANTRY_LOCATIONS = ['fridge', 'freezer', 'pantry', 'other']
+export { PANTRY_LOCATIONS }
 
 function cacheKey(userId) {
   return `${CACHE_PREFIX}${encodeURIComponent(String(userId || 'guest'))}`
@@ -30,22 +37,30 @@ function itemPayload(item, { partial = false } = {}) {
   const has = (key) => Object.prototype.hasOwnProperty.call(item || {}, key)
   const hasExpiry = has('expiresOn') || has('expires_on')
 
-  if (!partial || has('name')) payload.name = item?.name
+  if (!partial || has('name')) payload.name = normalizePantryName(item?.name)
   if (!partial || has('quantity')) payload.quantity = item?.quantity === '' ? null : item?.quantity ?? null
-  if (!partial || has('unit')) payload.unit = item?.unit || null
-  if (!partial || has('location')) payload.location = item?.location || 'pantry'
+  if (!partial || has('unit')) payload.unit = normalizePantryUnit(item?.unit)
+  if (!partial || has('location')) {
+    if (isValidExplicitLocation(item?.location)) {
+      payload.location = item.location.trim().toLowerCase()
+    } else if (partial && has('location')) {
+      payload.location = 'auto'
+    }
+  }
   if (!partial || hasExpiry) payload.expiresOn = item?.expiresOn || item?.expires_on || null
   if (!partial || has('tags')) payload.tags = Array.isArray(item?.tags) ? item.tags : []
   return payload
 }
 
 function normalizeItem(item) {
+  const name = normalizePantryName(item?.name) || String(item?.name || '').trim()
   return {
     ...item,
     id: item.id ?? `local-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    name,
     quantity: item.quantity === '' || item.quantity === undefined ? null : item.quantity,
-    unit: item.unit || null,
-    location: PANTRY_LOCATIONS.includes(item.location) ? item.location : 'pantry',
+    unit: normalizePantryUnit(item.unit),
+    location: resolvePantryLocation(item.location, name),
     expiresOn: item.expiresOn || item.expires_on || null,
     tags: Array.isArray(item.tags) ? item.tags : [],
   }
@@ -177,11 +192,12 @@ export function usePantry(token, userId, enabled = true, apiUrl = USER_MANAGEMEN
   }, [syncPendingItems])
 
   const addItem = useCallback(async (input) => {
-    const optimistic = normalizeItem(itemPayload(input))
+    const payload = itemPayload(input)
+    const optimistic = normalizeItem({ ...payload, location: input?.location })
     persist([optimistic, ...itemsRef.current])
     if (!token || !apiUrl) return optimistic
     try {
-      const body = await request('/me/pantry-items', { method: 'POST', body: JSON.stringify(itemPayload(input)) })
+      const body = await request('/me/pantry-items', { method: 'POST', body: JSON.stringify(payload) })
       const saved = normalizeItem(body.data || optimistic)
       persist([saved, ...itemsRef.current.filter((item) => item.id !== optimistic.id)])
       setSyncError('')

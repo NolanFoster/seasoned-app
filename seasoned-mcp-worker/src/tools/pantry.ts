@@ -1,4 +1,9 @@
 import { z } from 'zod';
+import {
+  normalizePantryName,
+  normalizePantryUnit,
+  resolvePantryLocation,
+} from '../../../user-management-worker/src/services/pantry-normalize';
 import type { LedgerEvent, LedgerLine, PantryItem, PantryItemInput, UserApi } from '../backend';
 import { guard, isRecord, ok, ToolInputError } from '../result';
 import {
@@ -22,7 +27,8 @@ export const pantryItemInput = z.object({
   name: z.string().trim().min(1).max(200).describe('What it is, e.g. "whole milk"'),
   quantity: z.number().nonnegative().optional().describe('Amount on hand, in `unit`'),
   unit: z.string().trim().max(40).optional().describe('e.g. g, kg, ml, l, cup, can, piece'),
-  location: z.enum(LOCATIONS).optional().describe('Where it is stored; defaults to pantry'),
+  location: z.enum(LOCATIONS).optional()
+    .describe('Where it is stored; inferred from item name when omitted (e.g. ice cream -> freezer, milk -> fridge, fallback pantry)'),
   expires_on: DATE.optional().describe('Best-before or use-by date (YYYY-MM-DD)'),
   tags: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
 });
@@ -83,7 +89,7 @@ export async function addToPantry(
   { continueOnError = false } = {},
 ): Promise<PantryAddOutcome[]> {
   const failed = (input: PantryAddInput, error: unknown): PantryAddOutcome =>
-    ({ action: 'failed', name: input.name, error: error instanceof Error ? error.message : String(error) });
+    ({ action: 'failed', name: normalizePantryName(input.name) || input.name, error: error instanceof Error ? error.message : String(error) });
   let existing: PantryItem[];
   try {
     existing = merge ? await user.listPantry() : [];
@@ -104,13 +110,25 @@ export async function addToPantry(
 }
 
 async function addOne(user: UserApi, existing: PantryItem[], input: PantryAddInput, merge: boolean): Promise<PantryAddOutcome> {
+  const normalizedName = normalizePantryName(input.name) || input.name.trim();
+  const normalizedUnit = normalizePantryUnit(input.unit);
+  const resolvedLocation = resolvePantryLocation(input.location, normalizedName);
+  const normalizedPayload: PantryItemInput = {
+    name: normalizedName,
+    ...(input.quantity !== undefined ? { quantity: input.quantity } : {}),
+    ...(normalizedUnit !== null ? { unit: normalizedUnit } : {}),
+    location: resolvedLocation,
+    ...(input.expires_on !== undefined ? { expires_on: input.expires_on } : {}),
+    ...(input.tags !== undefined ? { tags: input.tags } : {}),
+  };
+
   const match = merge
-    ? existing.find((item) => normalizeName(item.name) === normalizeName(input.name)
-      && normalizeUnit(item.unit) === normalizeUnit(input.unit)
-      && (!input.location || item.location === input.location))
+    ? existing.find((item) => normalizeName(item.name) === normalizeName(normalizedName)
+      && normalizeUnit(item.unit) === normalizeUnit(normalizedUnit)
+      && (!input.location || item.location === resolvedLocation))
     : undefined;
   if (!match) {
-    const created = await user.createPantryItem(input as PantryItemInput);
+    const created = await user.createPantryItem(normalizedPayload);
     existing.push(created);
     return { action: 'created', item: view(created) };
   }
@@ -249,7 +267,13 @@ export const registerPantryTools: RegisterTools = (server, { user, recipes, loca
     const patch: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(fields)) {
       if (value === undefined) continue;
-      patch[key] = key === 'unit' && value === '' ? null : value;
+      if (key === 'name' && typeof value === 'string') {
+        patch.name = normalizePantryName(value) || value.trim();
+      } else if (key === 'unit') {
+        patch.unit = value === '' ? null : normalizePantryUnit(value);
+      } else {
+        patch[key] = value;
+      }
     }
     for (const field of clear_fields ?? []) {
       patch[field] = null;

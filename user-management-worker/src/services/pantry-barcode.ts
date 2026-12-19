@@ -1,4 +1,13 @@
-export type PantryLocation = 'fridge' | 'freezer' | 'pantry' | 'other';
+import {
+  MAX_NAME_LENGTH,
+  MAX_UNIT_LENGTH,
+  type PantryLocation,
+  inferPantryLocation,
+  normalizePantryName,
+  normalizePantryUnit,
+} from './pantry-normalize';
+
+export type { PantryLocation };
 
 export interface BarcodeProduct {
   barcode: string;
@@ -22,8 +31,6 @@ export class BarcodeLookupUpstreamError extends Error {
   }
 }
 
-const MAX_NAME_LENGTH = 200;
-const MAX_UNIT_LENGTH = 40;
 const MAX_BRAND_LENGTH = 100;
 const LOOKUP_TIMEOUT_MS = 8000;
 
@@ -38,53 +45,6 @@ const OPEN_FOOD_FACTS_FIELDS = [
   'categories_tags',
   'image_front_small_url',
 ].join(',');
-
-const FREEZER_KEYWORDS = [
-  'frozen',
-  'ice-cream',
-  'ice-creams',
-  'sorbet',
-  'gelato',
-  'surgele',
-  'popsicles',
-];
-
-const FRIDGE_KEYWORDS = [
-  'dairy',
-  'dairies',
-  'milk',
-  'milks',
-  'cheese',
-  'cheeses',
-  'yogurt',
-  'yogurts',
-  'yoghurt',
-  'butter',
-  'cream',
-  'creams',
-  'egg',
-  'eggs',
-  'meat',
-  'meats',
-  'poultry',
-  'beef',
-  'pork',
-  'chicken',
-  'turkey',
-  'seafood',
-  'fish',
-  'deli',
-  'cold-cuts',
-  'fresh-',
-  'refrigerated',
-  'chilled',
-  'tofu',
-  'hummus',
-  'produce',
-  'fresh-vegetables',
-  'fresh-fruits',
-  'salads',
-];
 
 export function normalizeBarcode(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
@@ -108,7 +68,7 @@ export function parseQuantityText(raw: unknown): { quantity: number | null; unit
   if (multiMatch) {
     const count = Number(multiMatch[1].replace(',', '.'));
     const perUnit = Number(multiMatch[2].replace(',', '.'));
-    const unit = cleanText((multiMatch[3] || '').replace(/\./g, ''), MAX_UNIT_LENGTH);
+    const unit = normalizePantryUnit(multiMatch[3]);
     if (Number.isFinite(count) && Number.isFinite(perUnit) && count > 0 && perUnit > 0) {
       const total = Math.round(count * perUnit * 100) / 100;
       return { quantity: total, unit };
@@ -119,7 +79,7 @@ export function parseQuantityText(raw: unknown): { quantity: number | null; unit
   const singleMatch = text.match(/(\d+(?:[.,]\d+)?)\s*(fl\.?\s*oz|[a-zA-Z]+)?/i);
   if (singleMatch) {
     const quantity = Number(singleMatch[1].replace(',', '.'));
-    const unit = cleanText((singleMatch[2] || '').replace(/\./g, ''), MAX_UNIT_LENGTH);
+    const unit = normalizePantryUnit(singleMatch[2]);
     if (Number.isFinite(quantity) && quantity > 0) {
       return { quantity, unit };
     }
@@ -128,19 +88,8 @@ export function parseQuantityText(raw: unknown): { quantity: number | null; unit
   return { quantity: null, unit: null };
 }
 
-export function inferLocationFromCategories(categoriesTags: unknown): PantryLocation {
-  if (!Array.isArray(categoriesTags) || categoriesTags.length === 0) return 'pantry';
-  const tags = categoriesTags
-    .filter((tag): tag is string => typeof tag === 'string')
-    .map((tag) => tag.toLowerCase());
-
-  for (const tag of tags) {
-    if (FREEZER_KEYWORDS.some((keyword) => tag.includes(keyword))) return 'freezer';
-  }
-  for (const tag of tags) {
-    if (FRIDGE_KEYWORDS.some((keyword) => tag.includes(keyword))) return 'fridge';
-  }
-  return 'pantry';
+export function inferLocationFromCategories(categoriesTags: unknown, productName = ''): PantryLocation {
+  return inferPantryLocation(productName, { categoriesTags });
 }
 
 function parseStructuredQuantity(product: Record<string, unknown>): { quantity: number | null; unit: string | null } {
@@ -150,7 +99,7 @@ function parseStructuredQuantity(product: Record<string, unknown>): { quantity: 
     : typeof rawQty === 'string' && rawQty.trim()
       ? Number(rawQty.replace(',', '.'))
       : NaN;
-  const rawUnit = cleanText(product.product_quantity_unit, MAX_UNIT_LENGTH);
+  const rawUnit = normalizePantryUnit(cleanText(product.product_quantity_unit, MAX_UNIT_LENGTH));
 
   if (Number.isFinite(parsedQty) && parsedQty > 0) {
     return {
@@ -223,17 +172,18 @@ export async function lookupBarcodeProduct(
     typeof product.brands === 'string' ? product.brands.split(',')[0] : null,
     MAX_BRAND_LENGTH,
   );
-  const name = cleanText(product.product_name_en, MAX_NAME_LENGTH)
+  const rawName = cleanText(product.product_name_en, MAX_NAME_LENGTH)
     || cleanText(product.product_name, MAX_NAME_LENGTH)
     || cleanText(product.generic_name, MAX_NAME_LENGTH)
     || brand;
 
+  const name = rawName ? normalizePantryName(rawName) : null;
   if (!name) {
     return { found: false, barcode };
   }
 
   const { quantity, unit } = parseStructuredQuantity(product);
-  const location = inferLocationFromCategories(product.categories_tags);
+  const location = inferLocationFromCategories(product.categories_tags, name);
   const rawImage = cleanText(product.image_front_small_url, 500);
   const imageUrl = rawImage && /^https?:\/\//i.test(rawImage) ? rawImage : null;
 
