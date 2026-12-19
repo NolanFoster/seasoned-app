@@ -55,6 +55,46 @@ describe('pantry tools', () => {
     expect(user.calls.filter((call) => call.method === 'POST')).toHaveLength(1);
   });
 
+  it('sends normalized names, units and quantities, and leaves an omitted location for the backend to infer', async () => {
+    const user = userService({
+      'POST /me/pantry-items': ({ body }) => ({ success: true, data: { id: 99, tags: [], expires_on: null, quantity: null, unit: null, location: 'pantry', ...body } }),
+    }, []);
+    const client = await connect(makeEnv({ USER_MGMT: user.binding }));
+    const result = await callTool(client, 'pantry_add_items', {
+      items: [
+        { name: 'ORG BBY SPNCH 5OZ' },
+        { name: 'Snoqualmie Vanilla Ice Cream', unit: 'Box' },
+        { name: 'Pedialyte Advanced', quantity: 2, unit: 'Bottles', location: 'other' },
+      ],
+    });
+    expect(result.isError).toBe(false);
+    expect(user.calls.filter((call) => call.method === 'POST').map((call) => call.body)).toEqual([
+      { name: 'Organic Baby Spinach', quantity: 5, unit: 'oz' },
+      { name: 'Snoqualmie Vanilla Ice Cream', unit: 'box' },
+      // A location the agent chose is passed through untouched.
+      { name: 'Pedialyte Advanced', quantity: 2, unit: 'bottle', location: 'other' },
+    ]);
+  });
+
+  it('merges receipt spellings into the stored row instead of creating a near-duplicate', async () => {
+    const sauce = { id: 21, name: 'El Pato Sauce Chili', quantity: 1, unit: 'can', location: 'pantry', expires_on: null, tags: [] };
+    const user = userService({
+      'PATCH /me/pantry-items/21': ({ body }) => ({ success: true, data: { ...sauce, ...body } }),
+    }, [sauce]);
+    const client = await connect(makeEnv({ USER_MGMT: user.binding }));
+    const result = await callTool(client, 'pantry_add_items', { items: [{ name: 'EL PATO SCE CHILI', quantity: 2, unit: 'Cans' }] });
+    expect(result.data.results[0]).toMatchObject({ action: 'merged', item: { id: 21, quantity: 3 } });
+    expect(user.calls.some((call) => call.method === 'POST')).toBe(false);
+  });
+
+  it('matches stored rows saved before normalization existed', async () => {
+    const legacy = { id: 22, name: 'ORG BBY SPNCH', quantity: 1, unit: 'Bags', location: 'fridge', expires_on: null, tags: [] };
+    const user = userService({ 'PATCH /me/pantry-items/22': ({ body }) => ({ success: true, data: { ...legacy, ...body } }) }, [legacy]);
+    const client = await connect(makeEnv({ USER_MGMT: user.binding }));
+    const result = await callTool(client, 'pantry_add_items', { items: [{ name: 'Organic baby spinach', quantity: 1, unit: 'bag' }] });
+    expect(result.data.results[0]).toMatchObject({ action: 'merged', item: { id: 22, quantity: 2 } });
+  });
+
   it('creates duplicates only when asked to', async () => {
     const user = userService({ 'POST /me/pantry-items': ({ body }) => ({ success: true, data: { id: 100, ...body } }) });
     const client = await connect(makeEnv({ USER_MGMT: user.binding }));
