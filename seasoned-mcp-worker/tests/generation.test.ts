@@ -294,6 +294,37 @@ describe('recipe_generate', () => {
     expect(gen.calls).toHaveLength(0);
   });
 
+  it('explains a missing backend profile:read scope when the grant has it (stale auth-worker)', async () => {
+    const gen = generationService();
+    const refusing = userService({
+      profile: () => jsonResponse({ success: false, code: 'forbidden_scope', requiredScope: 'profile:read', message: 'Token is missing required scope: profile:read' }, 403),
+    });
+    const scoped = await connectWithScopes(makeEnv({ USER_MGMT: refusing.binding, RECIPE_GEN: gen.binding }), MCP_SCOPES);
+    for (const allergens of [undefined, ['peanuts'], []]) {
+      const refused = await callTool(scoped, 'recipe_generate', { recipe_name: 'Pasta', use_pantry: false, ...(allergens ? { allergens } : {}) });
+      expect(refused.isError).toBe(true);
+      expect(refused.data.error.code).toBe('unavailable');
+      expect(refused.summary).toContain('does not carry profile:read');
+      expect(refused.summary).toContain('auth-worker');
+      expect(refused.summary).toContain('configuration problem');
+      expect(refused.data).toMatchObject({ cause: 'downstream_token_missing_scope', required_scope: 'profile:read' });
+    }
+    // Still fails closed: nothing is generated and passing allergens does not bypass it.
+    expect(gen.calls).toHaveLength(0);
+
+    // A 403 that is not a scope refusal keeps the generic configuration message.
+    const other = userService({ profile: () => jsonResponse({ success: false, message: 'Forbidden' }, 403) });
+    const generic = await callTool(
+      await connectWithScopes(makeEnv({ USER_MGMT: other.binding, RECIPE_GEN: gen.binding }), MCP_SCOPES),
+      'recipe_generate',
+      { recipe_name: 'Pasta', use_pantry: false },
+    );
+    expect(generic.data.error.code).toBe('unavailable');
+    expect(generic.summary).toContain('configuration problem');
+    expect(generic.summary).not.toContain('does not carry profile:read');
+    expect(gen.calls).toHaveLength(0);
+  });
+
   it('reports a safety block with its summaries instead of a bare rejection', async () => {
     const user = userService();
     const gen = generationService({

@@ -213,10 +213,31 @@ async function loadProfile(
     if (error.status === 404) {
       return { profile: null, allergens: [], excludes: [], note: 'Culinary profiles are not enabled on this deployment; only the allergens passed in were applied.' };
     }
+    if (error.status === 403) {
+      // The grant (checked above) includes profile:read, so a refusal here means
+      // the downstream token minted by auth-worker did not carry it: auth-worker
+      // silently drops scopes it does not know, so a stale auth-worker produces
+      // exactly this while every other tool keeps working. Not user-fixable.
+      const scopeRefusal = error.body?.code === 'forbidden_scope';
+      console.error('profile:read was granted but user-management-worker refused /me/culinary-profile', {
+        code: error.body?.code ?? null,
+        requiredScope: error.body?.requiredScope ?? null,
+      });
+      throw new ToolInputError(
+        'Seasoned refused to read the user\'s saved allergies even though profile:read was granted, so no recipe can be generated safely. '
+          + (scopeRefusal
+            ? 'The backend token this connection received does not carry profile:read, which usually means auth-worker is older than seasoned-mcp-worker and drops the scope. '
+              + 'Re-granting access will not fix it. '
+            : '')
+          + 'This is a server configuration problem; tell the user.',
+        scopeRefusal
+          ? { cause: 'downstream_token_missing_scope', required_scope: 'profile:read', operator_action: 'Deploy auth-worker (it must list profile:read in AGENT_SCOPES) before or together with seasoned-mcp-worker.' }
+          : undefined,
+        'unavailable',
+      );
+    }
     throw new ToolInputError(
-      error.status === 403
-        ? 'Seasoned refused to read the user\'s saved allergies even though profile:read was granted, so no recipe can be generated safely. This is a server configuration problem; tell the user.'
-        : 'Could not read the user\'s saved allergies, so no recipe can be generated safely right now. Retrying once is reasonable.',
+      'Could not read the user\'s saved allergies, so no recipe can be generated safely right now. Retrying once is reasonable.',
       undefined,
       'unavailable',
     );

@@ -104,9 +104,26 @@ export async function mintDownstreamAgentToken(
     }),
   }));
 
-  const body = await response.json().catch(() => ({})) as { success?: boolean; token?: string; expiresAt?: number; message?: string };
+  const body = await response.json().catch(() => ({})) as { success?: boolean; token?: string; expiresAt?: number; message?: string; scope?: string };
   if (!response.ok || !body.success || !body.token) {
     return { ok: false, status: 503, message: body.message || 'Unable to mint downstream agent token' };
   }
+  warnOnDroppedScopes(props, body.scope);
   return { ok: true, token: body.token, expiresAt: body.expiresAt };
+}
+
+/**
+ * auth-worker silently drops scopes it does not know, so an auth-worker that is
+ * older than this worker hands back a token without them while the grant still
+ * lists them. Tools that need such a scope then fail with an opaque 403 from
+ * user-management-worker. Log the mismatch (scope names only, never the token)
+ * so it can be spotted in the worker logs.
+ */
+function warnOnDroppedScopes(props: OAuthGrantProps, returnedScope: unknown): void {
+  if (typeof returnedScope !== 'string') return;
+  const returned = new Set(returnedScope.split(/\s+/).filter(Boolean));
+  const dropped = props.scopes.filter((scope) => !returned.has(scope));
+  if (dropped.length > 0) {
+    console.warn(`auth-worker minted a downstream token without granted scope(s): ${dropped.join(', ')}. Deploy auth-worker before seasoned-mcp-worker when MCP_SCOPES gains a scope.`);
+  }
 }
