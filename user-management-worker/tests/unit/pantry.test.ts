@@ -47,8 +47,36 @@ function env(overrides: Partial<Bindings> = {}): Bindings {
 describe('pantry validation and normalization', () => {
   it('normalizes tags, location, and optional values', () => {
     expect(normalizePantryItemInput({ name: '  Chickpeas  ', quantity: '2', unit: ' cans ', tags: ['Staple', 'staple'] })).toEqual({
-      name: 'Chickpeas', quantity: 2, unit: 'cans', location: 'pantry', expires_on: null, tags: ['staple'],
+      name: 'Chickpeas', quantity: 2, unit: 'can', location: 'pantry', expires_on: null, tags: ['staple'],
     });
+  });
+
+  it('infers a missing location from the name on create, but keeps one the caller chose', () => {
+    expect(normalizePantryItemInput({ name: 'Vanilla ice cream' })).toMatchObject({ location: 'freezer' });
+    expect(normalizePantryItemInput({ name: 'Vanilla ice cream', location: null })).toMatchObject({ location: 'freezer' });
+    expect(normalizePantryItemInput({ name: 'Vanilla ice cream', location: '' })).toMatchObject({ location: 'freezer' });
+    expect(normalizePantryItemInput({ name: 'Vanilla ice cream', location: 'fridge' })).toMatchObject({ location: 'fridge' });
+    expect(normalizePantryItemInput({ name: 'Mystery item' })).toMatchObject({ location: 'pantry' });
+  });
+
+  it('normalizes receipt-style names and moves a pack size out of the name on create', () => {
+    expect(normalizePantryItemInput({ name: 'ORG BBY SPNCH 5OZ' })).toMatchObject({
+      name: 'Organic Baby Spinach', quantity: 5, unit: 'oz', location: 'fridge',
+    });
+    // A quantity the caller gave is never overwritten by the size in the name.
+    expect(normalizePantryItemInput({ name: 'Pedialyte 1L', quantity: 2 })).toMatchObject({ name: 'Pedialyte 1L', quantity: 2, unit: null });
+  });
+
+  it('normalizes only the fields sent on a partial update and never infers a location', () => {
+    expect(normalizePantryItemInput({ unit: 'Boxes' }, { partial: true })).toEqual({ unit: 'box' });
+    expect(normalizePantryItemInput({ name: 'FROZEN PEAS' }, { partial: true })).toEqual({ name: 'Frozen Peas' });
+    expect(normalizePantryItemInput({ name: 'Ice cream', unit: '  ' }, { partial: true })).toEqual({ name: 'Ice cream', unit: null });
+  });
+
+  it('treats a blank location as unset on create only', () => {
+    expect(validatePantryItemInput({ name: 'Rice', location: null })).toEqual([]);
+    expect(validatePantryItemInput({ name: 'Rice', location: '' })).toEqual([]);
+    expect(validatePantryItemInput({ location: '' }, { partial: true })).toEqual(['location must be one of fridge, freezer, pantry, other']);
   });
 
   it('rejects invalid names, locations, quantities, and dates', () => {
@@ -129,6 +157,34 @@ describe('authenticated pantry routes', () => {
     expect(bind).toHaveBeenCalledWith('user-a');
   });
 
+  it('normalizes what the app UI and MCP tools send through POST and PATCH /me/pantry-items', async () => {
+    const row = (overrides: Record<string, unknown>) => ({
+      id: 8, user_id: 'user-a', name: 'x', quantity: null, unit: null, location: 'pantry',
+      expires_on: null, tags: '[]', created_at: '2026-01-01', updated_at: '2026-01-01', ...overrides,
+    });
+    const bind = vi.fn().mockReturnValue({ first: vi.fn().mockResolvedValue(row({})) });
+    const prepare = vi.fn().mockReturnValue({ bind });
+    const headers = { authorization: `Bearer ${await tokenFor('user-a')}`, 'content-type': 'application/json' };
+
+    // No location chosen (the UI's "Auto" option, or an MCP call that omitted it): inferred from the name.
+    await app.fetch(new Request('https://example.test/me/pantry-items', {
+      method: 'POST', headers, body: JSON.stringify({ name: 'SNOQUALMIE VANILLA ICE CREAM', quantity: 1, unit: 'Cartons' }),
+    }), env({ USER_DB: { prepare } as never }));
+    expect(bind).toHaveBeenLastCalledWith('user-a', 'Snoqualmie Vanilla Ice Cream', 1, 'carton', 'freezer', null, '[]');
+
+    // A location the user picked is kept, even when the name suggests otherwise.
+    await app.fetch(new Request('https://example.test/me/pantry-items', {
+      method: 'POST', headers, body: JSON.stringify({ name: 'Ice cream', location: 'fridge' }),
+    }), env({ USER_DB: { prepare } as never }));
+    expect(bind).toHaveBeenLastCalledWith('user-a', 'Ice cream', null, null, 'fridge', null, '[]');
+
+    // Updates normalize the unit spelling and leave the location alone.
+    await app.fetch(new Request('https://example.test/me/pantry-items/8', {
+      method: 'PATCH', headers, body: JSON.stringify({ unit: 'Cans' }),
+    }), env({ USER_DB: { prepare } as never }));
+    expect(bind).toHaveBeenLastCalledWith('can', 'user-a', 8);
+  });
+
   it('validates and creates an item under the verified subject', async () => {
     const bind = vi.fn().mockReturnValue({ first: vi.fn().mockResolvedValue({
       id: 8, user_id: 'user-a', name: 'Oats', quantity: 1, unit: 'bag', location: 'pantry',
@@ -159,9 +215,33 @@ describe('pantry photo scanning', () => {
 
   it('parses, normalizes, and deduplicates model candidates', () => {
     expect(parsePantryScanResponse('```json\n{"items":[{"name":"  Spinach ","quantity":"2","unit":"bags","location":"fridge","confidence":85},{"name":"spinach","location":"fridge","confidence":0.4},{"name":"unknown"}]}\n```')).toEqual([
-      expect.objectContaining({ name: 'Spinach', quantity: 2, unit: 'bags', location: 'fridge', confidence: 0.85, needsReview: true }),
-      expect.objectContaining({ name: 'unknown', location: 'other', confidence: 0.5 }),
+      expect.objectContaining({ name: 'Spinach', quantity: 2, unit: 'bag', location: 'fridge', confidence: 0.85, needsReview: true }),
+      expect.objectContaining({ name: 'unknown', location: 'pantry', confidence: 0.5 }),
     ]);
+  });
+
+  it('cleans receipt output: abbreviations, unit spelling, and locations the model got wrong', () => {
+    const items = parsePantryScanResponse({ items: [
+      { name: 'ORG BBY SPNCH 5OZ', quantity: null, unit: null, location: 'fridge', confidence: 0.9 },
+      { name: 'Snoqualmie Vanilla Ice Cream', quantity: 1, unit: 'Box', location: 'fridge', confidence: 0.8 },
+      { name: 'Pedialyte Advanced', quantity: 2, unit: 'Bottles', location: 'other', confidence: 0.8 },
+      { name: 'El Pato SCE Chili', quantity: 3, unit: 'Cans', location: 'pantry', confidence: 0.8 },
+    ] });
+    expect(items).toEqual([
+      expect.objectContaining({ name: 'Organic Baby Spinach', quantity: 5, unit: 'oz', location: 'fridge' }),
+      expect.objectContaining({ name: 'Snoqualmie Vanilla Ice Cream', quantity: 1, unit: 'box', location: 'freezer' }),
+      expect.objectContaining({ name: 'Pedialyte Advanced', quantity: 2, unit: 'bottle', location: 'pantry' }),
+      expect.objectContaining({ name: 'El Pato Sauce Chili', quantity: 3, unit: 'can', location: 'pantry' }),
+    ]);
+  });
+
+  it('keeps the model location when the name gives no hint, and dedupes on the cleaned name', () => {
+    const items = parsePantryScanResponse({ items: [
+      { name: 'DINNER ROLLS', location: 'freezer', confidence: 0.4 },
+      { name: 'Dinner Rolls', location: 'freezer', confidence: 0.7 },
+    ] });
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ name: 'Dinner Rolls', location: 'freezer', confidence: 0.7 });
   });
 
   it('sends a base64 multimodal data URI to Llama 4 Scout and returns reviewable candidates', async () => {
@@ -180,7 +260,7 @@ describe('pantry photo scanning', () => {
         },
       ],
     }));
-    expect(items[0]).toMatchObject({ name: 'Tomatoes', quantity: 3, unit: 'cans', location: 'pantry', needsReview: true });
+    expect(items[0]).toMatchObject({ name: 'Tomatoes', quantity: 3, unit: 'can', location: 'pantry', needsReview: true });
   });
 
   it('uses the receipt prompt when mode is receipt and parses OpenAI-style choices responses', async () => {
@@ -333,6 +413,25 @@ describe('pantry barcode lookup', () => {
 
     const fetchNetworkErr = vi.fn().mockRejectedValue(new Error('network down'));
     await expect(lookupBarcodeProduct('00000000', fetchNetworkErr as unknown as typeof fetch)).rejects.toBeInstanceOf(BarcodeLookupUpstreamError);
+  });
+
+  it('normalizes barcode names and units, and falls back to the name when categories say nothing', async () => {
+    const fetchIce = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      status: 1,
+      product: { product_name: 'VANILLA ICE CREAM', product_quantity: '1.5', product_quantity_unit: 'Liters', categories_tags: [] },
+    }), { status: 200 }));
+    expect(await lookupBarcodeProduct('0076808280098', fetchIce as unknown as typeof fetch)).toMatchObject({
+      found: true, product: { name: 'Vanilla Ice Cream', quantity: 1.5, unit: 'l', location: 'freezer' },
+    });
+
+    // Categories still win over the name.
+    const fetchCat = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      status: 1,
+      product: { product_name: 'Oat drink', categories_tags: ['en:dairies-substitutes', 'en:milks'] },
+    }), { status: 200 }));
+    expect(await lookupBarcodeProduct('0076808280098', fetchCat as unknown as typeof fetch)).toMatchObject({
+      found: true, product: { name: 'Oat drink', location: 'fridge' },
+    });
   });
 
   it('serves GET /me/pantry-barcode/:code with auth, validation, 404, 502, and scope checks', async () => {
