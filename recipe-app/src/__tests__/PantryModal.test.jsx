@@ -52,10 +52,33 @@ describe('PantryModal', () => {
       name: 'chickpeas',
       quantity: 2,
       unit: 'cans',
-      location: 'pantry',
       expiresOn: null,
       tags: [],
     }))
+    // No location was chosen, so none is sent and the server infers one from the name.
+    expect(baseProps.onAdd.mock.calls[0][0]).not.toHaveProperty('location')
+  })
+
+  test('defaults the location to Auto and sends the one the user picks', async () => {
+    render(<PantryModal {...baseProps} />)
+
+    const select = screen.getByLabelText('Location')
+    expect(select).toHaveValue('')
+    expect(screen.getByRole('option', { name: 'Auto (from name)' })).toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText('Ingredient'), { target: { value: 'ice cream' } })
+    fireEvent.change(select, { target: { value: 'fridge' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add to pantry' }))
+    await waitFor(() => expect(baseProps.onAdd).toHaveBeenCalledWith(expect.objectContaining({ name: 'ice cream', location: 'fridge' })))
+  })
+
+  test('offers Auto only when adding, so an edit never silently keeps a stale location', () => {
+    render(<PantryModal {...baseProps} items={[{ id: 12, name: 'spinach', quantity: 1, unit: 'bag', location: 'fridge', tags: [] }]} />)
+
+    expect(screen.getByRole('option', { name: 'Auto (from name)' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Edit spinach' }))
+    expect(screen.queryByRole('option', { name: 'Auto (from name)' })).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Location')).toHaveValue('fridge')
   })
 
   test('renders expiry and exposes edit and remove actions', async () => {
@@ -110,11 +133,12 @@ describe('PantryModal', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Add leftovers from/ }))
     await waitFor(() => expect(baseProps.onAdd).toHaveBeenNthCalledWith(1, {
-      name: 'rice', quantity: 1, unit: 'cup', location: 'pantry',
+      name: 'rice', quantity: 1, unit: 'cup',
     }))
     expect(baseProps.onAdd).toHaveBeenNthCalledWith(2, {
-      name: 'lime juice', quantity: '', unit: '', location: 'pantry',
+      name: 'lime juice', quantity: '', unit: '',
     })
+    expect(baseProps.onAdd.mock.calls[0][0]).not.toHaveProperty('location')
   })
 
   test('handles optional fields, loading state, validation, and offline failures', async () => {
@@ -198,8 +222,8 @@ describe('PantryModal', () => {
     fireEvent.click(screen.getByRole('button', { name: /Add leftovers from/ }))
     await waitFor(() => expect(screen.getByText('3 ingredients added to your pantry.')).toBeInTheDocument())
     expect(onAdd).toHaveBeenCalledTimes(3)
-    expect(onAdd).toHaveBeenNthCalledWith(1, { name: 'soy sauce', quantity: 2, unit: 'tbsp', location: 'pantry' })
-    expect(onAdd).toHaveBeenNthCalledWith(2, { name: 'brown rice', quantity: 1, unit: 'cup', location: 'pantry' })
-    expect(onAdd).toHaveBeenNthCalledWith(3, { name: 'oats', quantity: 0.5, unit: 'cup', location: 'pantry' })
+    expect(onAdd).toHaveBeenNthCalledWith(1, { name: 'soy sauce', quantity: 2, unit: 'tbsp' })
+    expect(onAdd).toHaveBeenNthCalledWith(2, { name: 'brown rice', quantity: 1, unit: 'cup' })
+    expect(onAdd).toHaveBeenNthCalledWith(3, { name: 'oats', quantity: 0.5, unit: 'cup' })
   })
 })

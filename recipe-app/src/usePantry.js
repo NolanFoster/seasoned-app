@@ -33,7 +33,10 @@ function itemPayload(item, { partial = false } = {}) {
   if (!partial || has('name')) payload.name = item?.name
   if (!partial || has('quantity')) payload.quantity = item?.quantity === '' ? null : item?.quantity ?? null
   if (!partial || has('unit')) payload.unit = item?.unit || null
-  if (!partial || has('location')) payload.location = item?.location || 'pantry'
+  // No location is sent unless the user chose one, so the backend can infer it from the name
+  // (ice cream -> freezer) the same way it does for MCP adds. Local-only items remember that
+  // they were never given one (`autoLocation`), so they stay unchosen when they sync later.
+  if ((!partial || has('location')) && item?.location && !item?.autoLocation) payload.location = item.location
   if (!partial || hasExpiry) payload.expiresOn = item?.expiresOn || item?.expires_on || null
   if (!partial || has('tags')) payload.tags = Array.isArray(item?.tags) ? item.tags : []
   return payload
@@ -177,7 +180,7 @@ export function usePantry(token, userId, enabled = true, apiUrl = USER_MANAGEMEN
   }, [syncPendingItems])
 
   const addItem = useCallback(async (input) => {
-    const optimistic = normalizeItem(itemPayload(input))
+    const optimistic = { ...normalizeItem(itemPayload(input)), ...(input?.location ? {} : { autoLocation: true }) }
     persist([optimistic, ...itemsRef.current])
     if (!token || !apiUrl) return optimistic
     try {
@@ -194,7 +197,7 @@ export function usePantry(token, userId, enabled = true, apiUrl = USER_MANAGEMEN
 
   const updateItem = useCallback(async (id, input) => {
     const previousItem = itemsRef.current.find((item) => item.id === id)
-    const nextItem = normalizeItem({ ...previousItem, ...input, id })
+    const nextItem = normalizeItem({ ...previousItem, ...input, id, ...(input?.location ? { autoLocation: false } : {}) })
     persist(itemsRef.current.map((item) => item.id === id ? nextItem : item))
     if (!token || !apiUrl || String(id).startsWith('local-')) return nextItem
     try {
