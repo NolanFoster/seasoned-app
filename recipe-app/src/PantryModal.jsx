@@ -15,7 +15,8 @@ const EMPTY_FORM = {
   name: '',
   quantity: '',
   unit: '',
-  location: 'pantry',
+  // '' = "Auto": the server picks from the item name (ice cream -> freezer), falling back to the pantry.
+  location: '',
   expiresOn: '',
   tags: '',
 }
@@ -82,7 +83,7 @@ function inputFromForm(form) {
     name: form.name.trim(),
     quantity: form.quantity === '' ? null : Number(form.quantity),
     unit: form.unit.trim() || null,
-    location: form.location,
+    ...(form.location ? { location: form.location } : {}),
     expiresOn: form.expiresOn || null,
     tags: form.tags.split(',').map((tag) => tag.trim()).filter(Boolean),
   }
@@ -192,7 +193,7 @@ export default function PantryModal({
       for (const ingredient of ingredients) {
         const parsed = parsePantryIngredient(ingredient)
         if (parsed.name) {
-          await onAdd({ ...parsed, location: 'pantry' })
+          await onAdd(parsed)
           addedCount += 1
         }
       }
@@ -319,6 +320,7 @@ export default function PantryModal({
             </label>
             <label className="pantry-field">Location
               <select value={form.location} onChange={(event) => updateField('location', event.target.value)}>
+                {editingId === null && <option value="">Auto (from name)</option>}
                 {PANTRY_LOCATIONS.map((location) => <option key={location} value={location}>{LOCATION_LABELS[location]}</option>)}
               </select>
             </label>

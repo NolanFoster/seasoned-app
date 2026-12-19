@@ -8,6 +8,8 @@ function PantryHarness() {
     <div>
       <output data-testid="count">{pantry.items.length}</output>
       <output data-testid="error">{pantry.syncError}</output>
+      <output data-testid="items">{pantry.items.map((item) => `${item.name}:${item.location}`).join('|')}</output>
+      <button type="button" onClick={() => pantry.addItem({ name: 'SNOQUALMIE ICE CREAM', unit: 'Box' })}>Add ice cream</button>
       <button type="button" onClick={() => pantry.addItem({ name: 'Rice', location: 'pantry' })}>Add rice</button>
       <button type="button" onClick={() => void pantry.updateItem(7, { name: 'Brown rice', location: 'pantry' }).catch(() => {})}>Rename rice</button>
       <button type="button" onClick={() => void pantry.removeItem(7).catch(() => {})}>Remove rice</button>
@@ -138,6 +140,50 @@ describe('usePantry', () => {
     expect(JSON.parse(patchCall[1].body)).toEqual({ name: 'Brown rice', location: 'pantry' })
     fireEvent.click(screen.getByRole('button', { name: 'Remove rice' }))
     await waitFor(() => expect(screen.getByTestId('count')).toHaveTextContent('1'))
+  })
+
+  test('sends no location when none was chosen and shows what the server normalized', async () => {
+    render(<PantryHarness />)
+    await waitFor(() => expect(screen.getByTestId('count')).toHaveTextContent('1'))
+    global.fetch.mockImplementation((url, options = {}) => {
+      if (options.method === 'POST') {
+        return Promise.resolve({ ok: true, status: 201, json: () => Promise.resolve({ success: true, data: {
+          id: 30, name: 'Snoqualmie Ice Cream', quantity: null, unit: 'box', location: 'freezer', tags: [],
+        } }) })
+      }
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ success: true, data: [] }) })
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add ice cream' }))
+    await waitFor(() => expect(screen.getByTestId('items')).toHaveTextContent('Snoqualmie Ice Cream:freezer'))
+    const postCall = global.fetch.mock.calls.find(([, options]) => options?.method === 'POST')
+    expect(JSON.parse(postCall[1].body)).toEqual({
+      name: 'SNOQUALMIE ICE CREAM', quantity: null, unit: 'Box', expiresOn: null, tags: [],
+    })
+  })
+
+  test('keeps an offline item unchosen so the backend still infers its location on sync', async () => {
+    global.fetch.mockRejectedValue(new Error('offline'))
+    Object.defineProperty(window.navigator, 'onLine', { value: false, configurable: true })
+    render(<PantryHarness />)
+    await waitFor(() => expect(screen.getByTestId('error')).toHaveTextContent('offline'))
+    fireEvent.click(screen.getByRole('button', { name: 'Add ice cream' }))
+    await waitFor(() => expect(screen.getByTestId('count')).toHaveTextContent('1'))
+
+    Object.defineProperty(window.navigator, 'onLine', { value: true, configurable: true })
+    global.fetch.mockReset()
+    global.fetch.mockImplementation((url, options = {}) => Promise.resolve({
+      ok: true,
+      status: options.method === 'POST' ? 201 : 200,
+      json: () => Promise.resolve({ success: true, data: options.method === 'POST'
+        ? { id: 31, name: 'Snoqualmie Ice Cream', location: 'freezer', tags: [] }
+        : [{ id: 31, name: 'Snoqualmie Ice Cream', location: 'freezer', tags: [] }] }),
+    }))
+    window.dispatchEvent(new Event('online'))
+    await waitFor(() => expect(global.fetch).toHaveBeenCalledWith('https://test-user.example.com/me/pantry-items', expect.objectContaining({ method: 'POST' })))
+    const postCall = global.fetch.mock.calls.find(([, options]) => options?.method === 'POST')
+    expect(JSON.parse(postCall[1].body)).not.toHaveProperty('location')
+    await waitFor(() => expect(screen.getByTestId('items')).toHaveTextContent('Snoqualmie Ice Cream:freezer'))
   })
 
   test('syncs local-only items created offline when connection returns', async () => {

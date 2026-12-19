@@ -11,6 +11,9 @@ import {
   parseQuantityAndUnit,
   sha256,
 } from '../text';
+// One implementation of name/unit/location cleanup, shared with user-management-worker so merge
+// matching here agrees with what the backend stores (and the app UI sees).
+import { normalizePantryEntry, normalizePantryName, normalizePantryUnit } from '../../../user-management-worker/src/services/pantry-normalize';
 import { DESTRUCTIVE, READ_ONLY, WRITE, type RegisterTools } from './context';
 import { normalizeRecipe } from './recipes';
 
@@ -19,10 +22,11 @@ const CLEARABLE_FIELDS = ['quantity', 'unit', 'expires_on'] as const;
 const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'use YYYY-MM-DD');
 
 export const pantryItemInput = z.object({
-  name: z.string().trim().min(1).max(200).describe('What it is, e.g. "whole milk"'),
+  name: z.string().trim().min(1).max(200).describe('What it is, e.g. "whole milk". Receipt abbreviations and ALL-CAPS are tidied up.'),
   quantity: z.number().nonnegative().optional().describe('Amount on hand, in `unit`'),
-  unit: z.string().trim().max(40).optional().describe('e.g. g, kg, ml, l, cup, can, piece'),
-  location: z.enum(LOCATIONS).optional().describe('Where it is stored; defaults to pantry'),
+  unit: z.string().trim().max(40).optional().describe('e.g. g, kg, ml, l, cup, can, piece. Spelling and case are normalized ("Cans" becomes "can").'),
+  location: z.enum(LOCATIONS).optional()
+    .describe('Where it is stored. If omitted it is guessed from the name (ice cream goes to the freezer), otherwise pantry'),
   expires_on: DATE.optional().describe('Best-before or use-by date (YYYY-MM-DD)'),
   tags: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
 });
@@ -103,10 +107,19 @@ export async function addToPantry(
   return outcomes;
 }
 
-async function addOne(user: UserApi, existing: PantryItem[], input: PantryAddInput, merge: boolean): Promise<PantryAddOutcome> {
+async function addOne(user: UserApi, existing: PantryItem[], rawInput: PantryAddInput, merge: boolean): Promise<PantryAddOutcome> {
+  // Same cleanup the backend applies on write, so "EL PATO SCE CHILI" / "Cans" merges into
+  // the stored "El Pato Sauce Chili" / "can" instead of becoming a near-duplicate row.
+  const entry = normalizePantryEntry(rawInput);
+  const input: PantryAddInput = {
+    ...rawInput,
+    name: entry.name || rawInput.name,
+    ...(entry.quantity !== null ? { quantity: entry.quantity } : {}),
+    ...(entry.unit !== null ? { unit: entry.unit } : {}),
+  };
   const match = merge
-    ? existing.find((item) => normalizeName(item.name) === normalizeName(input.name)
-      && normalizeUnit(item.unit) === normalizeUnit(input.unit)
+    ? existing.find((item) => normalizeName(normalizePantryName(item.name)) === normalizeName(input.name)
+      && normalizePantryUnit(item.unit) === normalizePantryUnit(input.unit)
       && (!input.location || item.location === input.location))
     : undefined;
   if (!match) {
@@ -216,7 +229,9 @@ export const registerPantryTools: RegisterTools = (server, { user, recipes, loca
 
   server.registerTool('pantry_add_items', {
     title: 'Add to pantry',
-    description: 'Add up to 25 items to the pantry. With merge (the default), an item that matches an existing one by name and unit '
+    description: 'Add up to 25 items to the pantry. Names, unit spelling and the default storage location are normalized the same way as in the app '
+      + '(e.g. "ORG BBY SPNCH 5OZ" becomes "Organic Baby Spinach", 5 oz; ice cream defaults to the freezer). '
+      + 'With merge (the default), an item that matches an existing one by name and unit '
       + '(and location, if given) adds to that row\'s quantity instead of creating a duplicate. Not idempotent: calling twice adds twice.',
     inputSchema: {
       items: z.array(pantryItemInput).min(1).max(25),

@@ -1,3 +1,5 @@
+import { inferPantryLocation, normalizePantryName, normalizePantryUnit } from './pantry-normalize';
+
 export type PantryLocation = 'fridge' | 'freezer' | 'pantry' | 'other';
 
 export interface BarcodeProduct {
@@ -232,8 +234,12 @@ export async function lookupBarcodeProduct(
     return { found: false, barcode };
   }
 
-  const { quantity, unit } = parseStructuredQuantity(product);
-  const location = inferLocationFromCategories(product.categories_tags);
+  const parsed = parseStructuredQuantity(product);
+  const quantity = parsed.quantity;
+  const unit = normalizePantryUnit(parsed.unit);
+  // Open Food Facts categories win; when they say nothing ("pantry" is the empty answer), the name can still tell.
+  const fromCategories = inferLocationFromCategories(product.categories_tags);
+  const location = fromCategories !== 'pantry' ? fromCategories : inferPantryLocation(name) ?? 'pantry';
   const rawImage = cleanText(product.image_front_small_url, 500);
   const imageUrl = rawImage && /^https?:\/\//i.test(rawImage) ? rawImage : null;
 
@@ -241,7 +247,7 @@ export async function lookupBarcodeProduct(
     found: true,
     product: {
       barcode,
-      name,
+      name: normalizePantryName(name) || name,
       brand,
       quantity,
       unit,

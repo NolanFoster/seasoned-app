@@ -1,3 +1,5 @@
+import { normalizePantryEntry } from './pantry-normalize';
+
 export const PANTRY_SCAN_MODEL = '@cf/meta/llama-4-scout-17b-16e-instruct';
 export const MAX_PANTRY_PHOTO_BYTES = 10 * 1024 * 1024;
 export const MAX_PANTRY_SCAN_ITEMS = 50;
@@ -5,9 +7,7 @@ export const MAX_PANTRY_SCAN_ITEMS = 50;
 export type PantryScanMode = 'photo' | 'receipt';
 
 const ALLOWED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
-const PANTRY_LOCATIONS = new Set(['fridge', 'freezer', 'pantry', 'other']);
 const MAX_NAME_LENGTH = 200;
-const MAX_UNIT_LENGTH = 40;
 const MAX_TAG_LENGTH = 40;
 
 export const PANTRY_SCAN_PROMPT = `You identify food items in a refrigerator, freezer, pantry, or kitchen shelf photo.
@@ -17,10 +17,11 @@ Include only food or cooking ingredients that are visibly present. Do not infer 
 export const RECEIPT_SCAN_PROMPT = `You extract food and cooking ingredient purchases from a grocery store receipt photo.
 Return ONLY valid JSON with this shape: {"items":[{"name":"string","quantity":number|null,"unit":"string|null","location":"fridge|freezer|pantry|other","confidence":number}]}
 Rules:
-- Expand abbreviated receipt item names into clean, natural ingredient names (e.g. "ORG BBY SPNCH 5OZ" -> "organic baby spinach", quantity 5, unit "oz", location "fridge").
+- Expand abbreviated receipt item names into clean, natural, COMPLETE product names. Keep the brand and the product type, and never cut a name short (e.g. "ORG BBY SPNCH 5OZ" -> "organic baby spinach", quantity 5, unit "oz", location "fridge"; "EL PATO SCE CHILI" -> "El Pato chili sauce", location "pantry").
+- Use singular, lower-case units such as "oz", "lb", "can", "box", "bottle". Never write "Cans" or "Box".
 - Include ONLY food, beverages, spices, and cooking ingredients.
 - IGNORE non-food items (bags, paper towels, soap, cleaning supplies), store headers, tax, subtotals, totals, discounts, coupons, loyalty points, and payment lines.
-- Infer the most likely storage location ("fridge", "freezer", "pantry", or "other") for each food item.
+- Infer the most likely storage location ("fridge", "freezer", "pantry", or "other") for each food item. Ice cream and anything frozen go in the "freezer"; shelf-stable drinks (soda, Pedialyte, sports drinks), canned goods and dry goods go in the "pantry".
 - Use quantity and unit when shown on the receipt (weight, count, volume); otherwise quantity 1 and unit null (or null if unclear).
 - Use confidence from 0 to 1. If no food items are readable, return {"items":[]}.`;
 
@@ -142,10 +143,16 @@ function normalizedCandidate(value: unknown): PantryScanItem | null {
   if (typeof rawName !== 'string') return null;
   const name = rawName.trim().replace(/\s+/g, ' ').slice(0, MAX_NAME_LENGTH);
   if (!name) return null;
-  const rawLocation = typeof object.location === 'string' ? object.location.toLowerCase() : '';
-  const location = PANTRY_LOCATIONS.has(rawLocation) ? rawLocation as PantryScanItem['location'] : 'other';
   const rawUnit = object.unit;
-  const unit = typeof rawUnit === 'string' && rawUnit.trim() ? rawUnit.trim().replace(/\s+/g, ' ').slice(0, MAX_UNIT_LENGTH) : null;
+  // Names, units and locations are normalized the same way as manual and MCP adds,
+  // except that the model's location is only a guess a confident name rule can correct.
+  const entry = normalizePantryEntry({
+    name,
+    quantity: quantityValue(object.quantity),
+    unit: rawUnit,
+    location: typeof object.location === 'string' ? object.location.trim().toLowerCase() : null,
+  }, { source: 'scan' });
+  if (!entry.name) return null;
   const rawTags = Array.isArray(object.tags) ? object.tags : [];
   const tags = rawTags
     .filter((tag): tag is string => typeof tag === 'string')
@@ -153,10 +160,10 @@ function normalizedCandidate(value: unknown): PantryScanItem | null {
     .filter(Boolean)
     .slice(0, 10);
   return {
-    name,
-    quantity: quantityValue(object.quantity),
-    unit,
-    location,
+    name: entry.name,
+    quantity: entry.quantity,
+    unit: entry.unit,
+    location: entry.location,
     tags,
     confidence: confidenceValue(object.confidence),
     needsReview: true,

@@ -24,7 +24,7 @@ function normalizedCandidate(item, index) {
     name: String(item.name || '').trim(),
     quantity: item.quantity === null || item.quantity === undefined ? '' : item.quantity,
     unit: item.unit || '',
-    location: LOCATIONS.includes(item.location) ? item.location : 'other',
+    location: LOCATIONS.includes(item.location) ? item.location : 'pantry',
     expiresOn: '',
     confidence: Number.isFinite(Number(item.confidence)) ? Number(item.confidence) : 0.5,
     selected: true,

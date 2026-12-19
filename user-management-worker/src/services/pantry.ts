@@ -1,7 +1,8 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import type { PantryItem, PantryItemInput, PantryLocation } from '../types/database';
+import { PANTRY_LOCATIONS, normalizePantryEntry, normalizePantryName, normalizePantryUnit } from './pantry-normalize';
 
-export const PANTRY_LOCATIONS = ['fridge', 'freezer', 'pantry', 'other'] as const;
+export { PANTRY_LOCATIONS };
 
 const MAX_NAME_LENGTH = 200;
 const MAX_UNIT_LENGTH = 40;
@@ -58,8 +59,10 @@ export function validatePantryItemInput(input: unknown, { partial = false } = {}
     errors.push(`unit must be at most ${MAX_UNIT_LENGTH} characters`);
   }
 
+  // On create, a missing/blank location means "not chosen": it is inferred from the name.
   const location = valueFor(input, 'location', 'location');
-  if (location !== undefined && !PANTRY_LOCATIONS.includes(location as PantryLocation)) {
+  const locationUnset = !partial && (location === null || location === '');
+  if (location !== undefined && !locationUnset && !PANTRY_LOCATIONS.includes(location as PantryLocation)) {
     errors.push(`location must be one of ${PANTRY_LOCATIONS.join(', ')}`);
   }
 
@@ -75,6 +78,16 @@ export function validatePantryItemInput(input: unknown, { partial = false } = {}
   return errors;
 }
 
+/**
+ * Cleans a create or update payload before it is stored. Both the app UI and
+ * the MCP tools write through here, so names, unit spelling and the default
+ * storage location are the same whichever one added the item.
+ *
+ * On create: a pack size in the name becomes quantity/unit when neither was
+ * given, and a missing location is inferred from the name (ice cream ->
+ * freezer), falling back to "pantry". On update only the fields that were sent
+ * are normalized, and a location is never inferred over the user's own.
+ */
 export function normalizePantryItemInput(input: PantryItemInput | Record<string, unknown>, { partial = false } = {}): Record<string, unknown> {
   const source = isRecord(input) ? input : {};
   const normalized: Record<string, unknown> = {};
@@ -84,11 +97,20 @@ export function normalizePantryItemInput(input: PantryItemInput | Record<string,
   const location = valueFor(source, 'location', 'location');
   const expiresOn = valueFor(source, 'expires_on', 'expiresOn');
   const tags = valueFor(source, 'tags', 'tags');
+  const quantityValue = quantity === null || quantity === '' || quantity === undefined ? null : Number(quantity);
 
-  if (!partial || name !== undefined) normalized.name = typeof name === 'string' ? name.trim().slice(0, MAX_NAME_LENGTH) : '';
-  if (!partial || quantity !== undefined) normalized.quantity = quantity === null || quantity === '' || quantity === undefined ? null : Number(quantity);
-  if (!partial || unit !== undefined) normalized.unit = typeof unit === 'string' && unit.trim() ? unit.trim().slice(0, MAX_UNIT_LENGTH) : null;
-  if (!partial || location !== undefined) normalized.location = PANTRY_LOCATIONS.includes(location as PantryLocation) ? location : 'pantry';
+  if (!partial) {
+    const entry = normalizePantryEntry({ name, quantity: quantityValue, unit, location });
+    normalized.name = entry.name;
+    normalized.quantity = quantityValue === null ? entry.quantity : quantityValue;
+    normalized.unit = entry.unit;
+    normalized.location = entry.location;
+  } else {
+    if (name !== undefined) normalized.name = normalizePantryName(name);
+    if (quantity !== undefined) normalized.quantity = quantityValue;
+    if (unit !== undefined) normalized.unit = normalizePantryUnit(unit);
+    if (location !== undefined) normalized.location = PANTRY_LOCATIONS.includes(location as PantryLocation) ? location : 'pantry';
+  }
   if (!partial || expiresOn !== undefined) normalized.expires_on = normalizeDate(expiresOn);
   if (!partial || tags !== undefined) normalized.tags = normalizeTags(tags);
   return normalized;

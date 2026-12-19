@@ -69,6 +69,50 @@ describe('MCP tools against the real user-management-worker', () => {
     expect((await callTool(other, 'pantry_list')).data.items).toEqual([]);
   });
 
+  it('stores the same normalized names, units and locations the app UI would get', async () => {
+    const { env } = backend();
+    const client = await connect(env);
+
+    const added = await callTool(client, 'pantry_add_items', {
+      items: [
+        { name: 'Snoqualmie Vanilla Ice Cream', quantity: 1, unit: 'Box' },
+        { name: 'Pedialyte Advanced', quantity: 2, unit: 'Bottles' },
+        { name: 'EL PATO SCE CHILI', quantity: 3, unit: 'Cans' },
+        { name: 'ORG BBY SPNCH 5OZ' },
+        { name: 'Vanilla ice cream', location: 'fridge' },
+      ],
+    });
+    expect(added.isError).toBe(false);
+    const stored = (await callTool(client, 'pantry_list')).data.items.map((item: any) => [item.name, item.quantity, item.unit, item.location]);
+    expect(stored).toEqual(expect.arrayContaining([
+      ['Snoqualmie Vanilla Ice Cream', 1, 'box', 'freezer'],
+      ['Pedialyte Advanced', 2, 'bottle', 'pantry'],
+      ['El Pato Sauce Chili', 3, 'can', 'pantry'],
+      ['Organic Baby Spinach', 5, 'oz', 'fridge'],
+      // An explicit location is the caller's call.
+      ['Vanilla ice cream', null, null, 'fridge'],
+    ]));
+
+    // A second receipt spelling merges rather than duplicating.
+    const again = await callTool(client, 'pantry_add_items', { items: [{ name: 'El Pato SCE Chili', quantity: 1, unit: 'can' }] });
+    expect(again.data.results[0]).toMatchObject({ action: 'merged', item: { name: 'El Pato Sauce Chili', quantity: 4 } });
+
+    // Corrections go through the same normalizer, without moving the item.
+    const id = (name: string) => stored.length && (added.data.results as any[]).find((r) => r.item.name === name).item.id;
+    const fixed = await callTool(client, 'pantry_update_item', { id: id('Pedialyte Advanced'), unit: 'Cans' });
+    expect(fixed.data.item).toMatchObject({ unit: 'can', location: 'pantry' });
+  });
+
+  it('restocks bought groceries with the normalized receipt-style values', async () => {
+    const { env } = backend();
+    const client = await connect(env);
+    await callTool(client, 'grocery_add_items', { items: [{ name: 'FROZEN PEAS', quantity: '2', unit: 'Bags' }] });
+    const list = await callTool(client, 'grocery_list_get');
+    const bought = await callTool(client, 'grocery_mark_purchased', { items: [{ id: list.data.items[0].id }] });
+    expect(bought.isError).toBe(false);
+    expect((await callTool(client, 'pantry_list')).data.items[0]).toMatchObject({ name: 'Frozen Peas', quantity: 2, unit: 'bag', location: 'freezer' });
+  });
+
   it('refuses a confirm after someone else changed the pantry', async () => {
     const { env } = backend();
     const client = await connect(env);
