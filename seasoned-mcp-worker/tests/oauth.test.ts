@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { SignJWT } from 'jose';
 import worker from '../src/index';
 import { JWT_AUDIENCE, JWT_ISSUER, mintDownstreamAgentToken } from '../src/auth';
@@ -448,5 +448,40 @@ describe('OAuth 2.1 flow and scoped MCP access', () => {
     expect(isToolAllowed('unknown_tool', ['pantry:read'])).toBe(false);
     expect(isToolAllowed('pantry_record_usage', ['pantry:read'])).toBe(false);
     expect(isToolAllowed('pantry_record_usage', ['pantry:read', 'pantry:write'])).toBe(true);
+  });
+});
+
+describe('mintDownstreamAgentToken scope mismatch', () => {
+  const props = { kind: 'oauth' as const, userId: 'u1', email: 'u1@example.com', clientId: 'c1', scopes: ['recipes:write', 'profile:read'] };
+
+  it('warns (scope names only) when auth-worker returns a token without a granted scope, but still mints it', async () => {
+    const stale = fakeService({
+      'POST /internal/agent-token': () => ({ success: true, token: 'secret-token-value', expiresAt: 1, scope: 'recipes:write' }),
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const minted = await mintDownstreamAgentToken(makeEnv({ AUTH_WORKER: stale.binding }), props);
+      expect(minted).toMatchObject({ ok: true, token: 'secret-token-value' });
+      expect(warn).toHaveBeenCalledTimes(1);
+      const message = String(warn.mock.calls[0][0]);
+      expect(message).toContain('profile:read');
+      expect(message).not.toContain('recipes:write');
+      expect(message).not.toContain('secret-token-value');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('stays quiet when every granted scope is present, or when auth-worker does not report scope', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const full = fakeService({ 'POST /internal/agent-token': () => ({ success: true, token: 't', scope: 'profile:read recipes:write' }) });
+      expect((await mintDownstreamAgentToken(makeEnv({ AUTH_WORKER: full.binding }), props)).ok).toBe(true);
+      const silent = fakeService({ 'POST /internal/agent-token': () => ({ success: true, token: 't' }) });
+      expect((await mintDownstreamAgentToken(makeEnv({ AUTH_WORKER: silent.binding }), props)).ok).toBe(true);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
