@@ -98,6 +98,7 @@ describe('inferPantryLocation', () => {
     ['Pedialyte Advanced', 'pantry'], ['El Pato Sauce Chili', 'pantry'], ['Gatorade', 'pantry'], ['Peanut Butter', 'pantry'],
     ['Coconut milk', 'pantry'], ['Ice cream cones', 'pantry'], ['Canned tomatoes', 'pantry'], ['Cream of Mushroom Soup', 'pantry'],
     ['Milk Chocolate Ice Cream', 'freezer'], ['Green beans', 'fridge'], ['Canned green beans', 'pantry'], ['Black beans', 'pantry'],
+    ['Fresh pasta', 'fridge'], ['Pasta', 'pantry'],
     ['Whole milk', 'fridge'], ['Eggs', 'fridge'], ['Cheddar cheese', 'fridge'], ['Chicken breast', 'fridge'], ['Baby spinach', 'fridge'],
   ])('%s -> %s', (name, expected) => {
     expect(inferPantryLocation(name)).toBe(expected);
@@ -128,6 +129,10 @@ describe('normalizePantryEntry', () => {
     expect(normalizePantryEntry(input).location).toBe('fridge');
     expect(normalizePantryEntry(input, { source: 'manual' }).location).toBe('fridge');
     expect(normalizePantryEntry(input, { source: 'scan' }).location).toBe('freezer');
+  });
+
+  it('keeps fresh pasta in the fridge even when a model scan guessed pantry', () => {
+    expect(normalizePantryEntry({ name: 'Fresh pasta', location: 'pantry' }, { source: 'scan' }).location).toBe('fridge');
   });
 
   it('falls back to the model location, then the default, when the name gives no hint', () => {

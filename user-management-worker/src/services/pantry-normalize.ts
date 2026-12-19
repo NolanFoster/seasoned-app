@@ -184,12 +184,14 @@ const LOCATION_RULES: LocationRule[] = [
   // Shelf-stable drinks, canned goods and staples.
   { location: 'pantry', pattern: /\b(pedialyte|electrolyte|gatorade|powerade|sports drink|el pato|soda|cola|seltzer|sparkling water|tonic)\b/ },
   { location: 'pantry', pattern: /\b(sauce|salsa|ketchup|mustard|mayonnaise|vinegar|olive oil|vegetable oil|canola oil|broth|stock)\b/ },
+  // "Fresh pasta" is refrigerated; the broad pasta staple below would catch it first.
+  { location: 'fridge', pattern: /\bfresh pasta\b/ },
   { location: 'pantry', pattern: /\b(rice|pasta|noodles?|flour|sugar|cereal|oats?|oatmeal|crackers?|chips|cookies?|honey|syrup|coffee|tea|spices?|lentils?|chickpeas?)\b/ },
   // Fridge.
   { location: 'fridge', pattern: /\b(milk|eggs?|yogh?urt|cheese|butter|margarine|cream|half and half|half & half|kefir|buttermilk)\b/ },
   { location: 'fridge', pattern: /\b(chicken|beef|pork|turkey|lamb|bacon|sausages?|ham|salami|hot dogs?|steaks?|ground (beef|turkey|pork))\b/ },
   { location: 'fridge', pattern: /\b(salmon|tuna steaks?|cod|tilapia|shrimp|prawns?|fish fillets?|crab)\b/ },
-  { location: 'fridge', pattern: /\b(tofu|tempeh|hummus|guacamole|deli|fresh pasta)\b/ },
+  { location: 'fridge', pattern: /\b(tofu|tempeh|hummus|guacamole|deli)\b/ },
   { location: 'fridge', pattern: /\b(lettuce|spinach|kale|arugula|cilantro|parsley|basil|mint|dill|chives|berries|strawberr(y|ies)|blueberr(y|ies)|raspberr(y|ies)|mushrooms?|broccoli|celery|cucumbers?|asparagus|green beans?|snap peas|snow peas)\b/ },
 ];
 
