@@ -278,3 +278,56 @@ describe('PantryModal', () => {
     expect(onAdd).toHaveBeenNthCalledWith(3, { name: 'oats', quantity: 0.5, unit: 'cup' })
   })
 })
+
+describe('PantryModal duplicate hint', () => {
+  const mayo = { id: 'p1', name: 'Mayonnaise', quantity: 1, unit: 'jar', location: 'pantry', tags: [] }
+  const props = {
+    open: true,
+    items: [mayo],
+    loading: false,
+    syncError: '',
+    activeRecipe: null,
+    onAdd: jest.fn(() => Promise.resolve()),
+    onUpdate: jest.fn(() => Promise.resolve()),
+    onRemove: jest.fn(() => Promise.resolve()),
+    onClose: jest.fn(),
+  }
+
+  beforeEach(() => jest.clearAllMocks())
+
+  test("warns that Duke's Mayonnaise looks like the mayonnaise on hand, without blocking the add", async () => {
+    render(<PantryModal {...props} />)
+
+    expect(screen.queryByText(/You already have/)).not.toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Ingredient'), { target: { value: "Duke's Mayonnaise" } })
+
+    const hint = screen.getByRole('status')
+    expect(hint).toHaveTextContent('You already have 1 jar Mayonnaise.')
+    expect(screen.getByLabelText('Ingredient')).toHaveAttribute('aria-describedby', 'pantry-duplicate-hint')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add to pantry' }))
+    await waitFor(() => expect(props.onAdd).toHaveBeenCalledWith(expect.objectContaining({ name: "Duke's Mayonnaise" })))
+  })
+
+  test('says "similar" for a more specific form and stays quiet for unrelated or too-short names', () => {
+    render(<PantryModal {...props} items={[{ id: 'p2', name: 'White wine', quantity: null, unit: null, location: 'fridge', tags: [] }]} />)
+
+    fireEvent.change(screen.getByLabelText('Ingredient'), { target: { value: 'Dry sherry or dry white wine' } })
+    expect(screen.getByRole('status')).toHaveTextContent('You already have White wine.')
+
+    fireEvent.change(screen.getByLabelText('Ingredient'), { target: { value: 'dry white wine vinegar' } })
+    expect(screen.getByRole('status')).toHaveTextContent('This looks similar to White wine.')
+
+    fireEvent.change(screen.getByLabelText('Ingredient'), { target: { value: 'mustard' } })
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText('Ingredient'), { target: { value: 'wi' } })
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+  })
+
+  test('does not warn about the item being edited', () => {
+    render(<PantryModal {...props} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Mayonnaise' }))
+    expect(screen.queryByText(/You already have/)).not.toBeInTheDocument()
+  })
+})

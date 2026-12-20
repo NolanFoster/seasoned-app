@@ -3,6 +3,8 @@ import type { LedgerEvent, LedgerLine, PantryItem, PantryItemInput, UserApi } fr
 import { guard, isRecord, ok, ToolInputError } from '../result';
 import {
   convertQuantity,
+  findPossibleDuplicates,
+  ingredientMatchKind,
   normalizeName,
   normalizeUnit,
   PANTRY_STAPLES,
@@ -73,9 +75,24 @@ function normalizeLedgerEvent(raw: Record<string, unknown>) {
   };
 }
 
+/**
+ * An existing pantry row that looks like a newly added item ("Duke's Mayonnaise" vs "mayonnaise").
+ * `same` is the same ingredient once brand and qualifiers are ignored; `close` is a more or less
+ * specific form of it (see shared/ingredient-match.js).
+ */
+export interface PossibleDuplicate {
+  id: number;
+  name: string;
+  quantity: number | null;
+  unit: string | null;
+  location: string;
+  match: 'same' | 'close';
+}
+
 export type PantryAddOutcome =
   // `expiry: 'estimated'` marks a created item whose expires_on was filled in by default (none was given).
-  | { action: 'created' | 'merged' | 'unchanged'; item: ReturnType<typeof view>; expiry?: 'estimated' }
+  // `possible_duplicates` lists existing rows that look like the new item; the item is still created.
+  | { action: 'created' | 'merged' | 'unchanged'; item: ReturnType<typeof view>; expiry?: 'estimated'; possible_duplicates?: PossibleDuplicate[] }
   | { action: 'failed'; name: string; error: string };
 
 /**
@@ -93,6 +110,7 @@ export async function addToPantry(
     ({ action: 'failed', name: input.name, error: error instanceof Error ? error.message : String(error) });
   let existing: PantryItem[];
   try {
+    // merge: false means "create separate rows on purpose", so it neither reads the pantry nor warns.
     existing = merge ? await user.listPantry() : [];
   } catch (error) {
     if (!continueOnError) throw error;
@@ -129,9 +147,18 @@ async function addOne(user: UserApi, existing: PantryItem[], rawInput: PantryAdd
     // New stock only: merging into an existing row never invents a date for it. The date is
     // computed here with the user's local calendar day; an explicit expires_on is kept as given.
     const expiry = resolvePantryExpiry({ explicit: input.expires_on, name: input.name, location: entry.location, today });
+    // Looked up before the insert so the new row never reports itself.
+    const possibleDuplicates = findPossibleDuplicates(input.name, existing).map(({ item, match: kind }): PossibleDuplicate => ({
+      id: item.id, name: item.name, quantity: item.quantity, unit: item.unit, location: item.location, match: kind,
+    }));
     const created = await user.createPantryItem({ ...input, ...(expiry.expires_on ? { expires_on: expiry.expires_on } : {}) } as PantryItemInput);
     existing.push(created);
-    return { action: 'created', item: view(created), ...(expiry.estimated ? { expiry: 'estimated' as const } : {}) };
+    return {
+      action: 'created',
+      item: view(created),
+      ...(expiry.estimated ? { expiry: 'estimated' as const } : {}),
+      ...(possibleDuplicates.length ? { possible_duplicates: possibleDuplicates } : {}),
+    };
   }
   if (input.quantity === undefined) return { action: 'unchanged', item: view(match) };
   const fields: Partial<PantryItemInput> = { quantity: (match.quantity ?? 0) + input.quantity };
@@ -215,7 +242,9 @@ export const registerPantryTools: RegisterTools = (server, { user, recipes, loca
       + 'Use the returned ids with the other pantry tools.',
     inputSchema: {
       location: z.enum(LOCATIONS).optional().describe('Filter by storage location: fridge, freezer, pantry, or other'),
-      query: z.string().trim().min(1).max(100).optional().describe('Only items whose name contains this text'),
+      query: z.string().trim().min(1).max(100).optional()
+        .describe('Only items whose name contains this text, or that are the same ingredient once brand and qualifiers are ignored '
+          + '(query "mayonnaise" finds "Duke\'s Mayonnaise"; "dry sherry or dry white wine" finds "White wine")'),
       expiring_within_days: z.number().int().min(0).max(365).optional()
         .describe('Only items that expire within this many days (already-expired items included)'),
     },
@@ -225,7 +254,7 @@ export const registerPantryTools: RegisterTools = (server, { user, recipes, loca
     const needle = query ? normalizeName(query) : null;
     const items = (await user.listPantry())
       .filter((item) => !location || item.location === location)
-      .filter((item) => !needle || normalizeName(item.name).includes(needle))
+      .filter((item) => !needle || normalizeName(item.name).includes(needle) || ingredientMatchKind(query, item.name) !== null)
       .filter((item) => cutoff === null || (item.expires_on !== null && item.expires_on <= cutoff))
       .map(view);
     const today = localDate();
@@ -239,7 +268,9 @@ export const registerPantryTools: RegisterTools = (server, { user, recipes, loca
       + '(e.g. "ORG BBY SPNCH 5OZ" becomes "Organic Baby Spinach", 5 oz; ice cream defaults to the freezer). '
       + 'New perishable items without an expires_on get an estimated one from their category and location (flagged expiry: "estimated"); explicit dates are always kept. '
       + 'With merge (the default), an item that matches an existing one by name and unit '
-      + '(and location, if given) adds to that row\'s quantity instead of creating a duplicate. Not idempotent: calling twice adds twice.',
+      + '(and location, if given) adds to that row\'s quantity instead of creating a duplicate. Not idempotent: calling twice adds twice. '
+      + 'A new item that looks like something already stocked (a brand or qualifier difference such as "Duke\'s Mayonnaise" vs "mayonnaise") '
+      + 'is still added but flagged in `possible_duplicates` so you can check with the user and remove or merge it (not checked when merge is false).',
     inputSchema: {
       items: z.array(pantryItemInput).min(1).max(25),
       merge: z.boolean().default(true),
@@ -248,7 +279,13 @@ export const registerPantryTools: RegisterTools = (server, { user, recipes, loca
   }, ({ items, merge }) => guard(async () => {
     const outcomes = await addToPantry(user, items, merge, { today: localDate() });
     const created = outcomes.filter((outcome) => outcome.action === 'created').length;
-    return ok(`Added ${created} new item(s); merged ${outcomes.length - created} into existing ones.`, { results: outcomes });
+    const flagged = outcomes.flatMap((outcome) => (
+      outcome.action === 'created' && outcome.possible_duplicates?.length
+        ? [`${outcome.item.name} (already have ${outcome.possible_duplicates.map((dup) => dup.name).join(', ')})`]
+        : []
+    ));
+    const heads = flagged.length ? ` Possible duplicates: ${flagged.join('; ')}.` : '';
+    return ok(`Added ${created} new item(s); merged ${outcomes.length - created} into existing ones.${heads}`, { results: outcomes });
   }));
 
   server.registerTool('pantry_update_item', {

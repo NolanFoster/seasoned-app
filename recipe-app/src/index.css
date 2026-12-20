@@ -5374,6 +5374,10 @@ button.generation-composer-check[aria-pressed="true"] {
   font-size: 0.85rem;
 }
 
+.pantry-form > p.pantry-help--warning {
+  color: var(--color-warning);
+}
+
 .pantry-primary {
   align-self: flex-start;
   padding: 0.6rem 1rem;

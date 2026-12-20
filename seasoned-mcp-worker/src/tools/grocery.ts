@@ -56,9 +56,26 @@ function classifyAgainstPantry(
   return { pantry_status: 'buy' };
 }
 
+/**
+ * A stored 'buy' is stale when the list was built with a pantry snapshot that matched nothing
+ * (`pantryItemIds: []`, as the app stores it) and the pantry now covers the item: stocked since,
+ * or only recognised by the improved name matching. A 'buy' that did match (partial or other-unit
+ * stock) came from the quantity check and stays, as does one with no match metadata at all.
+ */
+function isRefreshableBuy(item: GroceryItem): boolean {
+  return item.inventoryStatus === 'buy'
+    && Array.isArray(item.pantryItemIds)
+    && item.pantryItemIds.length === 0
+    && item.missingQuantity == null;
+}
+
 function view(item: GroceryItem, activePantry?: PantryItem[]) {
-  const computed = !item.inventoryStatus && activePantry ? classifyAgainstPantry(item.name, activePantry) : null;
-  const pantryStatus = item.inventoryStatus ?? computed?.pantry_status;
+  let computed = !item.inventoryStatus && activePantry ? classifyAgainstPantry(item.name, activePantry) : null;
+  if (!computed && activePantry && isRefreshableBuy(item)) {
+    const fresh = classifyAgainstPantry(item.name, activePantry);
+    if (fresh.pantry_status === 'owned') computed = fresh;
+  }
+  const pantryStatus = computed?.pantry_status ?? item.inventoryStatus;
   return {
     id: item.id,
     name: item.name,
