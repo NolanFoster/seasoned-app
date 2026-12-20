@@ -32,6 +32,7 @@ export default function RecipeCard({
   saveState,
   shareUrl,
   onEdit,
+  onArchive,
   onOpenNotes,
   noteCount = 0,
   pantryItems = [],
@@ -56,6 +57,9 @@ export default function RecipeCard({
   const [cookBlocked, setCookBlocked] = useState(false)
   const [wakeLockActive, setWakeLockActive] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
+  // null | 'confirming' | 'archiving'; archiveError holds the last failure to show in the dialog
+  const [archiveState, setArchiveState] = useState(null)
+  const [archiveError, setArchiveError] = useState('')
   const [showDaySelector, setShowDaySelector] = useState(false)
   // null | 'success' | 'error' | 'blocked' | 'process-blocked' | 'uncertainty-blocked'
   const [plannerFeedback, setPlannerFeedback] = useState(null)
@@ -103,15 +107,37 @@ export default function RecipeCard({
   const showAdaptAction = Boolean(recipeAdaptEnabled && onAdapt)
   const showEditAction = Boolean(recipeEditingEnabled && onEdit)
   const showNotesAction = Boolean(recipeNotesEnabled && onOpenNotes)
+  // Temporary ids (clipped or generated, not yet saved) have nothing in the catalog to archive.
+  const canArchive = Boolean(recipeEditingEnabled && onArchive && isStored && !/^(clip|ai)-/.test(String(recipe.id)))
+  const showArchiveAction = Boolean(recipeEditingEnabled && onArchive)
   const showImageAction = typeof onRegenerateImage === 'function'
   const isRegeneratingImage = imageRegenState === 'working'
   const hasCustomizeGroup = Boolean(
-    elevateRecipeEnabled || showAdaptAction || showEditAction || showNotesAction || showImageAction
+    elevateRecipeEnabled || showAdaptAction || showEditAction || showNotesAction || showArchiveAction || showImageAction
   )
   const hasWakeLock = typeof navigator !== 'undefined' && 'wakeLock' in navigator
 
   const recipeDurationMins =
     parseDurationToMinutes(recipe.prep_time) + parseDurationToMinutes(recipe.cook_time)
+
+  function cancelArchive() {
+    if (archiveState === 'archiving') return
+    setArchiveState(null)
+    setArchiveError('')
+  }
+
+  async function confirmArchive() {
+    if (archiveState === 'archiving') return
+    setArchiveState('archiving')
+    setArchiveError('')
+    try {
+      // On success the app closes this card, so there is nothing to reset here.
+      await onArchive()
+    } catch (error) {
+      setArchiveError(error?.message || 'Could not archive this recipe. Try again.')
+      setArchiveState('confirming')
+    }
+  }
 
   async function handleRegenerateImage() {
     if (isRegeneratingImage) return
@@ -491,6 +517,21 @@ export default function RecipeCard({
                     {noteCount > 0 && <span className="action-menu-count">{noteCount}</span>}
                   </button>
                 )}
+                {showArchiveAction && (
+                  <button
+                    type="button"
+                    className="action-menu-item"
+                    role="menuitem"
+                    onClick={() => { closeMenu({ restoreFocus: true }); setArchiveError(''); setArchiveState('confirming') }}
+                    disabled={!canArchive}
+                    title={canArchive ? 'Hide this recipe from search and your lists (you can undo it)' : 'Save this recipe before archiving it'}
+                  >
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                      <path d="M21 8v13H3V8M1 3h22v5H1zM10 12h4"/>
+                    </svg>
+                    Archive
+                  </button>
+                )}
               </>
             )}
 
@@ -541,7 +582,7 @@ export default function RecipeCard({
     </>
   )
 
-  const toastPortal = (cookBlocked || plannerFeedback || imageRegenState === 'error') ? (
+  const toastPortal = (cookBlocked || plannerFeedback || imageRegenState === 'error' || archiveState) ? (
     <>
       {cookBlocked && (
         <div className="planner-feedback planner-feedback--process-blocked" role="alert">
@@ -555,6 +596,48 @@ export default function RecipeCard({
             onClick={() => setCookBlocked(false)}
             aria-label="Dismiss alert"
           >×</button>
+        </div>
+      )}
+
+      {archiveState && (
+        <div
+          className="recipe-archive-backdrop"
+          role="presentation"
+          onMouseDown={(event) => { if (event.target === event.currentTarget) cancelArchive() }}
+          onKeyDown={(event) => { if (event.key === 'Escape') cancelArchive() }}
+        >
+          <div
+            className="recipe-archive-dialog"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="recipe-archive-title"
+            aria-describedby="recipe-archive-description"
+          >
+            <h2 id="recipe-archive-title">Archive this recipe?</h2>
+            <p id="recipe-archive-description">
+              &ldquo;{recipe.name}&rdquo; will be hidden from search and your recipe lists. Nothing is deleted:
+              meals already on your plan keep working, and you can undo this right after.
+            </p>
+            {archiveError && <p className="recipe-archive-error" role="alert">{archiveError}</p>}
+            <div className="recipe-archive-actions">
+              <button
+                type="button"
+                onClick={cancelArchive}
+                disabled={archiveState === 'archiving'}
+                autoFocus
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="recipe-archive-confirm"
+                onClick={confirmArchive}
+                disabled={archiveState === 'archiving'}
+              >
+                {archiveState === 'archiving' ? 'Archiving…' : 'Archive recipe'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

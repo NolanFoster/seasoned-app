@@ -185,6 +185,34 @@ export class RecipeApi {
     }
   }
 
+  /**
+   * Edits fields of a catalog recipe, as the token's user. Passing
+   * `expectedVersion` makes the write fail with 409 if the recipe changed since
+   * that version was read. Answers with the stored recipe.
+   */
+  async update(id: string, updates: Json, expectedVersion?: number): Promise<Json> {
+    const body = await call(this.env.RECIPE_SAVE, 'recipe-save', '/recipe/update', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.token}` },
+      body: JSON.stringify({
+        recipeId: id,
+        updates,
+        ...(expectedVersion === undefined ? {} : { options: { expectedVersion } }),
+      }),
+    });
+    return (body.recipe as Json | undefined) ?? {};
+  }
+
+  /** Archives (hides, reversibly) or restores a recipe. Both are idempotent. */
+  async setArchived(id: string, archived: boolean): Promise<RecipeArchiveOutcome> {
+    const body = await call(this.env.RECIPE_SAVE, 'recipe-save', `/recipe/${archived ? 'archive' : 'restore'}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.token}` },
+      body: JSON.stringify({ recipeId: id }),
+    });
+    return body as unknown as RecipeArchiveOutcome;
+  }
+
   generate(payload: Json): Promise<Json> {
     return this.generation('/generate', payload);
   }
@@ -236,6 +264,18 @@ export class RecipeApi {
       throw error;
     }
   }
+}
+
+export interface RecipeArchiveOutcome {
+  success: boolean;
+  id: string;
+  archived: boolean;
+  archivedAt?: string;
+  /** True when the recipe was already in the requested state. */
+  alreadyInState: boolean;
+  version: number;
+  /** False when the search index could not be updated; repeating the call repairs it. */
+  searchSynced: boolean;
 }
 
 export interface PantryItem {

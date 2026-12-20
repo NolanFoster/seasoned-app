@@ -60,5 +60,19 @@ export function useRecentRecipes(userId = null) {
     setState({ key: activeKey, items: [] })
   }, [])
 
-  return [recents, add, clear]
+  const remove = useCallback((recipeId) => {
+    const activeKey = keyRef.current
+    setState((prev) => {
+      const base = prev.key === activeKey ? prev.items : readRecents(activeKey)
+      const next = base.filter((r) => r.id !== recipeId)
+      try {
+        localStorage.setItem(activeKey, JSON.stringify(next))
+      } catch {
+        // Best effort
+      }
+      return { key: activeKey, items: next }
+    })
+  }, [])
+
+  return [recents, add, clear, remove]
 }

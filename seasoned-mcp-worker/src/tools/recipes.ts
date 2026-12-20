@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { BackendError } from '../backend';
+import { BackendError, type RecipeArchiveOutcome } from '../backend';
 import { fail, guard, isRecord, ok, ToolInputError } from '../result';
 import {
   decodeHtmlEntities,
@@ -50,6 +50,27 @@ export function normalizeRecipe(id: string, raw: Record<string, unknown>) {
   };
 }
 
+const FIELD_LABELS: Record<string, string> = {
+  title: 'name',
+  description: 'description',
+  prepTime: 'prep_time',
+  cookTime: 'cook_time',
+  servings: 'recipe_yield',
+  ingredients: 'ingredients',
+  instructions: 'instructions',
+};
+
+function archiveResult(id: string, name: string, outcome: RecipeArchiveOutcome) {
+  return {
+    recipe_id: id,
+    name,
+    archived: outcome.archived,
+    ...(outcome.archivedAt ? { archived_at: outcome.archivedAt } : {}),
+    already_in_state: outcome.alreadyInState,
+    search_index_updated: outcome.searchSynced,
+  };
+}
+
 export const registerRecipeTools: RegisterTools = (server, { user, recipes, localDate }) => {
   server.registerTool('recipes_search', {
     title: 'Search or browse recipes',
@@ -78,12 +99,21 @@ export const registerRecipeTools: RegisterTools = (server, { user, recipes, loca
 
   server.registerTool('recipe_get', {
     title: 'Get a recipe',
-    description: 'Read one recipe in full: ingredients, steps, times and servings.',
+    description: 'Read one recipe in full: ingredients, steps, times and servings. Also returns its version (pass it as expected_version to recipe_update) and whether it is archived.',
     inputSchema: { id: z.string().trim().min(1).max(200) },
     annotations: READ_ONLY,
   }, ({ id }) => guard(async () => {
-    const recipe = normalizeRecipe(id, await recipes.get(id));
-    return ok(`${recipe.name}: ${recipe.ingredients.length} ingredient(s), ${recipe.instructions.length} step(s).`, { recipe });
+    const raw = await recipes.get(id);
+    const recipe = normalizeRecipe(id, raw);
+    const archived = typeof raw.archivedAt === 'string' && raw.archivedAt !== '';
+    return ok(
+      `${recipe.name}: ${recipe.ingredients.length} ingredient(s), ${recipe.instructions.length} step(s)${archived ? ' (archived: hidden from search; recipe_restore brings it back)' : ''}.`,
+      {
+        recipe,
+        ...(typeof raw.version === 'number' ? { version: raw.version } : {}),
+        ...(archived ? { archived: true, archived_at: raw.archivedAt } : {}),
+      },
+    );
   }));
 
   server.registerTool('recipes_cookable', {
@@ -228,6 +258,95 @@ export const registerRecipeTools: RegisterTools = (server, { user, recipes, loca
         name,
         ...(feedbackRecorded !== undefined ? { feedback_recorded: feedbackRecorded } : {}),
       },
+    );
+  }));
+
+  server.registerTool('recipe_update', {
+    title: 'Edit a recipe',
+    description: 'Fix fields of a catalog recipe (title, description, times, servings, ingredients, steps) you saved, e.g. a typo or a wrong quantity. '
+      + 'Only the fields you pass change; ingredients and instructions are replaced as whole lists, so send the complete list. '
+      + 'This edits the shared recipe itself, so everywhere it is shown changes, but meals already on the meal plan keep the ingredients they were planned with. '
+      + 'For a personal tweak that should not change the recipe, use recipe_note_add instead. '
+      + 'Only the person who saved a recipe can edit it (older recipes with no recorded owner can be edited by anyone signed in). '
+      + 'Archived recipes must be restored first. Pass expected_version (from recipe_get) to fail instead of overwriting a newer edit.',
+    inputSchema: {
+      id: z.string().trim().min(1).max(200),
+      expected_version: z.number().int().min(1).optional()
+        .describe('The version from recipe_get; the edit is refused if the recipe has changed since'),
+      name: z.string().trim().min(1).max(200).optional(),
+      description: z.string().trim().max(2000).optional().describe('Pass an empty string to clear it'),
+      prep_time: z.string().trim().max(80).optional().describe('Pass an empty string to clear it'),
+      cook_time: z.string().trim().max(80).optional().describe('Pass an empty string to clear it'),
+      recipe_yield: z.union([z.string().trim().min(1).max(80), z.number().positive().max(200)]).optional(),
+      ingredients: z.array(z.string().trim().min(1).max(300)).min(1).max(100).optional().describe('The complete new ingredient list'),
+      instructions: z.array(z.string().trim().min(1).max(2000)).min(1).max(100).optional().describe('The complete new list of steps'),
+    },
+    annotations: IDEMPOTENT_WRITE,
+  }, ({ id, expected_version, name, description, prep_time, cook_time, recipe_yield, ingredients, instructions }) => guard(async () => {
+    const updates: Record<string, unknown> = {};
+    if (name !== undefined) updates.title = name;
+    if (description !== undefined) updates.description = description;
+    if (prep_time !== undefined) updates.prepTime = prep_time === '' ? null : prep_time;
+    if (cook_time !== undefined) updates.cookTime = cook_time === '' ? null : cook_time;
+    if (recipe_yield !== undefined) updates.servings = String(recipe_yield);
+    if (ingredients !== undefined) updates.ingredients = ingredients;
+    if (instructions !== undefined) updates.instructions = instructions;
+    const fields = Object.keys(updates);
+    if (fields.length === 0) {
+      throw new ToolInputError('Pass at least one field to change: name, description, prep_time, cook_time, recipe_yield, ingredients or instructions.');
+    }
+
+    // Read first so a missing id is a clear not_found and an archived recipe is
+    // refused up front; the backend re-checks both when it writes.
+    const current = await recipes.get(id);
+    if (typeof current.archivedAt === 'string' && current.archivedAt !== '') {
+      throw new ToolInputError(
+        `${normalizeRecipe(id, current).name} is archived. Restore it with recipe_restore before editing.`,
+        undefined,
+        'conflict',
+      );
+    }
+    const stored = await recipes.update(id, updates, expected_version);
+    const recipe = normalizeRecipe(id, Object.keys(stored).length > 0 ? stored : { ...current, ...updates });
+    return ok(
+      `Updated ${recipe.name} (${fields.map((field) => FIELD_LABELS[field] ?? field).join(', ')}).`,
+      {
+        recipe,
+        updated_fields: fields.map((field) => FIELD_LABELS[field] ?? field),
+        ...(typeof stored.version === 'number' ? { version: stored.version } : {}),
+      },
+    );
+  }));
+
+  server.registerTool('recipe_archive', {
+    title: 'Archive a recipe',
+    description: 'Archive a recipe you saved, such as a duplicate or a test recipe: it disappears from search, browsing and recipes_cookable, but nothing is deleted. '
+      + 'Meals already on the plan keep working, recipe_get still reads it, and recipe_restore brings it back. Safe to repeat. '
+      + 'Only the person who saved a recipe can archive it (older recipes with no recorded owner can be archived by anyone signed in). '
+      + 'There is deliberately no permanent delete here.',
+    inputSchema: { id: z.string().trim().min(1).max(200) },
+    annotations: IDEMPOTENT_WRITE,
+  }, ({ id }) => guard(async () => {
+    const name = normalizeRecipe(id, await recipes.get(id)).name;
+    const outcome = await recipes.setArchived(id, true);
+    return ok(
+      `${outcome.alreadyInState ? `${name} was already archived.` : `Archived ${name}.`}${outcome.searchSynced ? '' : ' It may still show in search for a while; call recipe_archive again to retry the search update.'}`,
+      archiveResult(id, name, outcome),
+    );
+  }));
+
+  server.registerTool('recipe_restore', {
+    title: 'Restore an archived recipe',
+    description: 'Bring an archived recipe back into search, browsing and recipes_cookable. Safe to repeat; restoring a recipe that is not archived changes nothing. '
+      + 'Only the person who saved a recipe can restore it (older recipes with no recorded owner can be restored by anyone signed in).',
+    inputSchema: { id: z.string().trim().min(1).max(200) },
+    annotations: IDEMPOTENT_WRITE,
+  }, ({ id }) => guard(async () => {
+    const name = normalizeRecipe(id, await recipes.get(id)).name;
+    const outcome = await recipes.setArchived(id, false);
+    return ok(
+      `${outcome.alreadyInState ? `${name} was not archived.` : `Restored ${name}.`}${outcome.searchSynced ? '' : ' It may take a while to show in search; call recipe_restore again to retry the search update.'}`,
+      archiveResult(id, name, outcome),
     );
   }));
 
