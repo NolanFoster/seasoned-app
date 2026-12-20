@@ -1,0 +1,87 @@
+name: Deploy Auth Worker
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'auth-worker/**'
+      - 'shared/**'
+      - '.github/workflows/deploy-auth-worker.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-auth-worker
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: Test Auth Worker
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          # Wrangler 4 deploys need a current Node runtime; keep test and deploy aligned.
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: auth-worker/package-lock.json
+
+      - name: Install shared dependencies
+        working-directory: ./shared
+        run: npm ci
+
+      - name: Install dependencies
+        working-directory: ./auth-worker
+        run: npm ci
+
+      - name: Run linting
+        working-directory: ./auth-worker
+        run: npm run lint
+
+      - name: Run type checking
+        working-directory: ./auth-worker
+        run: npm run type-check
+
+      - name: Run tests
+        working-directory: ./auth-worker
+        run: npm run test:run
+
+  deploy:
+    name: Deploy Auth Worker
+    runs-on: ubuntu-latest
+    needs: test
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: auth-worker/package-lock.json
+
+      - name: Install dependencies
+        working-directory: ./auth-worker
+        run: npm ci
+
+      - name: Deploy to Cloudflare Workers
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          workingDirectory: './auth-worker'
+          command: deploy --env production
+
+      - name: Verify deployment
+        run: |
+          echo "Waiting for deployment to propagate..."
+          sleep 10
+
+          echo "Checking production health endpoint..."
+          curl -fsS https://auth.seasonedapp.com/health
