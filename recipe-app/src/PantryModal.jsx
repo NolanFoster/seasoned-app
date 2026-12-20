@@ -3,6 +3,7 @@ import { PANTRY_LOCATIONS } from './usePantry.js'
 import PantryPhotoScan from './PantryPhotoScan.jsx'
 import PantryBarcodeScan from './PantryBarcodeScan.jsx'
 import { formatIngredientLine, parseIngredientHeader } from '../../shared/ingredient-sections.js'
+import { defaultShelfLifeDays } from '../../shared/pantry-expiry.js'
 
 const LOCATION_LABELS = {
   fridge: 'Fridge',
@@ -100,6 +101,24 @@ function expiryState(value) {
   return null
 }
 
+function formatShelfLife(days) {
+  if (days <= 1) return '1 day'
+  if (days < 14) return `${days} days`
+  if (days < 60) return `${Math.round(days / 7)} weeks`
+  return `${Math.round(days / 30)} months`
+}
+
+/**
+ * What the form says about a blank "Use by" date when adding. The server fills in an estimate for
+ * perishables (never for shelf-stable food); with a chosen location the estimate is known up front.
+ */
+function expiryHint(form) {
+  if (!form.name.trim() || form.expiresOn) return ''
+  if (!form.location) return 'Leave “Use by” blank and perishables get an estimated date.'
+  const days = defaultShelfLifeDays(form.name, form.location)
+  return days ? `Leave “Use by” blank to use an estimate: about ${formatShelfLife(days)} from today.` : ''
+}
+
 function itemLabel(item) {
   const quantity = item.quantity === null || item.quantity === undefined || item.quantity === ''
     ? ''
@@ -127,6 +146,7 @@ export default function PantryModal({
   const [message, setMessage] = useState('')
   const [working, setWorking] = useState(false)
   const [activeScanner, setActiveScanner] = useState(null)
+  const hint = editingId === null ? expiryHint(form) : ''
 
   useEffect(() => {
     if (!open) {
@@ -325,9 +345,10 @@ export default function PantryModal({
               </select>
             </label>
             <label className="pantry-field">Use by
-              <input type="date" value={form.expiresOn} onChange={(event) => updateField('expiresOn', event.target.value)} />
+              <input type="date" value={form.expiresOn} aria-describedby={hint ? 'pantry-expiry-hint' : undefined} onChange={(event) => updateField('expiresOn', event.target.value)} />
             </label>
           </div>
+          {hint && <p id="pantry-expiry-hint" className="pantry-help">{hint}</p>}
           <label className="pantry-field pantry-field--wide">Tags <span className="pantry-help">comma separated</span>
             <input type="text" value={form.tags} onChange={(event) => updateField('tags', event.target.value)} placeholder="breakfast, staple" />
           </label>

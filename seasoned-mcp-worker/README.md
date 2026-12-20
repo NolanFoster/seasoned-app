@@ -46,7 +46,7 @@ The user's downstream token is sent only to `user-management-worker`. Recipe and
 | Area | Tool | Notes |
 |---|---|---|
 | Pantry | `pantry_list` | Filter by location, name, or expiring within N days |
-| | `pantry_add_items` | Merges into a matching item (same name, unit, location) unless `merge: false`. Names, unit spelling and the default location are normalized exactly as in the app (shared `user-management-worker/src/services/pantry-normalize.ts`) |
+| | `pantry_add_items` | Merges into a matching item (same name, unit, location) unless `merge: false`. Names, unit spelling and the default location are normalized exactly as in the app (shared `user-management-worker/src/services/pantry-normalize.ts`). New perishables added without `expires_on` get an estimated date from their category and storage location (shared `shared/pantry-expiry.js`; milk in the fridge ≈ 7 days, shelf-stable food gets none) and are flagged `expiry: "estimated"`; an explicit date is always kept, and merging into existing stock never changes its date |
 | | `pantry_update_item` | Edit fields or clear nullable fields with `clear_fields` |
 | | `pantry_delete_item` | Remove an item added by mistake without writing a ledger event |
 | | `pantry_plan_for_recipe` | Match recipe ingredients to pantry (with unit conversion & scaling) into ready-to-confirm usage lines |
@@ -56,7 +56,7 @@ The user's downstream token is sent only to `user-management-worker`. Recipe and
 | | `grocery_add_items` | Merges duplicates into unchecked items by default |
 | | `grocery_build_from_plan` | Extract ingredients from planned meals into the grocery list (`confirm: false` previews) |
 | | `grocery_update_item`, `grocery_set_checked`, `grocery_remove_items` | |
-| | `grocery_mark_purchased` | Checks items off, parses `"<qty> <unit>"` strings, and restocks the pantry |
+| | `grocery_mark_purchased` | Checks items off, parses `"<qty> <unit>"` strings, and restocks the pantry; newly created perishables get the same estimated `expires_on` as `pantry_add_items` unless the item carries an explicit date |
 | Meal plan | `meal_plan_get` | Default: next 7 days from the user's local today, at most 31 days (`include_empty_days` optional). Returns `today` and `time_zone` |
 | | `meal_plan_add` | Snapshots recipe ingredients on the plan; call `grocery_build_from_plan` to add them to the grocery list |
 | | `meal_plan_move`, `meal_plan_remove` | |

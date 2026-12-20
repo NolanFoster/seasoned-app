@@ -1,6 +1,7 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import type { PantryItem, PantryItemInput, PantryLocation } from '../types/database';
 import { PANTRY_LOCATIONS, normalizePantryEntry, normalizePantryName, normalizePantryUnit } from './pantry-normalize';
+import { defaultPantryExpiry } from '../../../shared/pantry-expiry.js';
 
 export { PANTRY_LOCATIONS };
 
@@ -87,8 +88,18 @@ export function validatePantryItemInput(input: unknown, { partial = false } = {}
  * given, and a missing location is inferred from the name (ice cream ->
  * freezer), falling back to "pantry". On update only the fields that were sent
  * are normalized, and a location is never inferred over the user's own.
+ *
+ * On create, an item sent without an expiry date also gets an estimated one
+ * from its category and final storage location (milk in the fridge ->
+ * a week; rice -> none, since it is shelf-stable). A date the caller sent is
+ * stored exactly as given, and updates never add one, so a date the user
+ * cleared stays cleared. `today` is the user's calendar date (YYYY-MM-DD);
+ * it defaults to today in UTC.
  */
-export function normalizePantryItemInput(input: PantryItemInput | Record<string, unknown>, { partial = false } = {}): Record<string, unknown> {
+export function normalizePantryItemInput(
+  input: PantryItemInput | Record<string, unknown>,
+  { partial = false, today }: { partial?: boolean; today?: string } = {},
+): Record<string, unknown> {
   const source = isRecord(input) ? input : {};
   const normalized: Record<string, unknown> = {};
   const name = valueFor(source, 'name', 'name');
@@ -111,7 +122,10 @@ export function normalizePantryItemInput(input: PantryItemInput | Record<string,
     if (unit !== undefined) normalized.unit = normalizePantryUnit(unit);
     if (location !== undefined) normalized.location = PANTRY_LOCATIONS.includes(location as PantryLocation) ? location : 'pantry';
   }
-  if (!partial || expiresOn !== undefined) normalized.expires_on = normalizeDate(expiresOn);
+  if (!partial || expiresOn !== undefined) {
+    normalized.expires_on = normalizeDate(expiresOn)
+      ?? (partial ? null : defaultPantryExpiry({ name: normalized.name, location: normalized.location as string, today }));
+  }
   if (!partial || tags !== undefined) normalized.tags = normalizeTags(tags);
   return normalized;
 }
@@ -149,8 +163,8 @@ export class PantryService {
     return (result.results || []).map(itemFromRow);
   }
 
-  async createItem(userId: string, input: PantryItemInput): Promise<PantryItem | null> {
-    const values = normalizePantryItemInput(input);
+  async createItem(userId: string, input: PantryItemInput, { today }: { today?: string } = {}): Promise<PantryItem | null> {
+    const values = normalizePantryItemInput(input, { today });
     const row = await this.db.prepare(`
       INSERT INTO pantry_items (user_id, name, quantity, unit, location, expires_on, tags)
       VALUES (?, ?, ?, ?, ?, ?, ?)

@@ -72,6 +72,57 @@ describe('PantryModal', () => {
     await waitFor(() => expect(baseProps.onAdd).toHaveBeenCalledWith(expect.objectContaining({ name: 'ice cream', location: 'fridge' })))
   })
 
+  describe('default expiry', () => {
+    const type = (name) => fireEvent.change(screen.getByLabelText('Ingredient'), { target: { value: name } })
+
+    test('tells the user a blank "Use by" gets an estimate once a location is chosen for a perishable', () => {
+      render(<PantryModal {...baseProps} />)
+      type('whole milk')
+      // Auto location: the server decides where it goes, so the hint stays general.
+      expect(screen.getByText(/perishables get an estimated date/)).toBeInTheDocument()
+
+      fireEvent.change(screen.getByLabelText('Location'), { target: { value: 'fridge' } })
+      expect(screen.getByText('Leave “Use by” blank to use an estimate: about 7 days from today.')).toBeInTheDocument()
+      expect(screen.getByLabelText('Use by')).toHaveAttribute('aria-describedby', 'pantry-expiry-hint')
+
+      fireEvent.change(screen.getByLabelText('Location'), { target: { value: 'freezer' } })
+      expect(screen.getByText(/about 3 months from today/)).toBeInTheDocument()
+    })
+
+    test('shows no estimate for shelf-stable food, or once the user picks a date', () => {
+      render(<PantryModal {...baseProps} />)
+      type('basmati rice')
+      fireEvent.change(screen.getByLabelText('Location'), { target: { value: 'pantry' } })
+      expect(screen.queryByText(/estimate/)).not.toBeInTheDocument()
+
+      type('whole milk')
+      fireEvent.change(screen.getByLabelText('Location'), { target: { value: 'fridge' } })
+      expect(screen.getByText(/about 7 days/)).toBeInTheDocument()
+      fireEvent.change(screen.getByLabelText('Use by'), { target: { value: '2099-02-02' } })
+      expect(screen.queryByText(/estimate/)).not.toBeInTheDocument()
+    })
+
+    test('sends no date when blank (the server estimates it) and the chosen date when given', async () => {
+      render(<PantryModal {...baseProps} />)
+      type('whole milk')
+      fireEvent.click(screen.getByRole('button', { name: 'Add to pantry' }))
+      await waitFor(() => expect(baseProps.onAdd).toHaveBeenCalledTimes(1))
+      expect(baseProps.onAdd.mock.calls[0][0]).toMatchObject({ name: 'whole milk', expiresOn: null })
+
+      type('whole milk')
+      fireEvent.change(screen.getByLabelText('Use by'), { target: { value: '2099-02-02' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Add to pantry' }))
+      await waitFor(() => expect(baseProps.onAdd).toHaveBeenCalledTimes(2))
+      expect(baseProps.onAdd.mock.calls[1][0]).toMatchObject({ name: 'whole milk', expiresOn: '2099-02-02' })
+    })
+
+    test('does not show the add-time hint while editing an existing item', () => {
+      render(<PantryModal {...baseProps} items={[{ id: 3, name: 'whole milk', quantity: 1, unit: 'l', location: 'fridge', tags: [], expiresOn: null }]} />)
+      fireEvent.click(screen.getByRole('button', { name: /edit/i }))
+      expect(screen.queryByText(/estimate/)).not.toBeInTheDocument()
+    })
+  })
+
   test('offers Auto only when adding, so an edit never silently keeps a stale location', () => {
     render(<PantryModal {...baseProps} items={[{ id: 12, name: 'spinach', quantity: 1, unit: 'bag', location: 'fridge', tags: [] }]} />)
 

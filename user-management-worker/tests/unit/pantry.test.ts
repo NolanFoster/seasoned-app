@@ -88,6 +88,47 @@ describe('pantry validation and normalization', () => {
     ]);
   });
 
+  describe('default expiry on create', () => {
+    const today = '2026-03-01';
+
+    it('estimates a date from the category and the final storage location when none was given', () => {
+      expect(normalizePantryItemInput({ name: 'Whole milk', location: 'fridge' }, { today }).expires_on).toBe('2026-03-08');
+      expect(normalizePantryItemInput({ name: 'Whole milk', location: 'freezer' }, { today }).expires_on).toBe('2026-05-30');
+      // Location inferred from the name feeds the estimate: ice cream -> freezer -> 90 days.
+      expect(normalizePantryItemInput({ name: 'Vanilla ice cream' }, { today }).expires_on).toBe('2026-05-30');
+      expect(normalizePantryItemInput({ name: 'Ground beef' }, { today }).expires_on).toBe('2026-03-03');
+      // Same food, different shelf: bread on the counter vs the freezer.
+      expect(normalizePantryItemInput({ name: 'Sourdough bread', location: 'pantry' }, { today }).expires_on).toBe('2026-03-06');
+      expect(normalizePantryItemInput({ name: 'Sourdough bread', location: 'freezer' }, { today }).expires_on).toBe('2026-05-30');
+    });
+
+    it('treats blank and null as "not provided" on create', () => {
+      for (const expires_on of [undefined, null, '']) {
+        expect(normalizePantryItemInput({ name: 'Eggs', expires_on }, { today }).expires_on).toBe('2026-03-29');
+      }
+      expect(normalizePantryItemInput({ name: 'Eggs', expiresOn: null }, { today }).expires_on).toBe('2026-03-29');
+    });
+
+    it('keeps an explicit date, in either casing, over the estimate', () => {
+      expect(normalizePantryItemInput({ name: 'Whole milk', expires_on: '2026-03-02' }, { today }).expires_on).toBe('2026-03-02');
+      expect(normalizePantryItemInput({ name: 'Whole milk', expiresOn: '2027-01-01' }, { today }).expires_on).toBe('2027-01-01');
+      // Even a date in the past: that is the user's call (and it flags the item as expired).
+      expect(normalizePantryItemInput({ name: 'Whole milk', expires_on: '2020-01-01' }, { today }).expires_on).toBe('2020-01-01');
+    });
+
+    it('gives shelf-stable food no date', () => {
+      for (const name of ['Basmati rice', 'Canned black beans', 'Peanut butter', 'Potato chips', 'Black pepper', 'Pedialyte Advanced']) {
+        expect(normalizePantryItemInput({ name }, { today }).expires_on).toBeNull();
+      }
+    });
+
+    it('never adds or changes an expiry on update', () => {
+      expect(normalizePantryItemInput({ name: 'Whole milk', location: 'fridge' }, { partial: true, today })).not.toHaveProperty('expires_on');
+      expect(normalizePantryItemInput({ expires_on: null }, { partial: true, today }).expires_on).toBeNull();
+      expect(normalizePantryItemInput({ expires_on: '2026-04-01' }, { partial: true, today }).expires_on).toBe('2026-04-01');
+    });
+  });
+
   it('allows partial updates without silently requiring a name', () => {
     expect(validatePantryItemInput({ location: 'freezer' }, { partial: true })).toEqual([]);
     expect(validatePantryItemInput({}, { partial: true })).toEqual([]);
@@ -170,13 +211,27 @@ describe('authenticated pantry routes', () => {
     await app.fetch(new Request('https://example.test/me/pantry-items', {
       method: 'POST', headers, body: JSON.stringify({ name: 'SNOQUALMIE VANILLA ICE CREAM', quantity: 1, unit: 'Cartons' }),
     }), env({ USER_DB: { prepare } as never }));
-    expect(bind).toHaveBeenLastCalledWith('user-a', 'Snoqualmie Vanilla Ice Cream', 1, 'carton', 'freezer', null, '[]');
+    // No expiry sent either, so the estimate for frozen dessert applies (the test clock is 2024-01-01, +90 days).
+    expect(bind).toHaveBeenLastCalledWith('user-a', 'Snoqualmie Vanilla Ice Cream', 1, 'carton', 'freezer', '2024-03-31', '[]');
 
     // A location the user picked is kept, even when the name suggests otherwise.
     await app.fetch(new Request('https://example.test/me/pantry-items', {
       method: 'POST', headers, body: JSON.stringify({ name: 'Ice cream', location: 'fridge' }),
     }), env({ USER_DB: { prepare } as never }));
-    expect(bind).toHaveBeenLastCalledWith('user-a', 'Ice cream', null, null, 'fridge', null, '[]');
+    // The estimate follows the location that was kept: ice cream left in the fridge gets the generic fridge guess.
+    expect(bind).toHaveBeenLastCalledWith('user-a', 'Ice cream', null, null, 'fridge', '2024-01-08', '[]');
+
+    // An explicit date is stored exactly as sent, whatever the category estimate would be.
+    await app.fetch(new Request('https://example.test/me/pantry-items', {
+      method: 'POST', headers, body: JSON.stringify({ name: 'Whole milk', expiresOn: '2024-02-14' }),
+    }), env({ USER_DB: { prepare } as never }));
+    expect(bind).toHaveBeenLastCalledWith('user-a', 'Whole milk', null, null, 'fridge', '2024-02-14', '[]');
+
+    // Same through the snake_case field the MCP tools send; shelf-stable food gets no estimate.
+    await app.fetch(new Request('https://example.test/me/pantry-items', {
+      method: 'POST', headers, body: JSON.stringify({ name: 'Basmati rice', expires_on: null }),
+    }), env({ USER_DB: { prepare } as never }));
+    expect(bind).toHaveBeenLastCalledWith('user-a', 'Basmati rice', null, null, 'pantry', null, '[]');
 
     // Updates normalize the unit spelling and leave the location alone.
     await app.fetch(new Request('https://example.test/me/pantry-items/8', {

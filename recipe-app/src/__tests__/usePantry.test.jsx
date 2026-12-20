@@ -9,8 +9,12 @@ function PantryHarness() {
       <output data-testid="count">{pantry.items.length}</output>
       <output data-testid="error">{pantry.syncError}</output>
       <output data-testid="items">{pantry.items.map((item) => `${item.name}:${item.location}`).join('|')}</output>
+      <output data-testid="expiries">{pantry.items.map((item) => `${item.name}:${item.expiresOn ?? 'none'}`).join('|')}</output>
       <button type="button" onClick={() => pantry.addItem({ name: 'SNOQUALMIE ICE CREAM', unit: 'Box' })}>Add ice cream</button>
       <button type="button" onClick={() => pantry.addItem({ name: 'Rice', location: 'pantry' })}>Add rice</button>
+      <button type="button" onClick={() => pantry.addItem({ name: 'Whole milk', location: 'fridge' })}>Add fridge milk</button>
+      <button type="button" onClick={() => pantry.addItem({ name: 'Whole milk', location: 'fridge', expiresOn: '2031-05-04' })}>Add dated milk</button>
+      <button type="button" onClick={() => pantry.addItem({ name: 'Whole milk' })}>Add auto milk</button>
       <button type="button" onClick={() => void pantry.updateItem(7, { name: 'Brown rice', location: 'pantry' }).catch(() => {})}>Rename rice</button>
       <button type="button" onClick={() => void pantry.removeItem(7).catch(() => {})}>Remove rice</button>
       <button type="button" onClick={() => pantry.scanPhoto(new File(['image'], 'pantry.jpg', { type: 'image/jpeg' }))}>Scan pantry</button>
@@ -184,6 +188,77 @@ describe('usePantry', () => {
     const postCall = global.fetch.mock.calls.find(([, options]) => options?.method === 'POST')
     expect(JSON.parse(postCall[1].body)).not.toHaveProperty('location')
     await waitFor(() => expect(screen.getByTestId('items')).toHaveTextContent('Snoqualmie Ice Cream:freezer'))
+  })
+
+  describe('default expiry', () => {
+    // Local calendar date 2031-03-01 (noon, so the test is timezone-proof); only Date is faked.
+    const goOffline = async () => {
+      global.fetch.mockRejectedValue(new Error('offline'))
+      Object.defineProperty(window.navigator, 'onLine', { value: false, configurable: true })
+      render(<PantryHarness />)
+      await waitFor(() => expect(screen.getByTestId('error')).toHaveTextContent('offline'))
+    }
+
+    beforeEach(() => {
+      jest.useFakeTimers({ doNotFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'setImmediate', 'clearImmediate', 'nextTick', 'queueMicrotask', 'requestAnimationFrame', 'cancelAnimationFrame', 'requestIdleCallback', 'cancelIdleCallback', 'performance'] })
+      jest.setSystemTime(new Date(2031, 2, 1, 12, 0, 0))
+    })
+    afterEach(() => {
+      jest.useRealTimers()
+      Object.defineProperty(window.navigator, 'onLine', { value: true, configurable: true })
+    })
+
+    test('a saved item shows the estimate the server stored, and the request does not invent one', async () => {
+      render(<PantryHarness />)
+      await waitFor(() => expect(screen.getByTestId('count')).toHaveTextContent('1'))
+      global.fetch.mockImplementation((url, options = {}) => {
+        if (options.method === 'POST') {
+          return Promise.resolve({ ok: true, status: 201, json: () => Promise.resolve({ success: true, data: {
+            id: 40, name: 'Whole milk', quantity: null, unit: null, location: 'fridge', expires_on: '2031-03-08', tags: [],
+          } }) })
+        }
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ success: true, data: [] }) })
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Add fridge milk' }))
+      await waitFor(() => expect(screen.getByTestId('expiries')).toHaveTextContent('Whole milk:2031-03-08'))
+      const postCall = global.fetch.mock.calls.find(([, options]) => options?.method === 'POST')
+      expect(JSON.parse(postCall[1].body)).toMatchObject({ name: 'Whole milk', location: 'fridge', expiresOn: null })
+    })
+
+    test('an item added offline with a chosen location gets the estimate right away and syncs with it', async () => {
+      await goOffline()
+      fireEvent.click(screen.getByRole('button', { name: 'Add fridge milk' }))
+      await waitFor(() => expect(screen.getByTestId('expiries')).toHaveTextContent('Whole milk:2031-03-08'))
+
+      Object.defineProperty(window.navigator, 'onLine', { value: true, configurable: true })
+      global.fetch.mockReset()
+      global.fetch.mockImplementation((url, options = {}) => Promise.resolve({
+        ok: true,
+        status: options.method === 'POST' ? 201 : 200,
+        json: () => Promise.resolve({ success: true, data: options.method === 'POST'
+          ? { id: 41, name: 'Whole milk', location: 'fridge', expires_on: '2031-03-08', tags: [] }
+          : [{ id: 41, name: 'Whole milk', location: 'fridge', expires_on: '2031-03-08', tags: [] }] }),
+      }))
+      window.dispatchEvent(new Event('online'))
+      await waitFor(() => expect(global.fetch).toHaveBeenCalledWith('https://test-user.example.com/me/pantry-items', expect.objectContaining({ method: 'POST' })))
+      const postCall = global.fetch.mock.calls.find(([, options]) => options?.method === 'POST')
+      expect(JSON.parse(postCall[1].body)).toMatchObject({ name: 'Whole milk', expiresOn: '2031-03-08' })
+    })
+
+    test('keeps an explicit date over the estimate', async () => {
+      await goOffline()
+      fireEvent.click(screen.getByRole('button', { name: 'Add dated milk' }))
+      await waitFor(() => expect(screen.getByTestId('expiries')).toHaveTextContent('Whole milk:2031-05-04'))
+    })
+
+    test('does not guess for "Auto" location offline (the server picks the location) or for shelf-stable food', async () => {
+      await goOffline()
+      fireEvent.click(screen.getByRole('button', { name: 'Add auto milk' }))
+      await waitFor(() => expect(screen.getByTestId('expiries')).toHaveTextContent('Whole milk:none'))
+      fireEvent.click(screen.getByRole('button', { name: 'Add rice' }))
+      await waitFor(() => expect(screen.getByTestId('count')).toHaveTextContent('2'))
+      expect(screen.getByTestId('expiries').textContent).toBe('Rice:none|Whole milk:none')
+    })
   })
 
   test('syncs local-only items created offline when connection returns', async () => {
