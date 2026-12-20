@@ -172,6 +172,24 @@ describe('PATCH /me/pantry-items (batch update)', () => {
     expect(stored(db, 1)).toMatchObject({ quantity: 2 });
   });
 
+  it('ignores fields that are not pantry columns, so a batch cannot reassign ownership', async () => {
+    const db = new SqliteD1();
+    seed(db, [{ id: 1, name: 'Milk', quantity: 1 }]);
+    const payload = '{"updates":[{"id":1,"quantity":2,"user_id":"user-b","created_at":"1999-01-01","__proto__":{"admin":true}}]}';
+    const { body } = await batch(db, payload, { raw: true });
+    expect(body.data.results[0]).toMatchObject({ status: 'updated', item: { user_id: 'user-a', quantity: 2 } });
+    expect(db.rows('SELECT user_id FROM pantry_items WHERE id = 1')[0].user_id).toBe('user-a');
+    expect(({} as any).admin).toBeUndefined();
+  });
+
+  it('caps tag processing at the stored maximum', async () => {
+    const db = new SqliteD1();
+    seed(db, [{ id: 1, name: 'Milk', quantity: 1 }]);
+    const tags = Array.from({ length: 5000 }, (_, i) => `tag ${i}`);
+    const { body } = await batch(db, { updates: [{ id: 1, tags }] });
+    expect(body.data.results[0].item.tags).toEqual(tags.slice(0, 20));
+  });
+
   it('is served by PantryService.batchUpdateItems with the same results', async () => {
     const db = new SqliteD1();
     seed(db, [{ id: 1, name: 'Milk', quantity: 1 }]);

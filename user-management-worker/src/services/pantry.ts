@@ -22,6 +22,7 @@ function normalizeTags(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   const tags: string[] = [];
   for (const item of value) {
+    if (tags.length >= MAX_TAGS) break; // the rest would be sliced off anyway; don't spend time on huge arrays
     if (typeof item !== 'string') continue;
     const tag = item.trim().toLowerCase().replace(/\s+/g, ' ').slice(0, MAX_TAG_LENGTH);
     if (tag && !tags.includes(tag)) tags.push(tag);

@@ -259,6 +259,27 @@ describe('pantry tools', () => {
       );
     });
 
+    it('keeps caller positions when empty updates sit between real ones', async () => {
+      const user = userService({
+        'PATCH /me/pantry-items': ({ body }) => ({
+          success: true,
+          data: {
+            summary: { requested: body.updates.length, updated: body.updates.length, failed: 0 },
+            results: body.updates.map((update: any, index: number) => ({ index, id: update.id, status: 'updated', item: { ...rice, id: update.id, ...update } })),
+          },
+        }),
+      });
+      const client = await connect(makeEnv({ USER_MGMT: user.binding }));
+      const result = await callTool(client, 'pantry_batch_update_items', {
+        updates: [{ id: 7, quantity: 1 }, { id: 8 }, { id: 9, quantity: 2 }, { id: 10, clear_fields: [] }, { id: 11, quantity: 3 }],
+      });
+      expect(user.calls.find((call) => call.method === 'PATCH')?.body.updates.map((u: any) => u.id)).toEqual([7, 9, 11]);
+      expect(result.data.results.map((r: any) => [r.index, r.id, r.status])).toEqual([
+        [0, 7, 'updated'], [1, 8, 'failed'], [2, 9, 'updated'], [3, 10, 'failed'], [4, 11, 'updated'],
+      ]);
+      expect(result.data.summary).toEqual({ requested: 5, updated: 3, failed: 2 });
+    });
+
     it('does not call the backend when every update is empty', async () => {
       const user = userService();
       const client = await connect(makeEnv({ USER_MGMT: user.binding }));
