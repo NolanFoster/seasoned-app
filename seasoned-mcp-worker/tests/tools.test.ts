@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { createServer } from '../src/server';
 import { callTool, connect, fakeService, jsonResponse, makeEnv } from './helpers';
 
 const milk = { id: 7, name: 'Whole Milk', quantity: 1, unit: 'l', location: 'fridge', expires_on: '2026-03-05', tags: [] };
@@ -56,6 +59,8 @@ describe('pantry tools', () => {
   });
 
   it('sends normalized names, units and quantities, and leaves an omitted location for the backend to infer', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-03-01T12:00:00Z'));
     const user = userService({
       'POST /me/pantry-items': ({ body }) => ({ success: true, data: { id: 99, tags: [], expires_on: null, quantity: null, unit: null, location: 'pantry', ...body } }),
     }, []);
@@ -69,11 +74,82 @@ describe('pantry tools', () => {
     });
     expect(result.isError).toBe(false);
     expect(user.calls.filter((call) => call.method === 'POST').map((call) => call.body)).toEqual([
-      { name: 'Organic Baby Spinach', quantity: 5, unit: 'oz' },
-      { name: 'Snoqualmie Vanilla Ice Cream', unit: 'box' },
-      // A location the agent chose is passed through untouched.
+      // Perishables without a date get an estimate (spinach: 5 days in the fridge, ice cream: 90 days in the freezer).
+      { name: 'Organic Baby Spinach', quantity: 5, unit: 'oz', expires_on: '2026-03-06' },
+      { name: 'Snoqualmie Vanilla Ice Cream', unit: 'box', expires_on: '2026-05-30' },
+      // A location the agent chose is passed through untouched; shelf-stable food gets no date.
       { name: 'Pedialyte Advanced', quantity: 2, unit: 'bottle', location: 'other' },
     ]);
+  });
+
+  describe('default expiry dates', () => {
+    const createdService = (pantry: unknown[] = []) => userService({
+      'POST /me/pantry-items': ({ body }) => ({ success: true, data: { id: 99, tags: [], location: 'pantry', expires_on: null, quantity: null, unit: null, ...body } }),
+      'PATCH /me/pantry-items/7': ({ body }) => ({ success: true, data: { ...milk, ...body } }),
+    }, pantry as never);
+    const posted = (user: ReturnType<typeof createdService>) => user.calls.filter((call) => call.method === 'POST').map((call) => call.body);
+
+    it('fills in an estimate for new perishables from category and location, and says it did', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date('2026-03-01T12:00:00Z'));
+      const user = createdService();
+      const client = await connect(makeEnv({ USER_MGMT: user.binding }));
+      const result = await callTool(client, 'pantry_add_items', {
+        items: [
+          { name: 'Chicken breast', location: 'fridge' },
+          { name: 'Chicken breast', location: 'freezer' },
+          { name: 'Bananas', location: 'pantry' },
+          { name: 'Basmati rice', quantity: 1, unit: 'kg' },
+        ],
+        merge: false,
+      });
+      expect(posted(user).map((body: any) => [body.name, body.location, body.expires_on])).toEqual([
+        ['Chicken breast', 'fridge', '2026-03-03'],
+        ['Chicken breast', 'freezer', '2026-08-28'],
+        ['Bananas', 'pantry', '2026-03-06'],
+        ['Basmati rice', undefined, undefined],
+      ]);
+      expect(result.data.results.map((r: any) => [r.expiry, r.item.expires_on])).toEqual([
+        ['estimated', '2026-03-03'], ['estimated', '2026-08-28'], ['estimated', '2026-03-06'], [undefined, null],
+      ]);
+    });
+
+    it('keeps an explicit expires_on exactly as given', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date('2026-03-01T12:00:00Z'));
+      const user = createdService();
+      const client = await connect(makeEnv({ USER_MGMT: user.binding }));
+      const result = await callTool(client, 'pantry_add_items', {
+        items: [{ name: 'Whole milk', location: 'fridge', expires_on: '2026-04-20' }, { name: 'Eggs', expires_on: '2026-03-02' }],
+        merge: false,
+      });
+      expect(posted(user).map((body: any) => body.expires_on)).toEqual(['2026-04-20', '2026-03-02']);
+      expect(result.data.results.every((r: any) => r.expiry === undefined)).toBe(true);
+    });
+
+    it('counts days from the user\'s local date, not UTC', async () => {
+      // 8pm on Mar 1 in Los Angeles is already Mar 2 in UTC.
+      const user = createdService();
+      const server = createServer(makeEnv({ USER_MGMT: user.binding }), 'downstream-token', () => new Date('2026-03-02T04:00:00Z'), null, 'user-a', 'America/Los_Angeles');
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      await server.connect(serverTransport);
+      const client = new Client({ name: 'tz-test', version: '1.0.0' });
+      await client.connect(clientTransport);
+      await callTool(client, 'pantry_add_items', { items: [{ name: 'Whole milk', location: 'fridge' }], merge: false });
+      expect(posted(user)[0].expires_on).toBe('2026-03-08');
+    });
+
+    it('never invents or changes a date when merging into stock that is already there', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date('2026-03-01T12:00:00Z'));
+      const undated = { id: 7, name: 'Whole Milk', quantity: 1, unit: 'l', location: 'fridge', expires_on: null, tags: [] };
+      const user = createdService([undated]);
+      const client = await connect(makeEnv({ USER_MGMT: user.binding }));
+      const result = await callTool(client, 'pantry_add_items', { items: [{ name: 'whole milk', quantity: 1, unit: 'l' }] });
+      expect(result.data.results[0]).toMatchObject({ action: 'merged' });
+      expect(result.data.results[0].expiry).toBeUndefined();
+      expect(user.calls.find((call) => call.method === 'PATCH')?.body).toEqual({ quantity: 2 });
+    });
   });
 
   it('merges receipt spellings into the stored row instead of creating a near-duplicate', async () => {
@@ -473,6 +549,56 @@ describe('grocery tools', () => {
     expect(result.data.pantry.map((entry: any) => entry.action)).toEqual(['merged', 'created']);
   });
 
+  it('restocks new perishables with an estimated expiry unless the caller gave one', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-03-01T12:00:00Z'));
+    const list = {
+      ...groceryList,
+      items: [
+        { id: 'g20', name: 'Ground beef', quantity: '1', unit: 'lb', category: 'Meat & Seafood', completed: false },
+        { id: 'g21', name: 'Chicken thighs', quantity: '2', unit: 'lb', category: 'Meat & Seafood', completed: false },
+        { id: 'g22', name: 'Spaghetti', quantity: '1', unit: 'box', category: 'Pantry Staples', completed: false },
+        { id: 'g23', name: 'Frozen peas', quantity: '1', unit: 'bag', category: 'Frozen', completed: false },
+      ],
+    };
+    const user = groceryService({
+      'GET /me/grocery-list': () => ({ success: true, data: list }),
+      'GET /me/pantry-items': () => ({ success: true, data: [] }),
+      'POST /me/pantry-items': ({ body }) => ({ success: true, data: { id: 70, tags: [], location: 'pantry', expires_on: null, quantity: null, unit: null, ...body } }),
+    });
+    const client = await connect(makeEnv({ USER_MGMT: user.binding }));
+    const result = await callTool(client, 'grocery_mark_purchased', {
+      items: [
+        { id: 'g20' },
+        // The caller's own date and location win over the category estimate.
+        { id: 'g21', location: 'freezer', expires_on: '2026-09-01' },
+        { id: 'g22' },
+        { id: 'g23', location: 'freezer' },
+      ],
+    });
+    expect(result.isError).toBe(false);
+    const posts = user.calls.filter((call) => call.method === 'POST' && call.path === '/me/pantry-items').map((call) => call.body);
+    expect(posts.map((body: any) => [body.name, body.expires_on])).toEqual([
+      ['Ground beef', '2026-03-03'],
+      ['Chicken thighs', '2026-09-01'],
+      ['Spaghetti', undefined],
+      ['Frozen peas', '2026-08-28'],
+    ]);
+    expect(result.data.pantry.map((entry: any) => entry.expiry)).toEqual(['estimated', undefined, undefined, 'estimated']);
+  });
+
+  it('does not touch the expiry of pantry stock a purchase merges into', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-03-01T12:00:00Z'));
+    const user = groceryService({
+      'PATCH /me/pantry-items/7': ({ body }) => ({ success: true, data: { ...milk, ...body } }),
+    });
+    const client = await connect(makeEnv({ USER_MGMT: user.binding }));
+    await callTool(client, 'grocery_mark_purchased', { items: [{ id: 'g1' }] });
+    // Existing milk keeps its 2026-03-05 date; the new carton neither shortens nor replaces it.
+    expect(user.calls.find((call) => call.path === '/me/pantry-items/7')?.body).toEqual({ quantity: 3 });
+  });
+
   it('parses "<number> <unit>" quantities and warns when a grocery quantity cannot be parsed', async () => {
     const listWithTextQty = {
       ...groceryList,
@@ -481,6 +607,8 @@ describe('grocery tools', () => {
         { id: 'g11', name: 'Fresh Herbs', quantity: 'a handful', unit: '', category: 'Produce', completed: false },
       ],
     };
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-03-01T12:00:00Z'));
     const user = groceryService({
       'GET /me/grocery-list': () => ({ success: true, data: listWithTextQty }),
       'POST /me/pantry-items': ({ body }) => ({ success: true, data: { id: 60, tags: [], location: 'pantry', expires_on: null, quantity: null, unit: null, ...body } }),
@@ -489,8 +617,8 @@ describe('grocery tools', () => {
     const result = await callTool(client, 'grocery_mark_purchased', { items: [{ id: 'g10' }, { id: 'g11' }] });
     expect(result.isError).toBe(false);
     const posts = user.calls.filter((call) => call.method === 'POST' && call.path === '/me/pantry-items');
-    expect(posts[0].body).toEqual({ name: 'Pasture Eggs', quantity: 1, unit: 'dozen' });
-    expect(posts[1].body).toEqual({ name: 'Fresh Herbs' });
+    expect(posts[0].body).toEqual({ name: 'Pasture Eggs', quantity: 1, unit: 'dozen', expires_on: '2026-03-29' });
+    expect(posts[1].body).toEqual({ name: 'Fresh Herbs', expires_on: '2026-03-03' });
     expect(result.data.warnings).toHaveLength(1);
     expect(result.data.warnings[0]).toContain('a handful');
     expect(result.summary).toContain('1 quantity warning');

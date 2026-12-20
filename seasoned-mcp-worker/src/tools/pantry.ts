@@ -14,6 +14,7 @@ import {
 // One implementation of name/unit/location cleanup, shared with user-management-worker so merge
 // matching here agrees with what the backend stores (and the app UI sees).
 import { normalizePantryEntry, normalizePantryName, normalizePantryUnit } from '../../../user-management-worker/src/services/pantry-normalize';
+import { resolvePantryExpiry } from '../../../shared/pantry-expiry.js';
 import { DESTRUCTIVE, READ_ONLY, WRITE, type RegisterTools } from './context';
 import { normalizeRecipe } from './recipes';
 
@@ -27,7 +28,8 @@ export const pantryItemInput = z.object({
   unit: z.string().trim().max(40).optional().describe('e.g. g, kg, ml, l, cup, can, piece. Spelling and case are normalized ("Cans" becomes "can").'),
   location: z.enum(LOCATIONS).optional()
     .describe('Where it is stored. If omitted it is guessed from the name (ice cream goes to the freezer), otherwise pantry'),
-  expires_on: DATE.optional().describe('Best-before or use-by date (YYYY-MM-DD)'),
+  expires_on: DATE.optional().describe('Best-before or use-by date (YYYY-MM-DD). If omitted, perishables get an estimated date from their category and location '
+    + '(milk in the fridge: about a week; shelf-stable food like rice gets none). A date you give is always kept.'),
   tags: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
 });
 
@@ -72,7 +74,8 @@ function normalizeLedgerEvent(raw: Record<string, unknown>) {
 }
 
 export type PantryAddOutcome =
-  | { action: 'created' | 'merged' | 'unchanged'; item: ReturnType<typeof view> }
+  // `expiry: 'estimated'` marks a created item whose expires_on was filled in by default (none was given).
+  | { action: 'created' | 'merged' | 'unchanged'; item: ReturnType<typeof view>; expiry?: 'estimated' }
   | { action: 'failed'; name: string; error: string };
 
 /**
@@ -84,7 +87,7 @@ export async function addToPantry(
   user: UserApi,
   items: PantryAddInput[],
   merge: boolean,
-  { continueOnError = false } = {},
+  { continueOnError = false, today }: { continueOnError?: boolean; today?: string } = {},
 ): Promise<PantryAddOutcome[]> {
   const failed = (input: PantryAddInput, error: unknown): PantryAddOutcome =>
     ({ action: 'failed', name: input.name, error: error instanceof Error ? error.message : String(error) });
@@ -98,7 +101,7 @@ export async function addToPantry(
   const outcomes: PantryAddOutcome[] = [];
   for (const input of items) {
     try {
-      outcomes.push(await addOne(user, existing, input, merge));
+      outcomes.push(await addOne(user, existing, input, merge, today));
     } catch (error) {
       if (!continueOnError) throw error;
       outcomes.push(failed(input, error));
@@ -107,7 +110,7 @@ export async function addToPantry(
   return outcomes;
 }
 
-async function addOne(user: UserApi, existing: PantryItem[], rawInput: PantryAddInput, merge: boolean): Promise<PantryAddOutcome> {
+async function addOne(user: UserApi, existing: PantryItem[], rawInput: PantryAddInput, merge: boolean, today?: string): Promise<PantryAddOutcome> {
   // Same cleanup the backend applies on write, so "EL PATO SCE CHILI" / "Cans" merges into
   // the stored "El Pato Sauce Chili" / "can" instead of becoming a near-duplicate row.
   const entry = normalizePantryEntry(rawInput);
@@ -123,9 +126,12 @@ async function addOne(user: UserApi, existing: PantryItem[], rawInput: PantryAdd
       && (!input.location || item.location === input.location))
     : undefined;
   if (!match) {
-    const created = await user.createPantryItem(input as PantryItemInput);
+    // New stock only: merging into an existing row never invents a date for it. The date is
+    // computed here with the user's local calendar day; an explicit expires_on is kept as given.
+    const expiry = resolvePantryExpiry({ explicit: input.expires_on, name: input.name, location: entry.location, today });
+    const created = await user.createPantryItem({ ...input, ...(expiry.expires_on ? { expires_on: expiry.expires_on } : {}) } as PantryItemInput);
     existing.push(created);
-    return { action: 'created', item: view(created) };
+    return { action: 'created', item: view(created), ...(expiry.estimated ? { expiry: 'estimated' as const } : {}) };
   }
   if (input.quantity === undefined) return { action: 'unchanged', item: view(match) };
   const fields: Partial<PantryItemInput> = { quantity: (match.quantity ?? 0) + input.quantity };
@@ -231,6 +237,7 @@ export const registerPantryTools: RegisterTools = (server, { user, recipes, loca
     title: 'Add to pantry',
     description: 'Add up to 25 items to the pantry. Names, unit spelling and the default storage location are normalized the same way as in the app '
       + '(e.g. "ORG BBY SPNCH 5OZ" becomes "Organic Baby Spinach", 5 oz; ice cream defaults to the freezer). '
+      + 'New perishable items without an expires_on get an estimated one from their category and location (flagged expiry: "estimated"); explicit dates are always kept. '
       + 'With merge (the default), an item that matches an existing one by name and unit '
       + '(and location, if given) adds to that row\'s quantity instead of creating a duplicate. Not idempotent: calling twice adds twice.',
     inputSchema: {
@@ -239,7 +246,7 @@ export const registerPantryTools: RegisterTools = (server, { user, recipes, loca
     },
     annotations: WRITE,
   }, ({ items, merge }) => guard(async () => {
-    const outcomes = await addToPantry(user, items, merge);
+    const outcomes = await addToPantry(user, items, merge, { today: localDate() });
     const created = outcomes.filter((outcome) => outcome.action === 'created').length;
     return ok(`Added ${created} new item(s); merged ${outcomes.length - created} into existing ones.`, { results: outcomes });
   }));

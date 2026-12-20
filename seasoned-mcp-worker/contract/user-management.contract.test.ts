@@ -7,7 +7,7 @@
  * Needs user-management-worker's dependencies installed (`npm ci` there).
  * Run with `npm run test:contract`.
  */
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SignJWT } from 'jose';
 import userManagement from '../../user-management-worker/src/index';
 import { SqliteD1 } from '../../user-management-worker/tests/helpers/sqlite-d1';
@@ -20,6 +20,8 @@ function backend() {
   const binding = { fetch: (request: Request) => userManagement.fetch(request, env as never) } as unknown as Fetcher;
   return { db, env: makeEnv({ USER_MGMT: binding }) };
 }
+
+afterEach(() => vi.useRealTimers());
 
 describe('MCP tools against the real user-management-worker', () => {
   it('stocks the pantry, records a cook once, and keeps users apart', async () => {
@@ -111,6 +113,54 @@ describe('MCP tools against the real user-management-worker', () => {
     const bought = await callTool(client, 'grocery_mark_purchased', { items: [{ id: list.data.items[0].id }] });
     expect(bought.isError).toBe(false);
     expect((await callTool(client, 'pantry_list')).data.items[0]).toMatchObject({ name: 'Frozen Peas', quantity: 2, unit: 'bag', location: 'freezer' });
+  });
+
+  it('stores default expiry dates for perishables and keeps explicit ones, whichever path added the item', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-03-01T12:00:00Z'));
+    const { env } = backend();
+    const client = await connect(env);
+
+    // pantry_add_items: estimate from category + location; explicit date and shelf-stable food are respected.
+    await callTool(client, 'pantry_add_items', {
+      items: [
+        { name: 'Whole milk', quantity: 1, unit: 'l' },
+        { name: 'Ground beef', quantity: 1, unit: 'lb', location: 'freezer' },
+        { name: 'Greek yogurt', expires_on: '2026-06-30' },
+        { name: 'Basmati rice', quantity: 1, unit: 'kg' },
+      ],
+    });
+    // grocery_mark_purchased -> pantry: same defaults on the restock path.
+    await callTool(client, 'grocery_add_items', { items: [{ name: 'Sourdough bread', quantity: '1', unit: 'loaf' }, { name: 'Cheddar cheese', quantity: '1', unit: 'lb' }] });
+    const list = (await callTool(client, 'grocery_list_get')).data.items;
+    const bought = await callTool(client, 'grocery_mark_purchased', {
+      items: [{ id: list.find((i: any) => i.name === 'Sourdough bread').id }, { id: list.find((i: any) => i.name === 'Cheddar cheese').id, expires_on: '2026-04-01' }],
+    });
+    expect(bought.isError).toBe(false);
+
+    const expiry = Object.fromEntries((await callTool(client, 'pantry_list')).data.items.map((item: any) => [item.name, [item.location, item.expires_on]]));
+    expect(expiry).toMatchObject({
+      'Whole milk': ['fridge', '2026-03-08'],
+      'Ground beef': ['freezer', '2026-06-29'],
+      'Greek yogurt': ['fridge', '2026-06-30'],
+      'Basmati rice': ['pantry', null],
+      'Sourdough bread': ['pantry', '2026-03-06'],
+      'Cheddar cheese': ['fridge', '2026-04-01'],
+    });
+
+    // The app UI posts straight to the backend (no MCP): same defaults, same overrides.
+    const post = async (body: unknown) => (await env.USER_MGMT.fetch(new Request('https://user-management/me/pantry-items', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${await tokenFor('user-a')}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    }))).json() as Promise<any>;
+    expect((await post({ name: 'Eggs', expiresOn: null })).data.expires_on).toBe('2026-03-29');
+    expect((await post({ name: 'Eggs', expiresOn: '2026-03-10' })).data.expires_on).toBe('2026-03-10');
+
+    // Editing never re-applies a default: clearing a date leaves it cleared.
+    const milk = (await callTool(client, 'pantry_list', { query: 'milk' })).data.items[0];
+    const cleared = await callTool(client, 'pantry_update_item', { id: milk.id, clear_fields: ['expires_on'] });
+    expect(cleared.data.item.expires_on).toBeNull();
   });
 
   it('refuses a confirm after someone else changed the pantry', async () => {

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { buildPantryDebitProposal, buildPantryWasteEvent } from '../../shared/pantry-ledger.js'
+import { defaultPantryExpiry } from '../../shared/pantry-expiry.js'
 
 const USER_MANAGEMENT_URL = import.meta.env.VITE_USER_MANAGEMENT_URL
 const CACHE_PREFIX = 'seasoned_pantry_'
@@ -23,6 +24,12 @@ function readCache(userId) {
 function writeCache(userId, items) {
   if (typeof localStorage === 'undefined') return
   try { localStorage.setItem(cacheKey(userId), JSON.stringify(items)) } catch { /* storage is best effort */ }
+}
+
+/** Today's calendar date in the user's own time zone, as YYYY-MM-DD. */
+export function localIsoDate(now = new Date()) {
+  const pad = (value) => String(value).padStart(2, '0')
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
 }
 
 function itemPayload(item, { partial = false } = {}) {
@@ -181,6 +188,12 @@ export function usePantry(token, userId, enabled = true, apiUrl = USER_MANAGEMEN
 
   const addItem = useCallback(async (input) => {
     const optimistic = { ...normalizeItem(itemPayload(input)), ...(input?.location ? {} : { autoLocation: true }) }
+    // The server fills in an estimated expiry for perishables, so a saved item comes back with one.
+    // Do the same for the local copy, which may have to wait offline, but only when the location was
+    // chosen: with "Auto" the server decides the location (milk -> fridge), and the estimate depends on it.
+    if (!optimistic.expiresOn && input?.location) {
+      optimistic.expiresOn = defaultPantryExpiry({ name: optimistic.name, location: input.location, today: localIsoDate() })
+    }
     persist([optimistic, ...itemsRef.current])
     if (!token || !apiUrl) return optimistic
     try {

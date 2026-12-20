@@ -5369,6 +5369,11 @@ button.generation-composer-check[aria-pressed="true"] {
   font-weight: 400;
 }
 
+.pantry-form > p.pantry-help {
+  margin: 0;
+  font-size: 0.85rem;
+}
+
 .pantry-primary {
   align-self: flex-start;
   padding: 0.6rem 1rem;

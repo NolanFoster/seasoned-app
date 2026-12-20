@@ -321,7 +321,7 @@ export const registerGroceryTools: RegisterTools = (server, { user, localDate })
   server.registerTool('grocery_mark_purchased', {
     title: 'Mark groceries as bought',
     description: 'The user bought these grocery items: check them off and, unless restock_pantry is false, add them to the '
-      + 'pantry (merging into matching pantry items). Parses numeric quantities and "<number> <unit>" strings (e.g. "1 dozen", "500 g"); '
+      + 'pantry (merging into matching pantry items; newly created perishables without an expires_on get an estimated one, an explicit date is kept). Parses numeric quantities and "<number> <unit>" strings (e.g. "1 dozen", "500 g"); '
       + 'emits a warning if a list quantity cannot be parsed. Not idempotent for the pantry: calling twice restocks twice.',
     inputSchema: {
       items: z.array(z.object({
@@ -364,7 +364,7 @@ export const registerGroceryTools: RegisterTools = (server, { user, localDate })
     });
     // The items are already checked off, so a failure here must not read as
     // "nothing happened": retrying this tool would restock the rest twice.
-    const pantry = await addToPantry(user, restock, true, { continueOnError: true });
+    const pantry = await addToPantry(user, restock, true, { continueOnError: true, today: localDate() });
     const failed = pantry.filter((outcome) => outcome.action === 'failed');
     if (failed.length) {
       return fail(
