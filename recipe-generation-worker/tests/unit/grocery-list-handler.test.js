@@ -68,6 +68,38 @@ describe('Grocery List Handler', () => {
     }));
   });
 
+  it('covers brand-prefixed and "or" alternative lines from the pantry on the server', async () => {
+    // Real misses: "Duke's Mayonnaise" vs stocked mayonnaise, and a sherry-or-wine line vs stocked White wine.
+    const mockAI = {
+      run: vi.fn().mockResolvedValue({
+        response: JSON.stringify([{
+          category: 'Pantry Staples',
+          items: [
+            { name: 'Duke\'s Mayonnaise', quantity: '2', unit: 'tbsp', isStaple: false },
+            { name: 'Dry sherry or dry white wine', quantity: '1/2', unit: 'cup', isStaple: false },
+            { name: 'truffle oil', quantity: '1', unit: 'tbsp', isStaple: false }
+          ]
+        }])
+      })
+    };
+    const env = { ...mockEnvWithOpik, AI: mockAI };
+    const request = createPostRequest('/grocery-list', {
+      ingredients: ['2 tbsp Duke\'s Mayonnaise', '1/2 cup dry sherry or dry white wine', '1 tbsp truffle oil'],
+      pantryItems: [
+        { id: 'pantry-1', name: 'mayonnaise', quantity: 1, unit: 'jar' },
+        { id: 'pantry-2', name: 'White wine', quantity: 1, unit: 'bottle' }
+      ]
+    });
+    const res = await handleGroceryList(request, env, corsHeaders);
+    const data = await res.json();
+
+    expect(res.status).toBe(200);
+    const items = data.categories[0].items;
+    expect(items[0]).toEqual(expect.objectContaining({ inventoryStatus: 'owned', pantryItemIds: ['pantry-1'] }));
+    expect(items[1]).toEqual(expect.objectContaining({ inventoryStatus: 'owned', pantryItemIds: ['pantry-2'] }));
+    expect(items[2]).toEqual(expect.objectContaining({ inventoryStatus: 'buy', pantryItemIds: [] }));
+  });
+
   it('does not add pantry metadata when the optional pantry field is omitted', async () => {
     const mockAI = { run: vi.fn().mockResolvedValue({ response: validLlmJson }) };
     const env = { ...mockEnvWithOpik, AI: mockAI };

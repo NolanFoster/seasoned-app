@@ -4,6 +4,7 @@ import PantryPhotoScan from './PantryPhotoScan.jsx'
 import PantryBarcodeScan from './PantryBarcodeScan.jsx'
 import { formatIngredientLine, parseIngredientHeader } from '../../shared/ingredient-sections.js'
 import { defaultShelfLifeDays } from '../../shared/pantry-expiry.js'
+import { findPossibleDuplicates } from '../../shared/ingredient-match.js'
 
 const LOCATION_LABELS = {
   fridge: 'Fridge',
@@ -119,6 +120,19 @@ function expiryHint(form) {
   return days ? `Leave “Use by” blank to use an estimate: about ${formatShelfLife(days)} from today.` : ''
 }
 
+/**
+ * Heads-up shown while adding an item that looks like something already on hand ("Duke's
+ * Mayonnaise" when "mayonnaise" is stocked). It never blocks: a second brand is a valid reason to
+ * add a second row.
+ */
+function duplicateHint(duplicates) {
+  if (!duplicates.length) return ''
+  const names = duplicates.slice(0, 3).map(({ item }) => itemLabel(item)).join(', ')
+  const more = duplicates.length > 3 ? ` and ${duplicates.length - 3} more` : ''
+  const lead = duplicates[0].match === 'same' ? 'You already have' : 'This looks similar to'
+  return `${lead} ${names}${more}. Adding it creates a separate item; edit the existing one to change its amount instead.`
+}
+
 function itemLabel(item) {
   const quantity = item.quantity === null || item.quantity === undefined || item.quantity === ''
     ? ''
@@ -156,6 +170,11 @@ export default function PantryModal({
       setActiveScanner(null)
     }
   }, [open])
+
+  const duplicates = useMemo(
+    () => (editingId === null && form.name.trim().length >= 3 ? findPossibleDuplicates(form.name, items) : []),
+    [editingId, form.name, items],
+  )
 
   const groupedItems = useMemo(() => PANTRY_LOCATIONS
     .map((location) => ({
@@ -329,8 +348,11 @@ export default function PantryModal({
             {editingId !== null && <button type="button" className="pantry-form-cancel" onClick={cancelEdit}>Cancel edit</button>}
           </div>
           <label className="pantry-field pantry-field--wide">Ingredient
-            <input autoFocus={editingId === null} type="text" value={form.name} onChange={(event) => updateField('name', event.target.value)} placeholder="e.g. chickpeas" maxLength={200} />
+            <input autoFocus={editingId === null} type="text" value={form.name} aria-describedby={duplicates.length > 0 ? 'pantry-duplicate-hint' : undefined} onChange={(event) => updateField('name', event.target.value)} placeholder="e.g. chickpeas" maxLength={200} />
           </label>
+          {duplicates.length > 0 && (
+            <p id="pantry-duplicate-hint" className="pantry-help pantry-help--warning" role="status">{duplicateHint(duplicates)}</p>
+          )}
           <div className="pantry-form-grid">
             <label className="pantry-field">Quantity
               <input type="number" min="0" step="any" value={form.quantity} onChange={(event) => updateField('quantity', event.target.value)} placeholder="Optional" />

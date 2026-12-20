@@ -7,34 +7,26 @@
  * silently hiding an item the cook still needs to buy.
  */
 
-const UNIT_ALIASES = {
-  bag: 'bag', bags: 'bag', bottle: 'bottle', bottles: 'bottle', box: 'box', boxes: 'box',
-  can: 'can', cans: 'can', cup: 'cup', cups: 'cup', c: 'cup',
-  gram: 'g', grams: 'g', g: 'g', kilogram: 'kg', kilograms: 'kg', kg: 'kg',
-  pound: 'lb', pounds: 'lb', lb: 'lb', lbs: 'lb', ounce: 'oz', ounces: 'oz', oz: 'oz',
-  tablespoon: 'tbsp', tablespoons: 'tbsp', tbsp: 'tbsp', teaspoon: 'tsp', teaspoons: 'tsp', tsp: 'tsp',
-  milliliter: 'ml', milliliters: 'ml', millilitre: 'ml', millilitres: 'ml', ml: 'ml',
-  liter: 'l', liters: 'l', litre: 'l', litres: 'l', l: 'l',
-  pinch: 'pinch', pinches: 'pinch', bunch: 'bunch', bunches: 'bunch',
-  clove: 'clove', cloves: 'clove', slice: 'slice', slices: 'slice',
-  piece: 'piece', pieces: 'piece', sprig: 'sprig', sprigs: 'sprig',
-}
+import {
+  LEADING_AMOUNT_RE,
+  NUMBER_PATTERN,
+  STOP_WORDS,
+  UNIT_ALIASES,
+  aliasPhrase,
+  ingredientNamesMatch,
+  singularizeToken,
+} from './ingredient-match.js'
+
+export {
+  canonicalIngredientAlternatives,
+  canonicalIngredientKey,
+  findPossibleDuplicates,
+  ingredientMatchKind,
+  ingredientNamesMatch,
+  splitIngredientAlternatives,
+} from './ingredient-match.js'
 
 const UNIT_TOKENS = new Set(Object.keys(UNIT_ALIASES))
-const NUMBER_PATTERN = '(?:\\d+\\s+\\d+\\s*\\/\\s*\\d+|\\d+\\s*\\/\\s*\\d+|\\d+(?:\\.\\d+)?|\\.\\d+|[¼½¾⅓⅔⅛⅜⅝⅞])'
-const LEADING_AMOUNT_RE = new RegExp(`^\\s*(${NUMBER_PATTERN})(?:\\s*[-–]\\s*${NUMBER_PATTERN})?\\s*`, 'i')
-
-const ALIASES = new Map([
-  ['scallion', 'green onion'], ['scallions', 'green onion'], ['green onions', 'green onion'],
-  ['spring onion', 'green onion'], ['spring onions', 'green onion'],
-  ['garbanzo bean', 'chickpea'], ['garbanzo beans', 'chickpea'], ['chickpeas', 'chickpea'],
-  ['chiles', 'chili'], ['chile', 'chili'], ['chilies', 'chili'], ['chilli', 'chili'], ['chillies', 'chili'],
-  ['tomatoes', 'tomato'], ['potatoes', 'potato'], ['onions', 'onion'], ['carrots', 'carrot'],
-  ['lemons', 'lemon'], ['limes', 'lime'], ['apples', 'apple'], ['bananas', 'banana'],
-  ['eggs', 'egg'], ['mushrooms', 'mushroom'], ['berries', 'berry'], ['strawberries', 'strawberry'],
-])
-
-const STOP_WORDS = new Set(['a', 'an', 'and', 'of', 'or', 'the', 'to', 'for', 'with', 'divided', 'as', 'needed'])
 
 // These ingredients are normally tracked as kitchen supplies rather than
 // consumed inventory. A caller can opt a name back in with `trackedStaples`
@@ -57,21 +49,6 @@ function parseNumber(value) {
   if (fraction && Number(fraction[2]) !== 0) return Number(fraction[1]) / Number(fraction[2])
   const number = Number(text)
   return Number.isFinite(number) ? number : null
-}
-
-function singularizeToken(token) {
-  if (token.length > 4 && token.endsWith('ies')) return `${token.slice(0, -3)}y`
-  if (token.length > 3 && token.endsWith('s') && !token.endsWith('ss')) return token.slice(0, -1)
-  return token
-}
-
-function aliasPhrase(value) {
-  let result = value
-  for (const [from, to] of ALIASES) {
-    const escaped = from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    result = result.replace(new RegExp(`\\b${escaped}\\b`, 'g'), to)
-  }
-  return result
 }
 
 /*
@@ -162,27 +139,14 @@ export function parsePantryIngredient(value) {
   return { raw, name: normalizeIngredientName(name), amount: amount.amount, unit: unit || amount.unit }
 }
 
-function tokenSet(name) {
-  return new Set(normalizeIngredientName(name).split(' ').filter((token) => token.length > 1))
-}
-
 /**
  * Return true when two ingredient names are safely equivalent enough for a
- * grocery/pantry convenience match.
+ * grocery/pantry convenience match. Delegates to the canonical matcher in
+ * ingredient-match.js, which drops brand prefixes and common qualifiers,
+ * and treats "A or B" as alternatives (either one is enough).
  */
 export function pantryNamesMatch(left, right) {
-  const leftName = normalizeIngredientName(left)
-  const rightName = normalizeIngredientName(right)
-  if (!leftName || !rightName) return false
-  if (leftName === rightName) return true
-  const leftTokens = tokenSet(leftName)
-  const rightTokens = tokenSet(rightName)
-  if (!leftTokens.size || !rightTokens.size) return false
-  const [smaller, larger] = leftTokens.size <= rightTokens.size
-    ? [leftTokens, rightTokens]
-    : [rightTokens, leftTokens]
-  const overlap = [...smaller].filter((token) => larger.has(token)).length
-  return overlap === smaller.size && (smaller.size > 1 || [...smaller][0].length >= 3)
+  return ingredientNamesMatch(left, right)
 }
 
 /**
@@ -223,6 +187,41 @@ function compatibleUnits(left, right) {
   return (mass.has(left) && mass.has(right)) || (volume.has(left) && volume.has(right))
 }
 
+const MASS_UNITS = new Set(['g', 'kg', 'oz', 'lb'])
+const VOLUME_UNITS = new Set(['ml', 'l', 'tsp', 'tbsp', 'cup'])
+
+// Units that name a package of unknown size. Count units (piece, clove, slice) are deliberately
+// absent: one egg says nothing about how much of it a "100 g" request needs.
+const CONTAINER_UNITS = new Set([
+  'bottle', 'jar', 'can', 'box', 'bag', 'package', 'pkg', 'carton', 'tub', 'tube', 'jug', 'container', 'pouch', 'tin',
+])
+
+function isContainerUnit(rawUnit) {
+  const unit = String(rawUnit || '').trim().toLowerCase().replace(/s$/, '')
+  return CONTAINER_UNITS.has(unit)
+}
+
+/**
+ * Stock held as a container ("1 bottle", "1 jar") cannot be compared with a measured request
+ * ("1/2 cup"), but any whole container holds at least a small amount. True when the request is a
+ * spoonful-to-a-cup volume or up to ~100 g, which a stocked bottle or jar covers; larger or
+ * unclear requests, and count units, still need a real quantity check.
+ */
+function containerCoversSmallMeasure(grocery, pantry, pantryRawUnit) {
+  // A partly used container ("0.01 bottle") may hold next to nothing, so only whole containers count.
+  if (pantry.amount === null || pantry.amount < 1 || grocery.amount === null) return false
+  if (!isContainerUnit(pantryRawUnit)) return false
+  if (VOLUME_UNITS.has(grocery.unit)) {
+    const ml = convertAmount(grocery.amount, grocery.unit, 'ml')
+    return ml !== null && ml <= 240
+  }
+  if (MASS_UNITS.has(grocery.unit)) {
+    const grams = convertAmount(grocery.amount, grocery.unit, 'g')
+    return grams !== null && grams <= 100
+  }
+  return false
+}
+
 function convertAmount(amount, from, to) {
   if (amount === null || !from || !to || from === to) return amount
   const conversions = {
@@ -245,9 +244,13 @@ function itemName(item) {
 }
 
 function pantryMatchesFor(groceryItem, pantryItems, now) {
-  const ingredient = parsePantryIngredient(groceryItem?.name || groceryItem?.ingredient || groceryItem)
+  const rawName = groceryItem?.name || groceryItem?.ingredient || groceryItem
+  const ingredient = parsePantryIngredient(rawName)
+  // Match on the raw text, not the normalized name: normalization drops the "or"
+  // between alternatives and the apostrophe that marks a brand ("Duke's").
+  const wanted = asText(rawName)
   return (Array.isArray(pantryItems) ? pantryItems : []).filter((item) => {
-    return item && !isExpired(item.expiresOn || item.expires_on, now) && pantryNamesMatch(ingredient.name, itemName(item))
+    return item && !isExpired(item.expiresOn || item.expires_on, now) && pantryNamesMatch(wanted, itemName(item))
   }).map((item) => ({ item, ingredient }))
 }
 
@@ -384,6 +387,7 @@ export function classifyGroceryItems(items, pantryItems, { now = new Date() } = 
     let hasMeasuredInventory = false
     let hasUnknownInventory = false
     let hasIncompatibleUnit = false
+    let hasContainerCover = false
     const pantryItemIds = []
     for (const { item: pantryItem } of matches) {
       pantryItemIds.push(pantryItem.id)
@@ -393,7 +397,8 @@ export function classifyGroceryItems(items, pantryItems, { now = new Date() } = 
         continue
       }
       if (groceryQuantity.amount !== null && !compatibleUnits(groceryQuantity.unit, pantryQuantity.unit)) {
-        hasIncompatibleUnit = true
+        if (containerCoversSmallMeasure(groceryQuantity, pantryQuantity, pantryItem.unit)) hasContainerCover = true
+        else hasIncompatibleUnit = true
         continue
       }
       const converted = groceryQuantity.unit && pantryQuantity.unit
@@ -407,7 +412,7 @@ export function classifyGroceryItems(items, pantryItems, { now = new Date() } = 
 
     let inventoryStatus = 'buy'
     let missingQuantity = null
-    if (matches.length && (hasUnknownInventory || groceryQuantity.amount === null)) {
+    if (matches.length && (hasUnknownInventory || hasContainerCover || groceryQuantity.amount === null)) {
       inventoryStatus = 'owned'
     } else if (matches.length && groceryQuantity.amount !== null && hasMeasuredInventory) {
       if (available + 0.0001 >= groceryQuantity.amount) inventoryStatus = 'owned'

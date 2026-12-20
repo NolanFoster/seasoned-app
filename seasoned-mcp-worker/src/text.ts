@@ -1,3 +1,7 @@
+import { ingredientNamesMatch } from '../../shared/ingredient-match.js';
+
+export { findPossibleDuplicates, ingredientMatchKind, type IngredientMatchKind } from '../../shared/ingredient-match.js';
+
 /** Name, unit, and quantity helpers kept in step with shared/pantry-planning.js and user-management-worker. */
 
 export function normalizeName(value: string): string {
@@ -27,7 +31,6 @@ const UNIT_ALIASES: Record<string, string> = {
 };
 
 const KNOWN_UNITS = new Set(Object.keys(UNIT_ALIASES));
-const STOP_WORDS = new Set(['a', 'an', 'and', 'of', 'or', 'the', 'to', 'for', 'with', 'divided', 'as', 'needed']);
 export const PANTRY_STAPLES = new Set(['salt', 'water', 'ice', 'pepper', 'black pepper', 'kosher salt', 'sea salt']);
 
 const UNICODE_FRACTIONS: Record<string, number> = {
@@ -155,27 +158,14 @@ export function parseIngredientLine(raw: string): { name: string; quantity: stri
   return { name: rest, quantity: qtyText, unit };
 }
 
-function singularize(token: string): string {
-  if (token.length > 4 && token.endsWith('ies')) return `${token.slice(0, -3)}y`;
-  if (token.length > 3 && token.endsWith('s') && !token.endsWith('ss')) return token.slice(0, -1);
-  return token;
-}
-
-function ingredientTokens(value: string): string[] {
-  return normalizeName(value)
-    .split(' ')
-    .map(singularize)
-    .filter((token) => token.length > 1 && !STOP_WORDS.has(token));
-}
-
-/** Conservative match between a grocery item name and a pantry item name. */
+/**
+ * Whether a grocery/recipe ingredient name is covered by a pantry item name.
+ * One implementation shared with the app (shared/ingredient-match.js): brand
+ * prefixes ("Duke's"), common qualifiers and "A or B" alternatives are handled
+ * there, so MCP coverage and duplicate checks agree with the app UI.
+ */
 export function pantryNamesMatch(left: string, right: string): boolean {
-  const leftTokens = new Set(ingredientTokens(left));
-  const rightTokens = new Set(ingredientTokens(right));
-  if (!leftTokens.size || !rightTokens.size) return false;
-  const [smaller, larger] = leftTokens.size <= rightTokens.size ? [leftTokens, rightTokens] : [rightTokens, leftTokens];
-  const overlap = [...smaller].filter((token) => larger.has(token)).length;
-  return overlap === smaller.size && (smaller.size > 1 || [...smaller][0].length >= 3);
+  return ingredientNamesMatch(left, right);
 }
 
 const NAMED_ENTITIES: Record<string, string> = {
