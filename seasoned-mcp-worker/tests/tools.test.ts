@@ -187,6 +187,129 @@ describe('pantry tools', () => {
     expect(user.calls.at(-1)?.body).toEqual({ quantity: 1.5, unit: null, expires_on: null });
   });
 
+  describe('pantry_batch_update_items', () => {
+    const okItem = (base: any, body: any) => ({ ...base, ...body });
+
+    it('sends every update in one request and returns each item with its result', async () => {
+      const user = userService({
+        'PATCH /me/pantry-items': ({ body }) => ({
+          success: true,
+          data: {
+            summary: { requested: body.updates.length, updated: body.updates.length, failed: 0 },
+            results: body.updates.map((update: any, index: number) => ({
+              index, id: update.id, status: 'updated', item: okItem(update.id === 7 ? milk : rice, update),
+            })),
+          },
+        }),
+      });
+      const client = await connect(makeEnv({ USER_MGMT: user.binding }));
+      const result = await callTool(client, 'pantry_batch_update_items', {
+        updates: [
+          { id: 7, quantity: 2, unit: 'Liters' },
+          { id: 9, unit: '', clear_fields: ['expires_on'] },
+        ],
+      });
+      expect(result.isError).toBe(false);
+      expect(result.summary).toBe('Updated 2 of 2 pantry item(s).');
+      // One backend call, with the same patch shape pantry_update_item sends per item.
+      const writes = user.calls.filter((call) => call.method === 'PATCH');
+      expect(writes).toHaveLength(1);
+      expect(writes[0].path).toBe('/me/pantry-items');
+      expect(writes[0].body).toEqual({ updates: [{ id: 7, quantity: 2, unit: 'Liters' }, { id: 9, unit: null, expires_on: null }] });
+      expect(writes[0].authorization).toMatch(/^Bearer ey/);
+      expect(result.data.summary).toEqual({ requested: 2, updated: 2, failed: 0 });
+      expect(result.data.results[0]).toMatchObject({ index: 0, id: 7, status: 'updated', item: { id: 7, name: 'Whole Milk', quantity: 2 } });
+      expect(result.data.results[1]).toMatchObject({ index: 1, id: 9, status: 'updated', item: { id: 9, unit: null, expires_on: null } });
+      // The agent-facing item view, not the backend row.
+      expect(Object.keys(result.data.results[0].item).sort()).toEqual(['expires_on', 'id', 'location', 'name', 'quantity', 'tags', 'unit']);
+    });
+
+    it('reports partial failures per item, including updates that ask for nothing, at the caller\'s positions', async () => {
+      const user = userService({
+        'PATCH /me/pantry-items': ({ body }) => {
+          // Only the two real updates reach the backend: ids 7 and 404 (index 0 and 1 there).
+          expect(body.updates.map((update: any) => update.id)).toEqual([7, 404]);
+          return {
+            success: true,
+            data: {
+              summary: { requested: 2, updated: 1, failed: 1 },
+              results: [
+                { index: 0, id: 7, status: 'updated', item: { ...milk, quantity: 4 } },
+                { index: 1, id: 404, status: 'failed', code: 'not_found', errors: ['Pantry item 404 not found'] },
+              ],
+            },
+          };
+        },
+      });
+      const client = await connect(makeEnv({ USER_MGMT: user.binding }));
+      const result = await callTool(client, 'pantry_batch_update_items', {
+        updates: [{ id: 8 }, { id: 7, quantity: 4 }, { id: 404, quantity: 1 }],
+      });
+      // A partial failure is a normal answer, not a tool error: the agent reads the per-item results.
+      expect(result.isError).toBe(false);
+      expect(result.data.summary).toEqual({ requested: 3, updated: 1, failed: 2 });
+      expect(result.data.results.map((r: any) => [r.index, r.id, r.status, r.code])).toEqual([
+        [0, 8, 'failed', 'invalid'],
+        [1, 7, 'updated', undefined],
+        [2, 404, 'failed', 'not_found'],
+      ]);
+      expect(result.data.results[0].errors).toEqual(['Give at least one field to change or clear.']);
+      expect(result.summary).toBe(
+        'Updated 1 of 3 pantry item(s); 2 failed. #1 (id 8): Give at least one field to change or clear. | #3 (id 404): Pantry item 404 not found',
+      );
+    });
+
+    it('does not call the backend when every update is empty', async () => {
+      const user = userService();
+      const client = await connect(makeEnv({ USER_MGMT: user.binding }));
+      const result = await callTool(client, 'pantry_batch_update_items', { updates: [{ id: 7 }, { id: 8, clear_fields: [] }] });
+      expect(result.isError).toBe(false);
+      expect(result.data.summary).toEqual({ requested: 2, updated: 0, failed: 2 });
+      expect(user.calls).toHaveLength(0);
+    });
+
+    it('relays backend validation failures verbatim (invalid values, duplicate ids)', async () => {
+      const user = userService({
+        'PATCH /me/pantry-items': () => ({
+          success: true,
+          data: {
+            summary: { requested: 2, updated: 0, failed: 2 },
+            results: [
+              { index: 0, id: 7, status: 'failed', code: 'invalid', errors: ['location must be one of fridge, freezer, pantry, other'] },
+              { index: 1, id: 7, status: 'failed', code: 'duplicate_id', errors: ['Pantry item 7 appears more than once in this batch; combine the changes into one update'] },
+            ],
+          },
+        }),
+      });
+      const client = await connect(makeEnv({ USER_MGMT: user.binding }));
+      const result = await callTool(client, 'pantry_batch_update_items', { updates: [{ id: 7, quantity: 1 }, { id: 7, quantity: 2 }] });
+      expect(result.isError).toBe(false);
+      expect(result.data.results.map((r: any) => r.code)).toEqual(['invalid', 'duplicate_id']);
+      expect(result.data.summary.failed).toBe(2);
+    });
+
+    it('rejects a malformed call without reaching the backend', async () => {
+      const user = userService();
+      const client = await connect(makeEnv({ USER_MGMT: user.binding }));
+      for (const updates of [[], [{ id: 0, quantity: 1 }], [{ id: 7, expires_on: 'tomorrow' }], [{ id: 7, location: 'garage' }],
+        Array.from({ length: 51 }, (_, i) => ({ id: i + 1, quantity: 1 }))]) {
+        expect((await callTool(client, 'pantry_batch_update_items', { updates })).isError).toBe(true);
+      }
+      expect(user.calls).toHaveLength(0);
+    });
+
+    it('turns a backend rejection of the whole request into a tool error', async () => {
+      const user = userService({
+        'PATCH /me/pantry-items': () => jsonResponse({ success: false, message: 'Invalid pantry batch update', errors: ['updates must contain at most 50 items'] }, 400),
+      });
+      const client = await connect(makeEnv({ USER_MGMT: user.binding }));
+      const result = await callTool(client, 'pantry_batch_update_items', { updates: [{ id: 7, quantity: 1 }] });
+      expect(result.isError).toBe(true);
+      expect(result.data.error.code).toBe('rejected');
+      expect(result.text).toContain('updates must contain at most 50 items');
+    });
+  });
+
   it('deletes a pantry item without writing a ledger event', async () => {
     const user = userService({ 'DELETE /me/pantry-items/9': () => ({ success: true, affectedRows: 1 }) });
     const client = await connect(makeEnv({ USER_MGMT: user.binding }));

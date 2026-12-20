@@ -68,7 +68,7 @@ describe('tool catalog', () => {
       'grocery_add_items', 'grocery_build_from_plan', 'grocery_list_get', 'grocery_mark_purchased',
       'grocery_remove_items', 'grocery_set_checked', 'grocery_update_item',
       'meal_plan_add', 'meal_plan_generate', 'meal_plan_get', 'meal_plan_move', 'meal_plan_remove',
-      'pantry_add_items', 'pantry_delete_item', 'pantry_history', 'pantry_list', 'pantry_plan_for_recipe', 'pantry_record_usage', 'pantry_update_item',
+      'pantry_add_items', 'pantry_batch_update_items', 'pantry_delete_item', 'pantry_history', 'pantry_list', 'pantry_plan_for_recipe', 'pantry_record_usage', 'pantry_update_item',
       'recipe_adapt', 'recipe_generate', 'recipe_get', 'recipe_note_add', 'recipe_note_delete', 'recipe_note_update', 'recipe_notes_list', 'recipe_pairings', 'recipe_save', 'recipes_cookable', 'recipes_search',
     ]);
     // A tool missing from TOOL_SCOPES is hidden from every OAuth client.
@@ -85,6 +85,11 @@ describe('tool catalog', () => {
     expect(updateProps.unit.type).toBe('string');
     expect(updateProps.expires_on.type).toBe('string');
     expect(updateProps.clear_fields.type).toBe('array');
+    expect(byName.pantry_batch_update_items.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: true });
+    const batchItem = (byName.pantry_batch_update_items.inputSchema.properties as any).updates.items.properties;
+    expect(batchItem.id.type).toBe('integer');
+    expect(batchItem.quantity.type).toBe('number');
+    expect(batchItem.clear_fields.type).toBe('array');
     const adaptProps = byName.recipe_adapt.inputSchema.properties as Record<string, Record<string, unknown>>;
     expect(adaptProps.elevation_style).toMatchObject({
       type: 'string',

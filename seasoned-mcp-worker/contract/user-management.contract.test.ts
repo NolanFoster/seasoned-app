@@ -105,6 +105,49 @@ describe('MCP tools against the real user-management-worker', () => {
     expect(fixed.data.item).toMatchObject({ unit: 'can', location: 'pantry' });
   });
 
+  it('batch-corrects pantry items end to end, reporting per-item failures and keeping users apart', async () => {
+    const { env } = backend();
+    const client = await connect(env);
+    const added = await callTool(client, 'pantry_add_items', {
+      items: [
+        { name: 'Pedialyte Advanced', quantity: 2, unit: 'Bottles' },
+        { name: 'Black beans', quantity: 3, unit: 'Cans', expires_on: '2026-06-01' },
+        { name: 'Whole milk', quantity: 1, unit: 'l', location: 'fridge' },
+      ],
+    });
+    const ids = (added.data.results as any[]).map((r) => r.item.id);
+
+    const other = await connect(env, await tokenFor('user-b'));
+    const theirs = await callTool(other, 'pantry_add_items', { items: [{ name: 'Their rice', quantity: 1, unit: 'kg' }] });
+    const theirId = theirs.data.results[0].item.id;
+
+    const result = await callTool(client, 'pantry_batch_update_items', {
+      updates: [
+        { id: ids[0], unit: 'Cans', location: 'other' },
+        { id: ids[1], clear_fields: ['expires_on'], quantity: 4 },
+        { id: ids[2], expires_on: '2026-03-10' },
+        { id: theirId, quantity: 99 },
+        { id: ids[2], quantity: 5 },
+        { id: ids[0] },
+      ],
+    });
+    expect(result.isError).toBe(false);
+    expect(result.data.summary).toEqual({ requested: 6, updated: 3, failed: 3 });
+    expect(result.data.results.map((r: any) => [r.index, r.status, r.code])).toEqual([
+      [0, 'updated', undefined], [1, 'updated', undefined], [2, 'updated', undefined],
+      [3, 'failed', 'not_found'], [4, 'failed', 'duplicate_id'], [5, 'failed', 'invalid'],
+    ]);
+
+    const pantry = (await callTool(client, 'pantry_list')).data.items;
+    const byId = (id: number) => pantry.find((item: any) => item.id === id);
+    // Normalized like pantry_update_item: spelling cleaned, explicit location kept, null clears the date.
+    expect(byId(ids[0])).toMatchObject({ name: 'Pedialyte Advanced', unit: 'can', location: 'other' });
+    expect(byId(ids[1])).toMatchObject({ quantity: 4, expires_on: null });
+    expect(byId(ids[2])).toMatchObject({ quantity: 1, expires_on: '2026-03-10' });
+    // The other user's row is untouched.
+    expect((await callTool(other, 'pantry_list')).data.items[0]).toMatchObject({ id: theirId, quantity: 1 });
+  });
+
   it('restocks bought groceries with the normalized receipt-style values', async () => {
     const { env } = backend();
     const client = await connect(env);

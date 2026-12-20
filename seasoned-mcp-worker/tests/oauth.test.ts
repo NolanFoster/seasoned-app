@@ -283,7 +283,7 @@ describe('OAuth 2.1 flow and scoped MCP access', () => {
     }), env);
     expect(legacyRes.status).toBe(200);
     const legacyBody = await legacyRes.json() as { result: { tools: Array<{ name: string }> } };
-    expect(legacyBody.result.tools).toHaveLength(30);
+    expect(legacyBody.result.tools).toHaveLength(31);
   });
 
   it('handles consent denial cleanly and redirects with error=access_denied', async () => {
@@ -448,6 +448,8 @@ describe('OAuth 2.1 flow and scoped MCP access', () => {
     expect(isToolAllowed('unknown_tool', ['pantry:read'])).toBe(false);
     expect(isToolAllowed('pantry_record_usage', ['pantry:read'])).toBe(false);
     expect(isToolAllowed('pantry_record_usage', ['pantry:read', 'pantry:write'])).toBe(true);
+    expect(isToolAllowed('pantry_batch_update_items', ['pantry:write'])).toBe(true);
+    expect(isToolAllowed('pantry_batch_update_items', ['pantry:read'])).toBe(false);
   });
 });
 
