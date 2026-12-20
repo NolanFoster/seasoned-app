@@ -143,6 +143,21 @@ describe('pantry coverage for grocery lines', () => {
     expect(status('white wine', '1', 'tbsp', [{ ...bottle, quantity: 0 }])).toBe('buy')
   })
 
+  it('does not let a partly used container stand in for a whole one', () => {
+    const status = (quantity, unit = 'bottle') => classifyGroceryItems(
+      [{ name: 'white wine', quantity: '1', unit: 'cup' }],
+      [{ id: 34, name: 'White wine', quantity, unit }],
+    )[0].inventoryStatus
+    // 0.01 bottle left may hold next to nothing, so a cup is still to buy (the pre-fallback behaviour).
+    expect(status(0.01)).toBe('buy')
+    expect(status(0.5)).toBe('buy')
+    expect(status(0.99)).toBe('buy')
+    expect(status('1/2', 'jar')).toBe('buy')
+    // One whole container (or more) still covers a small measure.
+    expect(status(1)).toBe('owned')
+    expect(status(1.5)).toBe('owned')
+  })
+
   it('still reports buy when only expired stock matches, or nothing matches', () => {
     const expired = { ...whiteWine, expiresOn: '2020-01-01' }
     const [stale, other] = classifyGroceryItems([

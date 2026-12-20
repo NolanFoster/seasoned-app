@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { classifyGroceryItems } from '../../../shared/pantry-planning.js';
 import type { GroceryItem, GroceryListDocument, OpResult, PantryItem } from '../backend';
 import { fail, guard, isRecord, ok, ToolInputError } from '../result';
 import {
@@ -69,11 +70,28 @@ function isRefreshableBuy(item: GroceryItem): boolean {
     && item.missingQuantity == null;
 }
 
+/**
+ * Re-evaluate a stale stored 'buy' against the live pantry with the same quantity-aware classifier
+ * the app uses, so a match only flips it to 'owned' when the stock covers the requested amount
+ * (5 kg requested stays 'buy' with 0.1 kg on hand). Returns null when the item should stay 'buy'.
+ */
+function refreshStoredBuy(
+  item: GroceryItem,
+  activePantry: PantryItem[],
+): { pantry_status: 'owned'; pantry_item_ids: number[] } | null {
+  const [fresh] = classifyGroceryItems(
+    [{ name: item.name, quantity: item.quantity ?? '', unit: item.unit ?? '' }],
+    activePantry,
+  );
+  if (fresh?.inventoryStatus !== 'owned' || !fresh.pantryItemIds.length) return null;
+  return { pantry_status: 'owned', pantry_item_ids: fresh.pantryItemIds };
+}
+
 function view(item: GroceryItem, activePantry?: PantryItem[]) {
   let computed = !item.inventoryStatus && activePantry ? classifyAgainstPantry(item.name, activePantry) : null;
   if (!computed && activePantry && isRefreshableBuy(item)) {
-    const fresh = classifyAgainstPantry(item.name, activePantry);
-    if (fresh.pantry_status === 'owned') computed = fresh;
+    const fresh = refreshStoredBuy(item, activePantry);
+    if (fresh) computed = fresh;
   }
   const pantryStatus = computed?.pantry_status ?? item.inventoryStatus;
   return {

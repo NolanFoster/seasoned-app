@@ -152,7 +152,7 @@ describe('grocery tools: pantry_status coverage', () => {
     frozenNow();
     const user = groceryService([
       // Generated before the wine was stocked: it never matched anything.
-      row('g1', 'Dry sherry or dry white wine', { inventoryStatus: 'buy', pantryItemIds: [] }),
+      row('g1', 'Dry sherry or dry white wine', { quantity: '1/2', unit: 'cup', inventoryStatus: 'buy', pantryItemIds: [] }),
       row('g2', "Duke's Mayonnaise", { inventoryStatus: 'buy', pantryItemIds: [] }),
       // Matched but short on quantity when generated: stays buy.
       row('g3', 'Dry white wine', { inventoryStatus: 'buy', pantryItemIds: [21], missingQuantity: '1 cup' }),
@@ -167,6 +167,49 @@ describe('grocery tools: pantry_status coverage', () => {
       ['g1', 'owned'], ['g2', 'owned'], ['g3', 'buy'], ['g4', 'optional_staple'], ['g5', 'buy'],
     ]);
     expect(result.data.items[0].pantry_item_ids).toEqual([21]);
+  });
+
+  it('only refreshes a stale stored buy to owned when the stock covers the requested quantity and unit', async () => {
+    frozenNow();
+    const user = groceryService([
+      // 5 kg requested, 0.1 kg on hand: still short, so it stays buy.
+      row('g1', 'Rice', { quantity: '5', unit: 'kg', inventoryStatus: 'buy', pantryItemIds: [] }),
+      // Quantity written inline in the quantity field.
+      row('g2', 'Rice', { quantity: '5 kg', unit: '', inventoryStatus: 'buy', pantryItemIds: [] }),
+      // 2 lb requested against 2 kg stocked (converted): covered when the stock is large enough.
+      row('g3', 'Rice', { quantity: '2', unit: 'lb', inventoryStatus: 'buy', pantryItemIds: [] }),
+    ], [{ ...rice, quantity: 0.1 }]);
+    const client = await connect(makeEnv({ USER_MGMT: user.binding }));
+    const short = await callTool(client, 'grocery_list_get');
+    expect(short.data.items.map((item: any) => [item.id, item.pantry_status])).toEqual([
+      ['g1', 'buy'], ['g2', 'buy'], ['g3', 'buy'],
+    ]);
+    expect(short.data.items[0].pantry_item_ids).toBeUndefined();
+
+    const stocked = groceryService([
+      row('g1', 'Rice', { quantity: '5', unit: 'kg', inventoryStatus: 'buy', pantryItemIds: [] }),
+      row('g3', 'Rice', { quantity: '2', unit: 'lb', inventoryStatus: 'buy', pantryItemIds: [] }),
+      // Incompatible unit (cups of a mass-stocked item) cannot be verified: stays buy.
+      row('g4', 'Rice', { quantity: '2', unit: 'cups', inventoryStatus: 'buy', pantryItemIds: [] }),
+    ], [rice]);
+    const client2 = await connect(makeEnv({ USER_MGMT: stocked.binding }));
+    const covered = await callTool(client2, 'grocery_list_get');
+    expect(covered.data.items.map((item: any) => [item.id, item.pantry_status])).toEqual([
+      ['g1', 'buy'], ['g3', 'owned'], ['g4', 'buy'],
+    ]);
+    expect(covered.data.items[1].pantry_item_ids).toEqual([22]);
+  });
+
+  it('does not let a fractional leftover container cover a stored buy, but a whole one does', async () => {
+    frozenNow();
+    const items = [row('g1', 'Dry white wine', { quantity: '1', unit: 'cup', inventoryStatus: 'buy', pantryItemIds: [] })];
+    const nearlyEmpty = groceryService(items, [{ ...whiteWine, quantity: 0.01 }]);
+    const emptyClient = await connect(makeEnv({ USER_MGMT: nearlyEmpty.binding }));
+    expect((await callTool(emptyClient, 'grocery_list_get')).data.items[0].pantry_status).toBe('buy');
+
+    const whole = groceryService(items, [whiteWine]);
+    const wholeClient = await connect(makeEnv({ USER_MGMT: whole.binding }));
+    expect((await callTool(wholeClient, 'grocery_list_get')).data.items[0]).toMatchObject({ pantry_status: 'owned', pantry_item_ids: [21] });
   });
 
   it('never counts expired stock as coverage', async () => {

@@ -203,12 +203,13 @@ function isContainerUnit(rawUnit) {
 
 /**
  * Stock held as a container ("1 bottle", "1 jar") cannot be compared with a measured request
- * ("1/2 cup"), but any one container holds at least a small amount. True when the request is a
+ * ("1/2 cup"), but any whole container holds at least a small amount. True when the request is a
  * spoonful-to-a-cup volume or up to ~100 g, which a stocked bottle or jar covers; larger or
  * unclear requests, and count units, still need a real quantity check.
  */
 function containerCoversSmallMeasure(grocery, pantry, pantryRawUnit) {
-  if (pantry.amount === null || pantry.amount <= 0 || grocery.amount === null) return false
+  // A partly used container ("0.01 bottle") may hold next to nothing, so only whole containers count.
+  if (pantry.amount === null || pantry.amount < 1 || grocery.amount === null) return false
   if (!isContainerUnit(pantryRawUnit)) return false
   if (VOLUME_UNITS.has(grocery.unit)) {
     const ml = convertAmount(grocery.amount, grocery.unit, 'ml')
