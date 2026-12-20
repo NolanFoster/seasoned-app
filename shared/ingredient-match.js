@@ -76,7 +76,7 @@ export function aliasPhrase(value) {
  * ("Duke's", "Hellmann's", "Trader Joe's") are handled generically.
  */
 const BRAND_PREFIXES = [
-  'heinz', 'kraft', 'best foods', 'land o lakes', 'pillsbury', 'gold medal', 'king arthur', 'bertolli', 'barilla',
+  'heinz', 'kraft', 'best foods', 'land o lakes', 'land olakes', 'pillsbury', 'gold medal', 'king arthur', 'bertolli', 'barilla',
   'mccormick', 'morton', 'diamond crystal', 'domino', 'philadelphia', 'tillamook', 'kerrygold', 'organic valley',
   'oatly', 'chobani', 'fage', 'dannon', 'yoplait', 'ragu', 'prego', 'classico', 'goya', 'old el paso', 'ortega',
   'rotel', 'ro tel', 'del monte', 'dole', 'green giant', 'birds eye', 'great value', 'kirkland signature', 'kirkland',

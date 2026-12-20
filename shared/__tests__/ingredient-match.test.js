@@ -36,6 +36,8 @@ describe('canonicalIngredientAlternatives', () => {
     expect(canonicalIngredientKey('1 (14 oz) can diced tomatoes')).toBe('tomato')
     expect(canonicalIngredientKey('organic fresh basil, finely chopped')).toBe('basil')
     expect(canonicalIngredientKey('garlic, minced')).toBe('garlic')
+    expect(canonicalIngredientKey("Land O'Lakes Butter")).toBe('butter')
+    expect(canonicalIngredientKey('Land O\u2019Lakes Unsalted Butter')).toBe('unsalted butter')
   })
 
   it('keeps possessives that are part of the ingredient and never empties a name', () => {
@@ -133,8 +135,10 @@ describe('pantry coverage for grocery lines', () => {
     // Over a cup is more than a stocked container is known to hold.
     expect(status('white wine', '3', 'cups')).toBe('buy')
     expect(status('white wine', '2', 'bottles')).toBe('buy')
-    // Unit-less count stock (eggs) cannot cover a mass request.
+    // Unit-less or count stock (eggs) says nothing about a mass request: one egg is not 100 g of egg.
     expect(status('chicken', '1', 'lb', [{ id: 31, name: 'chicken', quantity: 1, unit: null }])).toBe('buy')
+    expect(status('egg', '100', 'g', [{ id: 32, name: 'egg', quantity: 1, unit: 'piece' }])).toBe('buy')
+    expect(status('white wine', '1', 'tbsp', [{ id: 33, name: 'white wine', quantity: 1, unit: 'carton' }])).toBe('owned')
     // Zero stock never covers.
     expect(status('white wine', '1', 'tbsp', [{ ...bottle, quantity: 0 }])).toBe('buy')
   })

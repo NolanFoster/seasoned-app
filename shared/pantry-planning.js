@@ -190,15 +190,26 @@ function compatibleUnits(left, right) {
 const MASS_UNITS = new Set(['g', 'kg', 'oz', 'lb'])
 const VOLUME_UNITS = new Set(['ml', 'l', 'tsp', 'tbsp', 'cup'])
 
+// Units that name a package of unknown size. Count units (piece, clove, slice) are deliberately
+// absent: one egg says nothing about how much of it a "100 g" request needs.
+const CONTAINER_UNITS = new Set([
+  'bottle', 'jar', 'can', 'box', 'bag', 'package', 'pkg', 'carton', 'tub', 'tube', 'jug', 'container', 'pouch', 'tin',
+])
+
+function isContainerUnit(rawUnit) {
+  const unit = String(rawUnit || '').trim().toLowerCase().replace(/s$/, '')
+  return CONTAINER_UNITS.has(unit)
+}
+
 /**
- * A container or count stock ("1 bottle", "1 jar", "6", or any unit this module cannot measure)
- * cannot be compared with a measured request ("1/2 cup"), but any one container holds at least a
- * small amount. True when the request is a spoonful-to-a-cup volume or up to ~100 g, which a
- * stocked bottle or jar covers; larger or unclear requests still need a real quantity check.
+ * Stock held as a container ("1 bottle", "1 jar") cannot be compared with a measured request
+ * ("1/2 cup"), but any one container holds at least a small amount. True when the request is a
+ * spoonful-to-a-cup volume or up to ~100 g, which a stocked bottle or jar covers; larger or
+ * unclear requests, and count units, still need a real quantity check.
  */
-function containerCoversSmallMeasure(grocery, pantry) {
+function containerCoversSmallMeasure(grocery, pantry, pantryRawUnit) {
   if (pantry.amount === null || pantry.amount <= 0 || grocery.amount === null) return false
-  if (MASS_UNITS.has(pantry.unit) || VOLUME_UNITS.has(pantry.unit)) return false
+  if (!isContainerUnit(pantryRawUnit)) return false
   if (VOLUME_UNITS.has(grocery.unit)) {
     const ml = convertAmount(grocery.amount, grocery.unit, 'ml')
     return ml !== null && ml <= 240
@@ -385,7 +396,7 @@ export function classifyGroceryItems(items, pantryItems, { now = new Date() } = 
         continue
       }
       if (groceryQuantity.amount !== null && !compatibleUnits(groceryQuantity.unit, pantryQuantity.unit)) {
-        if (containerCoversSmallMeasure(groceryQuantity, pantryQuantity)) hasContainerCover = true
+        if (containerCoversSmallMeasure(groceryQuantity, pantryQuantity, pantryItem.unit)) hasContainerCover = true
         else hasIncompatibleUnit = true
         continue
       }
