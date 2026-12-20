@@ -186,6 +186,7 @@ async function call(path: string, method: string, body: string, { auth = true, d
 describe('request body handling on /me routes', () => {
   it.each([
     ['/me/pantry-items', 'POST'],
+    ['/me/pantry-items', 'PATCH'],
     ['/me/pantry-items/7', 'PATCH'],
     ['/me/pantry-ledger/propose', 'POST'],
     ['/me/pantry-ledger/propose-debits', 'POST'],

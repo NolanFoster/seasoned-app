@@ -31,6 +31,7 @@ export const TOOL_SCOPES: Record<string, McpScope[]> = {
   pantry_list: ['pantry:read'],
   pantry_add_items: ['pantry:write'],
   pantry_update_item: ['pantry:write'],
+  pantry_batch_update_items: ['pantry:write'],
   pantry_delete_item: ['pantry:write'],
   pantry_plan_for_recipe: ['pantry:read', 'recipes:read'],
   pantry_record_usage: ['pantry:read', 'pantry:write'],

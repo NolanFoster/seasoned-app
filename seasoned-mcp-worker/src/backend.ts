@@ -68,6 +68,11 @@ export class UserApi {
     return (await this.request(`/me/pantry-items/${id}`, 'PATCH', fields)).data as PantryItem;
   }
 
+  /** One entry per requested update, in order; entries succeed or fail independently. */
+  async batchUpdatePantryItems(updates: PantryBatchUpdate[]): Promise<PantryBatchUpdateOutcome> {
+    return (await this.request('/me/pantry-items', 'PATCH', { updates })).data as PantryBatchUpdateOutcome;
+  }
+
   async deletePantryItem(id: number): Promise<void> {
     await this.request(`/me/pantry-items/${id}`, 'DELETE');
   }
@@ -250,6 +255,17 @@ export interface PantryItemInput {
   location?: PantryItem['location'];
   expires_on?: string | null;
   tags?: string[];
+}
+
+export type PantryBatchUpdate = Partial<PantryItemInput> & { id: number };
+
+export type PantryBatchUpdateResult =
+  | { index: number; id: number; status: 'updated'; item: PantryItem }
+  | { index: number; id: number | null; status: 'failed'; code: 'invalid' | 'duplicate_id' | 'not_found' | 'update_failed'; errors: string[] };
+
+export interface PantryBatchUpdateOutcome {
+  results: PantryBatchUpdateResult[];
+  summary: { requested: number; updated: number; failed: number };
 }
 
 export interface LedgerLine {

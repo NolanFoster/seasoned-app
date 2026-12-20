@@ -20,6 +20,7 @@ export const INSTRUCTIONS = `Seasoned manages one person's kitchen: their pantry
 - The grocery list and meal plan carry a revision. Pass expected_revision on a write when your change depends on what you read; if it moved, nothing is applied and you get the current state to retry from.
 - pantry_plan_for_recipe turns a recipe's ingredients into ready-to-confirm depletion lines for pantry_record_usage.
 - pantry_record_usage is two-step: preview with confirm: false, show the user the changes, then confirm with the proposal_id. Use pantry_delete_item only to remove mistakes without recording a cook/waste ledger event.
+- To correct several pantry items at once (unit cleanups, expiry passes), use pantry_batch_update_items instead of repeated pantry_update_item calls; check each entry of its results, since some updates can fail while others apply.
 - meal_plan_add does not modify the grocery list by default; set add_to_grocery_list: true or call grocery_build_from_plan (confirm: false to preview, confirm: true to apply) to populate the grocery list from planned meals.
 - When the user has bought groceries, use grocery_mark_purchased so the pantry is restocked too.
 - Use recipes_cookable to find catalog recipes matching the user's pantry (prioritizing expiring items) and recipe_save to add a new recipe to Seasoned without overwriting existing ones. Existing catalog recipes cannot be edited here; record personal tweaks with recipe_note_add, recipe_note_update, and recipe_note_delete.

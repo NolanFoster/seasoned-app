@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { LedgerEvent, LedgerLine, PantryItem, PantryItemInput, UserApi } from '../backend';
+import type { LedgerEvent, LedgerLine, PantryBatchUpdate, PantryItem, PantryItemInput, UserApi } from '../backend';
 import { guard, isRecord, ok, ToolInputError } from '../result';
 import {
   convertQuantity,
@@ -22,6 +22,7 @@ import { normalizeRecipe } from './recipes';
 
 const LOCATIONS = ['fridge', 'freezer', 'pantry', 'other'] as const;
 const CLEARABLE_FIELDS = ['quantity', 'unit', 'expires_on'] as const;
+const MAX_BATCH_UPDATES = 50;
 const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'use YYYY-MM-DD');
 
 export const pantryItemInput = z.object({
@@ -169,6 +170,22 @@ async function addOne(user: UserApi, existing: PantryItem[], rawInput: PantryAdd
   return { action: 'merged', item: view(updated) };
 }
 
+/**
+ * The backend patch for one pantry edit: omitted fields stay as they are, "" clears a unit, and
+ * `clear_fields` resets nullable fields to null. Empty when the edit asks for nothing.
+ */
+function buildPantryPatch(fields: Record<string, unknown>, clearFields: readonly string[] | undefined): Record<string, unknown> {
+  const patch: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(fields)) {
+    if (value === undefined) continue;
+    patch[key] = key === 'unit' && value === '' ? null : value;
+  }
+  for (const field of clearFields ?? []) {
+    patch[field] = null;
+  }
+  return patch;
+}
+
 const usageLine = z.object({
   pantry_item_id: z.number().int().positive(),
   used_quantity: z.number().positive().optional().describe('How much was used, in the item\'s unit'),
@@ -234,6 +251,10 @@ async function findAppliedProposal(user: UserApi, proposalId: string): Promise<R
   const found = (events as Array<Record<string, unknown>>).find((event) => event.cook_session_id === sessionId);
   return found ? normalizeLedgerEvent(found) : undefined;
 }
+
+type BatchEntry =
+  | { index: number; id: number; status: 'updated'; item: ReturnType<typeof view> }
+  | { index: number; id: number | null; status: 'failed'; code: string; errors: string[] };
 
 export const registerPantryTools: RegisterTools = (server, { user, recipes, localDate }) => {
   server.registerTool('pantry_list', {
@@ -305,17 +326,61 @@ export const registerPantryTools: RegisterTools = (server, { user, recipes, loca
     },
     annotations: { ...WRITE, idempotentHint: true },
   }, ({ id, clear_fields, ...fields }) => guard(async () => {
-    const patch: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(fields)) {
-      if (value === undefined) continue;
-      patch[key] = key === 'unit' && value === '' ? null : value;
-    }
-    for (const field of clear_fields ?? []) {
-      patch[field] = null;
-    }
+    const patch = buildPantryPatch(fields, clear_fields);
     if (Object.keys(patch).length === 0) throw new ToolInputError('Give at least one field to change or clear.');
     const item = await user.updatePantryItem(id, patch as Partial<PantryItemInput>);
     return ok(`Updated ${item.name}.`, { item: view(item) });
+  }));
+
+  server.registerTool('pantry_batch_update_items', {
+    title: 'Correct several pantry items',
+    description: `Correct up to ${MAX_BATCH_UPDATES} pantry items in one call (post-shopping audits, unit cleanups, expiry passes). `
+      + 'Each update is { id, ...fields } with the same fields as pantry_update_item (name, quantity, unit, location, expires_on, tags, clear_fields), '
+      + 'normalized the same way. Updates are independent, not all-or-nothing: each gets its own entry in `results` (in request order) with '
+      + 'status "updated" and the new item, or "failed" with a code (invalid, duplicate_id, not_found, update_failed) and reasons, while the rest still apply. '
+      + 'An id may appear only once per call. Only malformed input as a whole (e.g. an empty list) is rejected outright. '
+      + 'Retrying only the failed entries is safe. To record cooking or waste use pantry_record_usage instead.',
+    inputSchema: {
+      updates: z.array(z.object({
+        id: z.number().int().positive().describe('Pantry item id from pantry_list'),
+        name: z.string().trim().min(1).max(200).optional(),
+        quantity: z.number().nonnegative().optional().describe('New quantity; to clear quantity to null, include "quantity" in clear_fields'),
+        unit: z.string().trim().max(40).optional().describe('New unit; pass "" or include "unit" in clear_fields to clear'),
+        location: z.enum(LOCATIONS).optional(),
+        expires_on: DATE.optional().describe('New expiry date (YYYY-MM-DD); include "expires_on" in clear_fields to clear'),
+        tags: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
+        clear_fields: z.array(z.enum(CLEARABLE_FIELDS)).max(3).optional()
+          .describe('Nullable fields to reset to null: any of quantity, unit, expires_on'),
+      })).min(1).max(MAX_BATCH_UPDATES),
+    },
+    annotations: { ...WRITE, idempotentHint: true },
+  }, ({ updates }) => guard(async () => {
+    // An update that asks for nothing is reported on its own entry instead of failing the whole call.
+    const pending: Array<{ index: number; update: PantryBatchUpdate }> = [];
+    const skipped = new Map<number, BatchEntry>();
+    updates.forEach(({ id, clear_fields, ...fields }, index) => {
+      const patch = buildPantryPatch(fields, clear_fields);
+      if (Object.keys(patch).length === 0) {
+        skipped.set(index, { index, id, status: 'failed', code: 'invalid', errors: ['Give at least one field to change or clear.'] });
+      } else {
+        pending.push({ index, update: { id, ...patch } as PantryBatchUpdate });
+      }
+    });
+    const outcome = pending.length ? await user.batchUpdatePantryItems(pending.map(({ update }) => update)) : { results: [] };
+    // The backend numbers entries within what was sent; map them back to the caller's positions.
+    const results: BatchEntry[] = [...skipped.values()];
+    for (const result of outcome.results) {
+      const index = pending[result.index]?.index ?? result.index;
+      results.push(result.status === 'updated'
+        ? { index, id: result.id, status: 'updated', item: view(result.item) }
+        : { index, id: result.id, status: 'failed', code: result.code, errors: result.errors });
+    }
+    results.sort((a, b) => a.index - b.index);
+    const updated = results.filter((result) => result.status === 'updated').length;
+    const failed = results.length - updated;
+    const failures = results.flatMap((result) => (result.status === 'failed' ? [`#${result.index + 1} (id ${result.id ?? '?'}): ${result.errors.join('; ')}`] : []));
+    const summary = `Updated ${updated} of ${results.length} pantry item(s)${failed ? `; ${failed} failed. ${failures.join(' | ')}` : '.'}`;
+    return ok(summary, { summary: { requested: results.length, updated, failed }, results });
   }));
 
   server.registerTool('pantry_delete_item', {

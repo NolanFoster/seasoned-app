@@ -5,7 +5,7 @@ import { logger } from 'hono/logger';
 import { Bindings } from './types/env';
 import { UserDatabaseService } from './services/user-database';
 import { DEFAULT_PROFILE, validateCulinaryProfileInput } from './services/culinary-profile';
-import { PantryService, normalizePantryItemInput, validatePantryItemInput } from './services/pantry';
+import { PantryService, normalizePantryItemInput, validatePantryBatchEnvelope, validatePantryItemInput } from './services/pantry';
 import { PantryLedgerConflictError, PantryLedgerService, validatePantryLedgerEventInput } from './services/pantry-ledger';
 import { detectPantryItems, MAX_PANTRY_PHOTO_BYTES, normalizeScanMode, validatePantryPhoto } from './services/pantry-scan';
 import type { PantryScanFile } from './services/pantry-scan';
@@ -415,6 +415,24 @@ app.patch('/me/pantry-items/:item_id', async (c) => {
     return c.json({ success: true, data: item });
   } catch (error) {
     console.error('Error updating pantry item:', error);
+    return c.json({ success: false, message: 'Internal server error' }, 500);
+  }
+});
+
+// Batch update: PATCH on the collection with `{ updates: [{ id, ...fields }] }`. The request is
+// rejected (400) only when the envelope is malformed; otherwise it answers 200 with one result
+// per entry, in order, because entries succeed or fail independently (not atomic).
+app.patch('/me/pantry-items', async (c) => {
+  try {
+    const body = await c.req.json();
+    const updates = body && typeof body === 'object' && !Array.isArray(body) ? (body as Record<string, unknown>).updates : undefined;
+    const errors = validatePantryBatchEnvelope(updates);
+    if (errors.length > 0) return c.json({ success: false, message: 'Invalid pantry batch update', errors }, 400);
+
+    const outcome = await new PantryService(c.env.USER_DB).batchUpdateItems(c.get('userId'), updates as unknown[]);
+    return c.json({ success: true, data: outcome });
+  } catch (error) {
+    console.error('Error batch updating pantry items:', error);
     return c.json({ success: false, message: 'Internal server error' }, 500);
   }
 });

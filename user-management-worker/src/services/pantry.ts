@@ -9,6 +9,8 @@ const MAX_NAME_LENGTH = 200;
 const MAX_UNIT_LENGTH = 40;
 const MAX_TAGS = 20;
 const MAX_TAG_LENGTH = 40;
+/** Most updates one batch request may carry; keeps a request well inside the worker's subrequest budget. */
+export const MAX_PANTRY_BATCH_UPDATES = 50;
 
 type PantryRow = Omit<PantryItem, 'tags'> & { tags: string | null };
 
@@ -20,6 +22,7 @@ function normalizeTags(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   const tags: string[] = [];
   for (const item of value) {
+    if (tags.length >= MAX_TAGS) break; // the rest would be sliced off anyway; don't spend time on huge arrays
     if (typeof item !== 'string') continue;
     const tag = item.trim().toLowerCase().replace(/\s+/g, ' ').slice(0, MAX_TAG_LENGTH);
     if (tag && !tags.includes(tag)) tags.push(tag);
@@ -130,6 +133,26 @@ export function normalizePantryItemInput(
   return normalized;
 }
 
+export type PantryBatchErrorCode = 'invalid' | 'duplicate_id' | 'not_found' | 'update_failed';
+
+/** Outcome for one entry of a batch update, in request order. */
+export type PantryBatchUpdateResult =
+  | { index: number; id: number; status: 'updated'; item: PantryItem }
+  | { index: number; id: number | null; status: 'failed'; code: PantryBatchErrorCode; errors: string[] };
+
+export interface PantryBatchUpdateSummary {
+  results: PantryBatchUpdateResult[];
+  summary: { requested: number; updated: number; failed: number };
+}
+
+/** Problems with the batch `updates` list itself: it must be a non-empty array within the batch limit. */
+export function validatePantryBatchEnvelope(updates: unknown): string[] {
+  if (!Array.isArray(updates)) return ['updates must be an array of pantry item updates'];
+  if (updates.length === 0) return ['updates must contain at least one item'];
+  if (updates.length > MAX_PANTRY_BATCH_UPDATES) return [`updates must contain at most ${MAX_PANTRY_BATCH_UPDATES} items`];
+  return [];
+}
+
 function parseTags(value: unknown): string[] {
   if (Array.isArray(value)) return normalizeTags(value);
   if (typeof value !== 'string') return [];
@@ -201,6 +224,46 @@ export class PantryService {
       RETURNING *
     `).bind(...bindings).first<PantryRow>();
     return row ? itemFromRow(row) : null;
+  }
+
+  /**
+   * Applies several partial updates in one request. Each entry is `{ id, ...fields }` with the same
+   * fields and normalization as `updateItem`. Entries are independent, not atomic: one that is
+   * invalid, repeats an id already in the batch, or names an item that is not the caller's is
+   * reported as `failed` with its reasons while the rest are still applied. Results come back in
+   * request order, so callers can match them by `index`.
+   */
+  async batchUpdateItems(userId: string, updates: unknown[]): Promise<PantryBatchUpdateSummary> {
+    const results: PantryBatchUpdateResult[] = [];
+    const seen = new Set<number>();
+    for (const [index, entry] of updates.entries()) {
+      const fail = (id: number | null, code: PantryBatchErrorCode, ...errors: string[]): void => {
+        results.push({ index, id, status: 'failed', code, errors });
+      };
+      if (!isRecord(entry)) { fail(null, 'invalid', 'Each update must be a JSON object'); continue; }
+      const { id: rawId, ...fields } = entry;
+      const id = typeof rawId === 'number' ? rawId : Number.NaN;
+      if (!Number.isSafeInteger(id) || id < 1) { fail(null, 'invalid', 'id must be a positive integer'); continue; }
+      const errors = validatePantryItemInput(fields, { partial: true });
+      if (errors.length > 0) { fail(id, 'invalid', ...errors); continue; }
+      if (Object.keys(normalizePantryItemInput(fields, { partial: true })).length === 0) {
+        fail(id, 'invalid', 'Provide at least one field to update');
+        continue;
+      }
+      // A repeat is refused rather than applied in order, so a batch never hides a conflicting pair of edits.
+      if (seen.has(id)) { fail(id, 'duplicate_id', `Pantry item ${id} appears more than once in this batch; combine the changes into one update`); continue; }
+      seen.add(id);
+      try {
+        const item = await this.updateItem(userId, id, fields as unknown as PantryItemInput);
+        if (item) results.push({ index, id, status: 'updated', item });
+        else fail(id, 'not_found', `Pantry item ${id} not found`);
+      } catch (error) {
+        console.error('Error updating pantry item in batch:', error);
+        fail(id, 'update_failed', 'The update could not be saved; try again');
+      }
+    }
+    const updated = results.filter((result) => result.status === 'updated').length;
+    return { results, summary: { requested: updates.length, updated, failed: updates.length - updated } };
   }
 
   async deleteItem(userId: string, itemId: number): Promise<number> {
