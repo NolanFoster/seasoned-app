@@ -300,6 +300,19 @@ export function storedIdFor(recipe, saveState, savedRecipeId, savedFromId = null
   return savedFromId && recipe.id === savedFromId ? savedRecipeId : null
 }
 
+/**
+ * Catalog id archive can act on, or null when the open recipe is not stored
+ * yet. A just-saved clip or generated recipe keeps its temporary display id,
+ * so eligibility follows the persistent id from the save rather than clip-/ai-.
+ * Catalog recipes opened from the meal plan still archive by their own id.
+ */
+export function storedIdForArchive(recipe, saveState, savedRecipeId, savedFromId = null) {
+  const savedId = storedIdFor(recipe, saveState, savedRecipeId, savedFromId)
+  if (savedId) return savedId
+  if (!recipe?.id) return null
+  return /^(clip|ai)-/.test(String(recipe.id)) ? null : String(recipe.id)
+}
+
 export function buildAdaptRequest({ baseRecipe, profile = null, overrides = null }) {
   const body = { baseRecipe }
   if (profile) body.culinaryProfile = profile
@@ -438,6 +451,15 @@ export default function App() {
   const recipeEditingEnabled = useFlag('recipe-editing')
   const recipeNotesEnabled = useFlag('recipe-notes')
   const [editorOpen, setEditorOpen] = useState(false)
+  // { recipeId, name, status: 'archived' | 'restoring' | 'restored' | 'restore-failed' } | null
+  const [archiveNotice, setArchiveNotice] = useState(null)
+
+  // The notice is a snackbar: it clears itself unless the undo is still pending.
+  useEffect(() => {
+    if (!archiveNotice || archiveNotice.status === 'restoring') return undefined
+    const timer = setTimeout(() => setArchiveNotice(null), archiveNotice.status === 'archived' ? 15000 : 6000)
+    return () => clearTimeout(timer)
+  }, [archiveNotice])
   const [notesOpen, setNotesOpen] = useState(false)
   const recipeNotes = useRecipeNotes(auth.token, pantryUserId, activeRecipe?.id || '', recipeNotesEnabled)
 
@@ -487,7 +509,7 @@ export default function App() {
   const searchRequestIdRef = useRef(0)
   const authGenerationRef = useRef(0)
   const prevAuthUserIdRef = useRef(auth.loading ? undefined : activeUserId)
-  const [recentRecipes, addRecentRecipe, clearRecentRecipes] = useRecentRecipes(activeUserId)
+  const [recentRecipes, addRecentRecipe, clearRecentRecipes, removeRecentRecipe] = useRecentRecipes(activeUserId)
 
   const isUrl = isValidUrl(input.trim())
   const hasText = input.trim().length >= 2 && !isUrl
@@ -634,6 +656,7 @@ export default function App() {
     setMcpOpen(false)
     setEditorOpen(false)
     setNotesOpen(false)
+    setArchiveNotice(null)
     setIsDrawerOpen(false)
     setAutofillOpen(false)
     setBulkScheduleOpen(false)
@@ -1393,6 +1416,62 @@ export default function App() {
     setEditorOpen(false)
   }
 
+  // --- Archive ---
+  // Archiving hides a saved recipe from search and lists without deleting it,
+  // so it can be undone: meals already on the plan keep their copy, and the
+  // notice shown afterwards offers to restore it.
+  async function doArchive() {
+    const sessionGen = authGenerationRef.current
+    const target = activeRecipe
+    // Like editing, this works on any recipe that has a catalog id, including
+    // ones opened from the meal plan; temporary clip-/ai- ids are not stored yet.
+    const storedId = storedIdForArchive(target, saveState, savedRecipeId, savedFromIdRef.current)
+    if (!storedId) throw new Error('Save this recipe before archiving it')
+    const res = await fetch(`${API_URL}/recipe/archive`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(auth.token ? { Authorization: `Bearer ${auth.token}` } : {}),
+      },
+      body: JSON.stringify({ recipeId: storedId }),
+    })
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}))
+      if (res.status === 403) throw new Error('Only the person who saved this recipe can archive it.')
+      throw new Error(body.error || `Could not archive this recipe: ${res.status}`)
+    }
+    if (sessionGen !== authGenerationRef.current) return
+    removeRecentRecipe(target.id)
+    if (storedId !== target.id) removeRecentRecipe(storedId)
+    // Cached Last Search results would otherwise put the archived recipe back
+    // in the dropdown, and selecting it would add it to Recently Viewed again.
+    setSearchResults((current) => current.filter((recipe) => {
+      const id = recipe?.id
+      return id !== storedId && id !== target?.id
+    }))
+    handleClose()
+    setArchiveNotice({ recipeId: storedId, name: target.name || 'Recipe', status: 'archived' })
+  }
+
+  async function undoArchive() {
+    const notice = archiveNotice
+    if (!notice || !['archived', 'restore-failed'].includes(notice.status)) return
+    setArchiveNotice({ ...notice, status: 'restoring' })
+    try {
+      const res = await fetch(`${API_URL}/recipe/restore`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(auth.token ? { Authorization: `Bearer ${auth.token}` } : {}),
+        },
+        body: JSON.stringify({ recipeId: notice.recipeId }),
+      })
+      setArchiveNotice({ ...notice, status: res.ok ? 'restored' : 'restore-failed' })
+    } catch {
+      setArchiveNotice({ ...notice, status: 'restore-failed' })
+    }
+  }
+
   // --- New image ---
   // Asks the generation worker for a fresh picture of the open recipe. A
   // stored recipe also gets the picture written back, so it sticks after a
@@ -1828,6 +1907,8 @@ export default function App() {
             saveState={saveState}
             shareUrl={shareUrl}
             onEdit={recipeEditingEnabled ? () => setEditorOpen(true) : undefined}
+            onArchive={recipeEditingEnabled ? doArchive : undefined}
+            archiveRecipeId={storedIdForArchive(activeRecipe, saveState, savedRecipeId, savedFromIdRef.current)}
             onOpenNotes={recipeNotesEnabled ? () => setNotesOpen(true) : undefined}
             noteCount={recipeNotes.notes.length}
             pantryItems={usablePantryItems}
@@ -1840,6 +1921,32 @@ export default function App() {
               if (tags?.length) void culinaryEvents.recordEvent('feedback_tag', activeRecipe, { tags })
             }}
           />
+        )}
+
+        {archiveNotice && (
+          <div
+            className={`planner-feedback ${archiveNotice.status === 'restore-failed' ? 'planner-feedback--error' : 'planner-feedback--success'}`}
+            role="status"
+            aria-live="polite"
+          >
+            <span>
+              {archiveNotice.status === 'archived' && `Archived \u201c${archiveNotice.name}\u201d`}
+              {archiveNotice.status === 'restoring' && 'Restoring\u2026'}
+              {archiveNotice.status === 'restored' && `Restored \u201c${archiveNotice.name}\u201d`}
+              {archiveNotice.status === 'restore-failed' && 'Could not restore the recipe. Try again.'}
+            </span>
+            {(archiveNotice.status === 'archived' || archiveNotice.status === 'restore-failed') && (
+              <button type="button" className="planner-feedback-action" onClick={undoArchive}>
+                {archiveNotice.status === 'archived' ? 'Undo' : 'Retry'}
+              </button>
+            )}
+            <button
+              type="button"
+              className="planner-feedback-dismiss"
+              onClick={() => setArchiveNotice(null)}
+              aria-label="Dismiss notification"
+            >×</button>
+          </div>
         )}
 
         {editorOpen && activeRecipe && recipeEditingEnabled && (

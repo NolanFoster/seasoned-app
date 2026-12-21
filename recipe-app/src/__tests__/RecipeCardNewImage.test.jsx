@@ -1,7 +1,7 @@
 import React from 'react'
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import RecipeCard from '../RecipeCard'
-import { storedIdFor } from '../App'
+import { storedIdFor, storedIdForArchive } from '../App'
 
 jest.mock('../flaggly.js', () => ({
   useFlag: () => true,
@@ -32,6 +32,34 @@ function renderCard(onRegenerateImage) {
 function openOptionsMenu() {
   fireEvent.click(screen.getByRole('button', { name: 'More recipe options' }))
 }
+
+describe('RecipeCard — archive eligibility', () => {
+  function renderArchiveCard(recipeOverrides = {}, props = {}) {
+    render(
+      <RecipeCard
+        recipe={{ ...recipe, ...recipeOverrides }}
+        onClose={jest.fn()}
+        onElevate={jest.fn()}
+        isElevating={false}
+        onSave={jest.fn()}
+        onArchive={jest.fn()}
+        saveState="saved"
+        {...props}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'More recipe options' }))
+  }
+
+  test('enables Archive for a saved recipe that still shows a temporary id', () => {
+    renderArchiveCard({ id: 'ai-123' }, { archiveRecipeId: 'stored-1' })
+    expect(screen.getByRole('menuitem', { name: 'Archive' })).toBeEnabled()
+  })
+
+  test('keeps Archive disabled when the host has no stored id yet', () => {
+    renderArchiveCard({ id: 'clip-9' }, { archiveRecipeId: null, saveState: 'idle' })
+    expect(screen.getByRole('menuitem', { name: 'Archive' })).toBeDisabled()
+  })
+})
 
 describe('RecipeCard — New image action', () => {
   test('asks for a new image from the options menu', async () => {
@@ -94,5 +122,21 @@ describe('storedIdFor', () => {
   test('does not write back an unsaved recipe', () => {
     expect(storedIdFor({ id: 'ai-1' }, 'idle', null)).toBeNull()
     expect(storedIdFor({ id: 'abc' }, 'saving', 'abc')).toBeNull()
+  })
+})
+
+describe('storedIdForArchive', () => {
+  test('uses the persistent id after a clipped or generated recipe is saved', () => {
+    expect(storedIdForArchive({ id: 'ai-123' }, 'saved', 'stored-1', 'ai-123')).toBe('stored-1')
+    expect(storedIdForArchive({ id: 'clip-9' }, 'saved', 'stored-2', 'clip-9')).toBe('stored-2')
+  })
+
+  test('keeps archive disabled for a temporary id that has not been saved', () => {
+    expect(storedIdForArchive({ id: 'ai-123' }, 'idle', null)).toBeNull()
+    expect(storedIdForArchive({ id: 'clip-9' }, 'idle', null)).toBeNull()
+  })
+
+  test('still archives a catalog recipe opened from the meal plan', () => {
+    expect(storedIdForArchive({ id: 'plan-recipe-001' }, 'idle', null)).toBe('plan-recipe-001')
   })
 })

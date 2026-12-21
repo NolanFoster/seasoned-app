@@ -69,12 +69,16 @@ describe('tool catalog', () => {
       'grocery_remove_items', 'grocery_set_checked', 'grocery_update_item',
       'meal_plan_add', 'meal_plan_generate', 'meal_plan_get', 'meal_plan_move', 'meal_plan_remove',
       'pantry_add_items', 'pantry_batch_update_items', 'pantry_delete_item', 'pantry_history', 'pantry_list', 'pantry_plan_for_recipe', 'pantry_record_usage', 'pantry_update_item',
-      'recipe_adapt', 'recipe_generate', 'recipe_get', 'recipe_note_add', 'recipe_note_delete', 'recipe_note_update', 'recipe_notes_list', 'recipe_pairings', 'recipe_save', 'recipes_cookable', 'recipes_search',
+      'recipe_adapt', 'recipe_archive', 'recipe_generate', 'recipe_get', 'recipe_note_add', 'recipe_note_delete', 'recipe_note_update', 'recipe_notes_list', 'recipe_pairings', 'recipe_restore', 'recipe_save', 'recipe_update', 'recipes_cookable', 'recipes_search',
     ]);
     // A tool missing from TOOL_SCOPES is hidden from every OAuth client.
     expect(Object.keys(TOOL_SCOPES).sort()).toEqual(Object.keys(byName).sort());
     for (const name of ['pantry_list', 'pantry_plan_for_recipe', 'grocery_list_get', 'meal_plan_get', 'recipes_search', 'recipes_cookable', 'recipe_get', 'pantry_history']) {
       expect(byName[name].annotations?.readOnlyHint).toBe(true);
+    }
+    for (const name of ['recipe_update', 'recipe_archive', 'recipe_restore']) {
+      // Reversible or field-level edits: clients should not treat them as destructive.
+      expect(byName[name].annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: true });
     }
     for (const name of ['pantry_record_usage', 'pantry_delete_item', 'grocery_remove_items', 'meal_plan_remove', 'recipe_note_delete']) {
       expect(byName[name].annotations?.destructiveHint).toBe(true);

@@ -462,9 +462,9 @@ describe('Comprehensive Coverage Tests', () => {
 
       const recipe = { id: 'test-id', title: 'Test' };
       
-      // Should not throw
+      // Should not throw; it reports the failure so archive/restore can say so
       await expect(recipeSaver.syncWithSearchDB(recipe, 'create'))
-        .resolves.toBeUndefined();
+        .resolves.toBe(false);
     });
 
     it('should sync recipe deletion with search database', async () => {

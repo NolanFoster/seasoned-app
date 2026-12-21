@@ -130,6 +130,30 @@ describe('recipe editing flow', () => {
     expect(screen.getByRole('heading', { name: 'Spaghetti Carbonara' })).toBeInTheDocument()
   })
 
+  test('explains that only the person who saved a recipe can change it', async () => {
+    const user = userEvent.setup()
+    global.fetch.mockImplementation((url, options = {}) => {
+      if (options.method === 'PUT') {
+        return Promise.resolve({
+          ok: false,
+          status: 403,
+          json: () => Promise.resolve({ success: false, code: 'not_owner', error: 'Only the person who saved this recipe can change it' }),
+        })
+      }
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ success: true, data: [] }) })
+    })
+
+    openRecipe()
+    openEditor()
+    await user.clear(screen.getByLabelText('Title'))
+    await user.type(screen.getByLabelText('Title'), 'Not mine to change')
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Only the person who saved this recipe can change it')
+    expect(screen.getByRole('dialog', { name: 'Edit recipe' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Spaghetti Carbonara' })).toBeInTheDocument()
+  })
+
   test('closes an open sheet when a different recipe is selected', async () => {
     const today = toLocalDateString(new Date())
     localStorage.setItem('seasoned_meal_plan', JSON.stringify({

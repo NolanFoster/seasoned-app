@@ -1,7 +1,7 @@
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { BackendError } from './backend';
 
-export type ErrorCode = 'invalid_input' | 'not_found' | 'conflict' | 'unauthorized' | 'rejected' | 'rate_limited' | 'safety_blocked' | 'unavailable' | 'internal_error';
+export type ErrorCode = 'invalid_input' | 'not_found' | 'conflict' | 'unauthorized' | 'forbidden' | 'rejected' | 'rate_limited' | 'safety_blocked' | 'unavailable' | 'internal_error';
 
 /**
  * Every tool returns a concise human summary in `content[0].text` and the
@@ -44,6 +44,7 @@ export function fromError(error: unknown, options: GuardOptions = {}): CallToolR
     if (error.status === 401) {
       return fail('The Seasoned session token was rejected or has expired. Ask the user to sign in again.', undefined, 'unauthorized');
     }
+    if (error.status === 403) return fail(`Not allowed: ${error.message}.`, undefined, 'forbidden');
     if (error.status === 404) return fail(`Not found: ${error.message}`, undefined, 'not_found');
     if (error.status === 409) {
       const current = error.current === undefined

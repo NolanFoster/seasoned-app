@@ -61,8 +61,10 @@ The user's downstream token is sent only to `user-management-worker`. Recipe and
 | Meal plan | `meal_plan_get` | Default: next 7 days from the user's local today, at most 31 days (`include_empty_days` optional). Returns `today` and `time_zone` |
 | | `meal_plan_add` | Snapshots recipe ingredients on the plan; call `grocery_build_from_plan` to add them to the grocery list |
 | | `meal_plan_move`, `meal_plan_remove` | |
-| Recipes | `recipes_search`, `recipes_cookable`, `recipe_get` | Search/browse catalog, rank cookable recipes against pantry/expiring items, read full recipes |
+| Recipes | `recipes_search`, `recipes_cookable`, `recipe_get` | Search/browse catalog, rank cookable recipes against pantry/expiring items, read full recipes (with `version`, and `archived` when set) |
 | | `recipe_save` | Save idempotently (`overwrite: false`); `generation_trace_id` reports a saved generated recipe as positive feedback |
+| | `recipe_update` | Fix fields of a recipe you saved (`name`, `description`, times, `recipe_yield`, whole `ingredients` / `instructions` lists). Needs `recipes:read` + `recipes:write`. Pass `expected_version` (from `recipe_get`) to fail instead of overwriting a newer edit; archived recipes must be restored first. Meals already planned keep their ingredient snapshot |
+| | `recipe_archive`, `recipe_restore` | Reversibly hide a recipe (duplicate, test) from search, browsing and `recipes_cookable` without deleting it; `recipe_get` and planned meals still work. Idempotent; the result says if the search index could not be updated, and repeating the call repairs it. There is deliberately no permanent delete tool |
 | Recipe AI | `recipe_generate` | Generate a recipe from a dish idea, ingredients, or the pantry (expiring first), with diet, allergen, time, servings, equipment, skill and spice constraints. Uses the pantry by default only when no dish or ingredients are named |
 | | `recipe_adapt` | Rewrite a catalog or inline recipe (a recipe another tool returned can be passed as-is) for a diet, allergy, servings, time limit or equipment, returning each substitution and why; or with `elevate: true`, make a more refined version of it with chef's tips |
 | | `recipe_pairings` | A vegetable side, a starch and a sauce suited to a dish, excluding the user's allergens |
