@@ -14,6 +14,7 @@ import type {
 } from '@simplewebauthn/types';
 import { Env } from '../types/env';
 import { decryptEmail, encryptEmail, generateSecureToken, hashEmail } from '../utils/crypto';
+import { fetchUserManagement } from '../utils/user-management';
 
 const CHALLENGE_TTL_SECONDS = 300;
 const PASSKEY_TOKEN_TTL_SECONDS = 604800;
@@ -140,7 +141,7 @@ export class PasskeyService {
     const headers = new Headers(init.headers);
     const serviceHeaders = this.serviceHeaders(init.body !== undefined);
     Object.entries(serviceHeaders).forEach(([name, value]) => headers.set(name, value));
-    return fetch(`${this.env.USER_MANAGEMENT_WORKER_URL}${path}`, { ...init, headers });
+    return fetchUserManagement(this.env, path, { ...init, headers });
   }
 
   private async getCredentials(userId: string): Promise<PasskeyCredentialRecord[]> {
