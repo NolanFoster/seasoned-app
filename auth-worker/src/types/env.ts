@@ -13,6 +13,9 @@ export interface Env {
   // Environment variables
   ENVIRONMENT: 'development' | 'preview' | 'staging' | 'production';
   USER_MANAGEMENT_WORKER_URL: string;
+  // Service binding to user-management-worker. Used in place of the URL when set;
+  // required wherever auth-worker is served from workers.dev (see utils/user-management).
+  USER_MGMT?: Fetcher;
   
   // Cloudflare Email Workers send_email binding
   send_email: SendEmailBinding;

@@ -8,6 +8,7 @@ import { EmailService } from './services/email-service';
 import { JWTService } from './services/jwt-service';
 import { PasskeyService, isAuthenticationResponse, isRegistrationResponse } from './services/passkey-service';
 import { encryptEmail } from './utils/crypto';
+import { fetchUserManagement } from './utils/user-management';
 
 const app = new Hono<{ Bindings: Env }>();
 type AuthContext = Context<{ Bindings: Env }>;
@@ -35,7 +36,7 @@ function hasAgentInternalAuth(c: AuthContext): boolean {
 }
 
 async function getActiveUser(env: Env, userId: string): Promise<boolean> {
-  const response = await fetch(`${env.USER_MANAGEMENT_WORKER_URL}/users/${encodeURIComponent(userId)}`, {
+  const response = await fetchUserManagement(env, `/users/${encodeURIComponent(userId)}`, {
     headers: userManagementHeaders(env),
   });
   if (!response.ok) return false;
@@ -50,7 +51,7 @@ async function getActiveUser(env: Env, userId: string): Promise<boolean> {
 async function rememberEmailForPasskeys(env: Env, userId: string, email: string): Promise<void> {
   if (!env.EMAIL_ENCRYPTION_KEY) return;
   try {
-    const response = await fetch(`${env.USER_MANAGEMENT_WORKER_URL}/users/${encodeURIComponent(userId)}`, {
+    const response = await fetchUserManagement(env, `/users/${encodeURIComponent(userId)}`, {
       method: 'PUT',
       headers: userManagementHeaders(env, true),
       body: JSON.stringify({ email_encrypted: await encryptEmail(email, env.EMAIL_ENCRYPTION_KEY) }),
@@ -62,11 +63,11 @@ async function rememberEmailForPasskeys(env: Env, userId: string, email: string)
 }
 
 async function ensureUserForOTP(env: Env, userId: string): Promise<boolean> {
-  const response = await fetch(`${env.USER_MANAGEMENT_WORKER_URL}/users/${encodeURIComponent(userId)}`, {
+  const response = await fetchUserManagement(env, `/users/${encodeURIComponent(userId)}`, {
     headers: userManagementHeaders(env),
   });
   if (response.status === 404) {
-    const createResponse = await fetch(`${env.USER_MANAGEMENT_WORKER_URL}/users`, {
+    const createResponse = await fetchUserManagement(env, `/users`, {
       method: 'POST',
       headers: userManagementHeaders(env, true),
       body: JSON.stringify({ email_hash: userId, account_type: 'FREE' }),
@@ -126,7 +127,7 @@ app.get('/health', async (c) => {
 
   try {
     // Test User Management Worker connectivity
-    const response = await fetch(`${env.USER_MANAGEMENT_WORKER_URL}/health`);
+    const response = await fetchUserManagement(env, `/health`);
     if (response.ok) {
       health.services.user_management = 'healthy';
     } else {
@@ -295,7 +296,7 @@ app.post('/otp/verify', async (c) => {
 
       // Record successful login (best effort after account status is confirmed).
       try {
-        const loginResponse = await fetch(`${c.env.USER_MANAGEMENT_WORKER_URL}/login-history`, {
+        const loginResponse = await fetchUserManagement(c.env, `/login-history`, {
           method: 'POST',
           headers: userManagementHeaders(c.env, true),
           body: JSON.stringify({
