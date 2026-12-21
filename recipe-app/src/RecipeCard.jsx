@@ -33,6 +33,7 @@ export default function RecipeCard({
   shareUrl,
   onEdit,
   onArchive,
+  archiveRecipeId,
   onOpenNotes,
   noteCount = 0,
   pantryItems = [],
@@ -108,7 +109,12 @@ export default function RecipeCard({
   const showEditAction = Boolean(recipeEditingEnabled && onEdit)
   const showNotesAction = Boolean(recipeNotesEnabled && onOpenNotes)
   // Temporary ids (clipped or generated, not yet saved) have nothing in the catalog to archive.
-  const canArchive = Boolean(recipeEditingEnabled && onArchive && isStored && !/^(clip|ai)-/.test(String(recipe.id)))
+  // After a save the display id can still be clip-/ai-, so eligibility uses the
+  // resolved stored id from the host when it is provided.
+  const resolvedArchiveId = archiveRecipeId !== undefined
+    ? archiveRecipeId
+    : (recipe?.id && !/^(clip|ai)-/.test(String(recipe.id)) ? recipe.id : null)
+  const canArchive = Boolean(recipeEditingEnabled && onArchive && isStored && resolvedArchiveId)
   const showArchiveAction = Boolean(recipeEditingEnabled && onArchive)
   const showImageAction = typeof onRegenerateImage === 'function'
   const isRegeneratingImage = imageRegenState === 'working'

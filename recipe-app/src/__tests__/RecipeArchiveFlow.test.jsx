@@ -212,4 +212,126 @@ describe('recipe archive flow', () => {
 
     expect(screen.getByRole('menuitem', { name: 'Archive' })).toBeDisabled()
   })
+
+  test('lets a just-saved generated recipe be archived by its stored id', async () => {
+    const user = userEvent.setup()
+    respondWith({
+      'POST /generate': {
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({
+          success: true,
+          recipe: {
+            name: 'AI Omelette',
+            description: 'An AI-crafted omelette.',
+            ingredients: ['2 eggs'],
+            instructions: ['Cook.'],
+          },
+        }),
+      },
+      'POST /recipe/save': {
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ id: 'saved-ai-1' }),
+      },
+    })
+    render(<MealPlanProvider><App /></MealPlanProvider>)
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'omelette' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Generate' }))
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'AI Omelette' })).toBeInTheDocument())
+
+    fireEvent.click(screen.getByRole('button', { name: 'More recipe options' }))
+    expect(screen.getByRole('menuitem', { name: 'Archive' })).toBeDisabled()
+    fireEvent.keyDown(screen.getByRole('menu', { name: 'Recipe actions' }), { key: 'Escape' })
+
+    fireEvent.click(screen.getByTitle('Save recipe'))
+    await waitFor(() => expect(screen.getByTitle('Recipe saved')).toBeInTheDocument())
+
+    fireEvent.click(screen.getByRole('button', { name: 'More recipe options' }))
+    expect(screen.getByRole('menuitem', { name: 'Archive' })).toBeEnabled()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Archive' }))
+    await user.click(within(screen.getByRole('alertdialog', { name: 'Archive this recipe?' })).getByRole('button', { name: 'Archive recipe' }))
+
+    await waitFor(() => expect(archiveCalls()).toHaveLength(1))
+    expect(JSON.parse(archiveCalls()[0][1].body)).toEqual({ recipeId: 'saved-ai-1' })
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'AI Omelette' })).not.toBeInTheDocument())
+  })
+
+  test('lets a just-saved clipped recipe be archived by its stored id', async () => {
+    const user = userEvent.setup()
+    respondWith({
+      'POST /clip': {
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({
+          recipe: {
+            name: 'Clipped Soup',
+            description: 'A clipped soup recipe.',
+            ingredients: ['water'],
+            instructions: ['Boil.'],
+          },
+        }),
+      },
+      'POST /recipe/save': {
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ id: 'saved-clip-1' }),
+      },
+    })
+    render(<MealPlanProvider><App /></MealPlanProvider>)
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'https://example.com/soup' } })
+    fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' })
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Clipped Soup' })).toBeInTheDocument())
+
+    fireEvent.click(screen.getByTitle('Save recipe'))
+    await waitFor(() => expect(screen.getByTitle('Recipe saved')).toBeInTheDocument())
+
+    await user.click(within(openArchiveDialog()).getByRole('button', { name: 'Archive recipe' }))
+
+    await waitFor(() => expect(archiveCalls()).toHaveLength(1))
+    expect(JSON.parse(archiveCalls()[0][1].body)).toEqual({ recipeId: 'saved-clip-1' })
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Clipped Soup' })).not.toBeInTheDocument())
+  })
+
+  test('removes an archived recipe from cached Last Search results', async () => {
+    const user = userEvent.setup()
+    const cake = { ...PLAN_RECIPE, id: 'abc123', name: 'Chocolate Cake' }
+    const soup = { ...PLAN_RECIPE, id: 'soup456', name: 'Tomato Soup' }
+    respondWith({
+      'GET /api/search?q=cake&type=recipe&limit=10': {
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ results: [{ id: 'abc123' }, { id: 'soup456' }] }),
+      },
+      'GET /api/recipes/abc123': {
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ data: cake }),
+      },
+      'GET /api/recipes/soup456': {
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ data: soup }),
+      },
+    })
+    render(<MealPlanProvider><App /></MealPlanProvider>)
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'cake' } })
+    fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' })
+    await waitFor(() => expect(screen.getByText('Chocolate Cake')).toBeInTheDocument())
+    fireEvent.click(screen.getByText('Chocolate Cake'))
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Chocolate Cake' })).toBeInTheDocument())
+
+    await user.click(within(openArchiveDialog()).getByRole('button', { name: 'Archive recipe' }))
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Chocolate Cake' })).not.toBeInTheDocument())
+
+    fireEvent.focus(screen.getByRole('combobox'))
+    expect(screen.getByRole('group', { name: /Last search: cake/i })).toBeInTheDocument()
+    expect(screen.queryByText('Chocolate Cake')).not.toBeInTheDocument()
+    expect(screen.getByText('Tomato Soup')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByText('Tomato Soup'))
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Tomato Soup' })).toBeInTheDocument())
+    const recents = JSON.parse(localStorage.getItem(recentRecipesStorageKey('test-user')) || '[]')
+    expect(recents.map((recipe) => recipe.id)).not.toContain('abc123')
+  })
 })

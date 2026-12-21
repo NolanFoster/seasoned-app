@@ -300,6 +300,19 @@ export function storedIdFor(recipe, saveState, savedRecipeId, savedFromId = null
   return savedFromId && recipe.id === savedFromId ? savedRecipeId : null
 }
 
+/**
+ * Catalog id archive can act on, or null when the open recipe is not stored
+ * yet. A just-saved clip or generated recipe keeps its temporary display id,
+ * so eligibility follows the persistent id from the save rather than clip-/ai-.
+ * Catalog recipes opened from the meal plan still archive by their own id.
+ */
+export function storedIdForArchive(recipe, saveState, savedRecipeId, savedFromId = null) {
+  const savedId = storedIdFor(recipe, saveState, savedRecipeId, savedFromId)
+  if (savedId) return savedId
+  if (!recipe?.id) return null
+  return /^(clip|ai)-/.test(String(recipe.id)) ? null : String(recipe.id)
+}
+
 export function buildAdaptRequest({ baseRecipe, profile = null, overrides = null }) {
   const body = { baseRecipe }
   if (profile) body.culinaryProfile = profile
@@ -1412,8 +1425,7 @@ export default function App() {
     const target = activeRecipe
     // Like editing, this works on any recipe that has a catalog id, including
     // ones opened from the meal plan; temporary clip-/ai- ids are not stored yet.
-    const storedId = storedIdFor(target, saveState, savedRecipeId, savedFromIdRef.current)
-      || (target?.id && !/^(clip|ai)-/.test(String(target.id)) ? String(target.id) : null)
+    const storedId = storedIdForArchive(target, saveState, savedRecipeId, savedFromIdRef.current)
     if (!storedId) throw new Error('Save this recipe before archiving it')
     const res = await fetch(`${API_URL}/recipe/archive`, {
       method: 'POST',
@@ -1431,6 +1443,12 @@ export default function App() {
     if (sessionGen !== authGenerationRef.current) return
     removeRecentRecipe(target.id)
     if (storedId !== target.id) removeRecentRecipe(storedId)
+    // Cached Last Search results would otherwise put the archived recipe back
+    // in the dropdown, and selecting it would add it to Recently Viewed again.
+    setSearchResults((current) => current.filter((recipe) => {
+      const id = recipe?.id
+      return id !== storedId && id !== target?.id
+    }))
     handleClose()
     setArchiveNotice({ recipeId: storedId, name: target.name || 'Recipe', status: 'archived' })
   }
@@ -1890,6 +1908,7 @@ export default function App() {
             shareUrl={shareUrl}
             onEdit={recipeEditingEnabled ? () => setEditorOpen(true) : undefined}
             onArchive={recipeEditingEnabled ? doArchive : undefined}
+            archiveRecipeId={storedIdForArchive(activeRecipe, saveState, savedRecipeId, savedFromIdRef.current)}
             onOpenNotes={recipeNotesEnabled ? () => setNotesOpen(true) : undefined}
             noteCount={recipeNotes.notes.length}
             pantryItems={usablePantryItems}
