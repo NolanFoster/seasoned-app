@@ -229,16 +229,25 @@ export default function PantryModal({
     setMessage('')
     try {
       let addedCount = 0
+      let failedCount = 0
       for (const ingredient of ingredients) {
         const parsed = parsePantryIngredient(ingredient)
         if (parsed.name) {
-          await onAdd(parsed)
-          addedCount += 1
+          try {
+            await onAdd(parsed)
+            addedCount += 1
+          } catch {
+            failedCount += 1
+          }
         }
       }
-      setMessage(`${addedCount} ingredient${addedCount === 1 ? '' : 's'} added to your pantry.`)
-    } catch {
-      setMessage('Some ingredients were saved locally and will sync when available.')
+      if (failedCount === 0) {
+        setMessage(`${addedCount} ingredient${addedCount === 1 ? '' : 's'} added to your pantry.`)
+      } else if (addedCount > 0) {
+        setMessage(`Added ${addedCount} of ${addedCount + failedCount} ingredients. ${failedCount} could not be added.`)
+      } else {
+        setMessage('Could not add ingredients. Please try again.')
+      }
     } finally {
       setWorking(false)
     }
@@ -288,7 +297,13 @@ export default function PantryModal({
           <button type="button" className="pantry-close" aria-label="Close pantry" onClick={onClose}>×</button>
         </div>
 
-        {syncError && <p className="pantry-status pantry-status--offline" role="status">Working offline: {syncError}</p>}
+        {syncError && (
+          <p className="pantry-status pantry-status--offline" role="status">
+            {!/^Working offline:/i.test(syncError) && /offline|unavailable|network|failed to fetch/i.test(syncError)
+              ? `Working offline: ${syncError}`
+              : syncError}
+          </p>
+        )}
         {message && <p className="pantry-status" role="status">{message}</p>}
 
         {activeRecipe?.ingredients?.length > 0 && (

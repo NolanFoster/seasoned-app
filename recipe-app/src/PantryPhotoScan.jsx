@@ -101,30 +101,47 @@ export default function PantryPhotoScan({ open, onScan, onAdd, onClose }) {
   }
 
   async function addSelected() {
-    const selected = candidates.filter((item) => item.selected && item.name.trim())
-    if (!selected.length) {
+    const selectedIndices = candidates
+      .map((item, index) => (item.selected && item.name.trim() ? index : -1))
+      .filter((index) => index !== -1)
+    if (!selectedIndices.length) {
       setStatus('Select at least one detected item to add.')
       return
     }
     setWorking(true)
     setStatus('Adding selected items…')
+    const succeededIndices = new Set()
+    let failedCount = 0
     try {
-      for (const item of selected) {
-        await onAdd({
-          name: item.name.trim(),
-          quantity: item.quantity === '' ? null : Number(item.quantity),
-          unit: item.unit.trim() || null,
-          location: item.location,
-          expiresOn: null,
-          tags: [],
-        })
+      for (const index of selectedIndices) {
+        const item = candidates[index]
+        try {
+          await onAdd({
+            name: item.name.trim(),
+            quantity: item.quantity === '' ? null : Number(item.quantity),
+            unit: item.unit.trim() || null,
+            location: item.location,
+            expiresOn: null,
+            tags: [],
+          })
+          succeededIndices.add(index)
+        } catch {
+          failedCount += 1
+        }
       }
-      setStatus(`${selected.length} item${selected.length === 1 ? '' : 's'} added to your pantry.`)
-      setCandidates([])
-      setFile(null)
-      setPreviewUrl('')
-    } catch {
-      setStatus('Some items could not be added. Review the list and try again.')
+      if (failedCount === 0) {
+        setStatus(`${succeededIndices.size} item${succeededIndices.size === 1 ? '' : 's'} added to your pantry.`)
+        setCandidates([])
+        setFile(null)
+        setPreviewUrl('')
+      } else {
+        setCandidates((current) => current.filter((_, index) => !succeededIndices.has(index)))
+        if (succeededIndices.size > 0) {
+          setStatus(`Added ${succeededIndices.size} of ${selectedIndices.length} items. Review the remaining ${failedCount} item${failedCount === 1 ? '' : 's'} and try again.`)
+        } else {
+          setStatus('Could not add selected items. Review the list and try again.')
+        }
+      }
     } finally {
       setWorking(false)
     }

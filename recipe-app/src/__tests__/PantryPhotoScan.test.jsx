@@ -67,4 +67,32 @@ describe('PantryPhotoScan', () => {
     await waitFor(() => expect(onScan).toHaveBeenCalledWith(file, 'receipt'))
     expect(await screen.findByDisplayValue('organic baby spinach')).toBeInTheDocument()
   })
+
+  test('removes succeeded items on partial batch failure so retry does not duplicate them', async () => {
+    const onScan = jest.fn().mockResolvedValue([
+      { name: 'Milk', quantity: 1, unit: 'gallon', location: 'fridge' },
+      { name: 'Eggs', quantity: 12, unit: 'count', location: 'fridge' },
+    ])
+    const onAdd = jest.fn()
+      .mockResolvedValueOnce({ id: 1, name: 'Milk' })
+      .mockRejectedValueOnce(new Error('Server error'))
+      .mockResolvedValueOnce({ id: 2, name: 'Eggs' })
+
+    render(<PantryPhotoScan open onScan={onScan} onAdd={onAdd} onClose={jest.fn()} />)
+    const fileInput = screen.getByLabelText('Choose a fridge, freezer, or pantry photo')
+    const file = new File(['img'], 'receipt.jpg', { type: 'image/jpeg' })
+    fireEvent.change(fileInput, { target: { files: [file] } })
+    fireEvent.click(screen.getByRole('button', { name: 'Scan photo' }))
+
+    await waitFor(() => expect(screen.getByDisplayValue('Milk')).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Add selected items' }))
+
+    await waitFor(() => expect(screen.getByText('Added 1 of 2 items. Review the remaining 1 item and try again.')).toBeInTheDocument())
+    expect(screen.queryByDisplayValue('Milk')).not.toBeInTheDocument()
+    expect(screen.getByDisplayValue('Eggs')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add selected items' }))
+    await waitFor(() => expect(screen.getByText('1 item added to your pantry.')).toBeInTheDocument())
+    expect(onAdd).toHaveBeenCalledTimes(3)
+  })
 })
