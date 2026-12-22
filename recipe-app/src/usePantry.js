@@ -65,6 +65,12 @@ function errorMessage(error, fallback = 'Pantry sync is unavailable') {
   return error instanceof Error ? error.message : fallback
 }
 
+function isOfflineError(error) {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return true
+  if (error?.isHttpError || typeof error?.status === 'number') return false
+  return true
+}
+
 function applyLocalLedgerOperations(items, operations) {
   const byId = new Map((Array.isArray(items) ? items : []).map((item) => [String(item.id), item]))
   for (const operation of Array.isArray(operations) ? operations : []) {
@@ -114,7 +120,12 @@ export function usePantry(token, userId, enabled = true, apiUrl = USER_MANAGEMEN
       headers,
     })
     const body = await response.json().catch(() => ({}))
-    if (!response.ok || !body.success) throw new Error(body.message || `Pantry request failed: ${response.status}`)
+    if (!response.ok || !body.success) {
+      const err = new Error(body.message || `Pantry request failed: ${response.status}`)
+      err.status = response.status
+      err.isHttpError = true
+      throw err
+    }
     return body
   }, [apiUrl, token])
 
@@ -140,6 +151,7 @@ export function usePantry(token, userId, enabled = true, apiUrl = USER_MANAGEMEN
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return
     const pendingLocal = itemsRef.current.filter((item) => String(item.id).startsWith('local-'))
     if (pendingLocal.length > 0) {
+      let lastError = ''
       for (const localItem of pendingLocal) {
         try {
           const body = await request('/me/pantry-items', {
@@ -148,12 +160,18 @@ export function usePantry(token, userId, enabled = true, apiUrl = USER_MANAGEMEN
           })
           const saved = normalizeItem(body.data || localItem)
           persist(itemsRef.current.map((item) => (item.id === localItem.id ? saved : item)))
-          setSyncError('')
         } catch (error) {
-          setSyncError(errorMessage(error))
-          return
+          lastError = errorMessage(error)
+          if (isOfflineError(error)) {
+            setSyncError(`Working offline: ${lastError}`)
+            return
+          }
+          if (error?.status >= 400 && error?.status < 500) {
+            persist(itemsRef.current.filter((item) => item.id !== localItem.id))
+          }
         }
       }
+      setSyncError(lastError)
     }
     await refresh()
   }, [apiUrl, enabled, persist, refresh, request, token, userId])
@@ -203,8 +221,13 @@ export function usePantry(token, userId, enabled = true, apiUrl = USER_MANAGEMEN
       setSyncError('')
       return saved
     } catch (error) {
+      if (isOfflineError(error)) {
+        setSyncError(`Working offline: ${errorMessage(error)}`)
+        return optimistic
+      }
+      persist(itemsRef.current.filter((item) => item.id !== optimistic.id))
       setSyncError(errorMessage(error))
-      return optimistic
+      throw error
     }
   }, [apiUrl, persist, request, token])
 

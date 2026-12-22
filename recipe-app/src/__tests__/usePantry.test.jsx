@@ -283,4 +283,56 @@ describe('usePantry', () => {
     await waitFor(() => expect(global.fetch).toHaveBeenCalledWith('https://test-user.example.com/me/pantry-items', expect.objectContaining({ method: 'POST' })));
     Object.defineProperty(window.navigator, 'onLine', { value: true, configurable: true });
   });
+
+  test('rolls back and throws on HTTP 4xx/5xx rejections in addItem', async () => {
+    let caught = ''
+    function LocalHarness() {
+      const pantry = usePantry('token-a', 'user-a', true, 'https://test-user.example.com')
+      return (
+        <div>
+          <output data-testid="count">{pantry.items.length}</output>
+          <output data-testid="error">{pantry.syncError}</output>
+          <button type="button" onClick={() => pantry.addItem({ name: 'rice', location: 'pantry' }).catch((e) => { caught = e.message })}>
+            Add item
+          </button>
+        </div>
+      )
+    }
+    global.fetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ success: true, data: [] }),
+    })
+    render(<LocalHarness />)
+    await waitFor(() => expect(screen.getByTestId('count')).toHaveTextContent('0'))
+
+    global.fetch.mockResolvedValueOnce({
+      ok: false,
+      status: 400,
+      json: async () => ({ success: false, message: 'Invalid pantry item' }),
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add item' }))
+    await waitFor(() => expect(screen.getByTestId('error')).toHaveTextContent('Invalid pantry item'))
+    expect(screen.getByTestId('count')).toHaveTextContent('0')
+    expect(caught).toBe('Invalid pantry item')
+  })
+
+  test('syncPendingItems quarantines 4xx local items and continues syncing valid ones', async () => {
+    localStorage.setItem('seasoned_pantry_user-a', JSON.stringify([
+      { id: 'local-bad', name: 'bad', location: 'pantry', tags: [] },
+      { id: 'local-good', name: 'good', location: 'pantry', tags: [] },
+    ]))
+    global.fetch
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ ok: false, status: 400, json: async () => ({ success: false, message: 'Bad item' }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ success: true, data: { id: 99, name: 'good', location: 'pantry', tags: [] } }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ success: true, data: [{ id: 99, name: 'good', location: 'pantry', tags: [] }] }) })
+
+    render(<PantryHarness />)
+    await waitFor(() => expect(screen.getByTestId('count')).toHaveTextContent('2'))
+
+    window.dispatchEvent(new Event('online'))
+    await waitFor(() => expect(screen.getByTestId('count')).toHaveTextContent('1'))
+    expect(screen.getByTestId('items')).toHaveTextContent('good')
+  })
 });

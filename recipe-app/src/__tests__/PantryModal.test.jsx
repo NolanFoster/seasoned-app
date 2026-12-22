@@ -229,7 +229,7 @@ describe('PantryModal', () => {
     await waitFor(() => expect(screen.getByText('Could not sync that pantry change. It is still available locally.')).toBeInTheDocument())
 
     fireEvent.click(screen.getByRole('button', { name: /Add leftovers from/ }))
-    await waitFor(() => expect(screen.getByText('Some ingredients were saved locally and will sync when available.')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText('Could not add ingredients. Please try again.')).toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: 'Remove salt' }))
     await waitFor(() => expect(screen.getByText('Could not sync the removal. The item was restored.')).toBeInTheDocument())
     fireEvent.mouseDown(screen.getByRole('presentation'), { target: screen.getByRole('presentation') })
