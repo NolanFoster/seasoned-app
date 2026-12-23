@@ -346,6 +346,7 @@ def evaluate_prompt_over_rows(
     model = _DirectLiteLLMChat(model_name=model_name, temperature=temperature)
     per_row: list[dict[str, float]] = []
     failures: list[dict[str, Any]] = []
+    all_entries: list[dict[str, Any]] = []
     for idx, row in enumerate(rows):
         if idx > 0 and pace_seconds > 0:
             time.sleep(pace_seconds)
@@ -388,11 +389,19 @@ def evaluate_prompt_over_rows(
                     "output": content[:MAX_SAVED_OUTPUT_CHARS] if isinstance(content, str) else content,
                 }
             )
+        entry: dict[str, Any] = {"input_text": row_label, "scores": scores}
+        if weakness:
+            entry["weakness"] = weakness
+        all_entries.append(entry)
         if scores["composite"] < 0.85:
-            failure_entry: dict[str, Any] = {"input_text": row_label, "scores": scores}
-            if weakness:
-                failure_entry["weakness"] = weakness
-            failures.append(failure_entry)
+            failures.append(entry)
+    if not failures:
+        candidates = [
+            e for e in all_entries
+            if e["scores"].get("composite", 1.0) < 1.0 or e.get("weakness")
+        ]
+        candidates.sort(key=lambda e: e["scores"].get("composite", 1.0))
+        failures = candidates[:4]
     return summarize_scores(per_row), failures
 
 
@@ -621,6 +630,8 @@ def main() -> int:
         report["candidate"] = candidate_summary
         report["promoted"] = promoted
         report["decision"] = decision
+        if args.meta_optimize:
+            report["candidate_prompt"] = candidate_prompt
 
         if promoted and args.write_candidate:
             Path(args.write_candidate).write_text(candidate_prompt + "\n", encoding="utf-8")
