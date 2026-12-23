@@ -59,6 +59,13 @@ def classify_trace(trace: dict[str, Any]) -> tuple[str, list[str]]:
     scores = _extract_scores(trace)
     reasons: list[str] = []
 
+    output = trace.get("output")
+    if (
+        trace.get("name") == "Recipe Generation Error"
+        or bool(trace.get("error_info") or trace.get("errorInfo"))
+        or (isinstance(output, dict) and bool(output.get("error")))
+    ):
+        reasons.append("generation_error")
     if scores.get("process_safety_pass", 1.0) < 1.0:
         reasons.append("process_safety_fail")
     if scores.get("allergen_safety_pass", 1.0) < 1.0:
@@ -312,6 +319,13 @@ def main() -> int:
     gold = [r for r in deduped if r["bucket"] == "gold"]
     eval_set = build_stratified_eval_set(deduped, max_items=args.max_eval_items)
 
+    trace_names: dict[str, int] = defaultdict(int)
+    for trace in raw_traces:
+        trace_names[str(trace.get("name") or "unknown")] += 1
+    prompt_versions: dict[str, int] = defaultdict(int)
+    for row in deduped:
+        prompt_versions[str(row.get("prompt_version") or "unknown")] += 1
+
     summary = {
         "raw_traces": len(raw_traces),
         "extracted": len(extracted),
@@ -319,6 +333,8 @@ def main() -> int:
         "failures": len(failures),
         "gold": len(gold),
         "eval_set": len(eval_set),
+        "trace_names": dict(sorted(trace_names.items(), key=lambda kv: (-kv[1], kv[0]))),
+        "prompt_versions": dict(sorted(prompt_versions.items(), key=lambda kv: (-kv[1], kv[0]))),
     }
     print(json.dumps(summary, indent=2))
 

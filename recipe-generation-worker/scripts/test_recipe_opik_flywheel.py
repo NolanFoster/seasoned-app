@@ -195,6 +195,15 @@ class TestTraceHarvester(unittest.TestCase):
         self.assertGreaterEqual(len(eval_set), 10)
         self.assertTrue(any(r["source_trace_id"] == "tr-2" for r in eval_set if "source_trace_id" in r))
 
+    def test_classifies_generation_error_trace_without_scores_as_failure(self) -> None:
+        err_trace = {
+            "id": "tr-err",
+            "name": "Recipe Generation Error",
+            "output": {"error": "AI returned invalid response type"},
+            "feedback_scores": [],
+        }
+        self.assertEqual(classify_trace(err_trace), ("failure", ["generation_error"]))
+
 SAFE_SUMMARY = {
     "allergen_safety": 1.0,
     "process_safety": 1.0,
