@@ -1,9 +1,16 @@
 // Test setup for vitest
+import { webcrypto } from 'node:crypto';
 import { vi } from 'vitest';
 import { webcrypto } from 'node:crypto';
 
 // Workers expose Web Crypto as a global; Node 18 only has it on node:crypto.
 if (!globalThis.crypto) {
+  globalThis.crypto = webcrypto;
+}
+
+// Node 18 (the 18.x CI leg) has Web Crypto on `node:crypto` but not as a
+// global. Workers provide global `crypto`; JWT tests sign and verify in-process.
+if (!globalThis.crypto?.subtle) {
   globalThis.crypto = webcrypto;
 }
 
