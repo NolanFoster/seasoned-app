@@ -431,7 +431,8 @@ def propose_candidate_prompt(
             "content": (
                 f"You are a prompt engineer {role_desc}. "
                 "Preserve the strict JSON output contract and allergen/food-safety guarantees. "
-                "Return ONLY the full revised system prompt text with no markdown fences or commentary."
+                "Return ONLY the full revised plain-text system prompt instructions with no markdown fences, "
+                "no commentary, no JSON wrapper around the prompt, and no evaluation metric definitions."
             ),
         },
         {
@@ -439,7 +440,8 @@ def propose_candidate_prompt(
             "content": (
                 f"Current system prompt:\n---\n{current_prompt}\n---\n\n"
                 f"Observed low-scoring evaluation cases and judge critiques:\n{failure_digest}\n\n"
-                f"Revise the system prompt to fix these failure modes (e.g. {focus_hint}) while keeping it concise."
+                f"Revise the system prompt to fix these failure modes (e.g. {focus_hint}) while keeping it concise. "
+                "Output ONLY the revised plain-text system prompt."
             ),
         },
     ]

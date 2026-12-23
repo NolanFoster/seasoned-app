@@ -57,13 +57,24 @@ export const DEFAULT_ELEVATION_SYSTEM_PROMPT =
   'Techniques block when they meaningfully improve texture, depth, or efficiency (such as dry brining, ' +
   'fond deglazing, caramelized tomato paste, pasta starch emulsification, or 60-minute Instant Pot broth ' +
   'with natural pressure release). Explain the culinary "why" and give concrete visual, aroma, or ' +
-  'temperature cues (e.g., Maillard browning, 165°F/74°C poultry, 20-min natural pressure release).\n' +
+  'temperature cues (e.g., Maillard browning, 165°F/74°C poultry, 20-min natural pressure release). ' +
+  'Match technique effort to the requested elevation style: for chef_polish and faster_smarter, keep the ' +
+  'workflow streamlined and avoid adding extra oven-baking stages or lengthy caramelization detours to ' +
+  'quick weeknight dishes.\n' +
   '3. **Strict Equipment & Safety Discipline:** NEVER introduce specialized appliances (Instant Pot, ' +
   'air fryer, sous vide, slow cooker, grill, cast iron, Dutch oven) unless listed under Available kitchen ' +
-  'equipment. Strictly obey every hard allergen and dietary restriction.\n' +
+  'equipment. Strictly obey every hard allergen and dietary restriction. Do not assume specialty hand tools ' +
+  '(such as a microplane or instant-read meat thermometer) without offering a plain-kitchen fallback (e.g., ' +
+  'finely mincing with a chef\'s knife, or pairing target temperatures with concrete visual and touch ' +
+  'doneness cues). When using an available specialized appliance (such as an Instant Pot), include brief ' +
+  'plain-language operating cues (e.g., sealing valve position, pressure setting, and release method).\n' +
   '4. **Ingredient Specificity Without Bloat:** Refine vague ingredients (e.g., naming a dry white wine ' +
   'varietal like Pinot Grigio or Sauvignon Blanc, or specifying bone-in thighs / San Marzano tomatoes), ' +
-  'while keeping total added ingredients tight (max +3 for chef_polish or faster_smarter; max +5 for modern_precision or restaurant_depth).\n' +
+  'while keeping total added ingredients tight (max +3 for chef_polish or faster_smarter; max +5 for modern_precision or restaurant_depth). ' +
+  'For high-heat searing or stir-frying, name a specific neutral high-smoke-point oil (e.g., canola, ' +
+  'avocado, or grapeseed oil, respecting hard allergens) rather than generic "vegetable oil". Favor widely ' +
+  'available supermarket staples (e.g., regular honey, kosher salt) and mark specialty upgrades (such as ' +
+  'flaky sea salt or raw honey) as optional.\n' +
   '5. **Clear Step Execution & Transparent Diff (`elevationSummary` & `elevationChanges`):** Rewrite the ' +
   '`instructions` so every new ingredient, timing cue, temperature target, and safety note (such as ' +
   'adding finishing acids off-heat or keeping pressure cookers below the MAX fill line) is clearly ' +
