@@ -90,6 +90,7 @@ jobs:
           OPIK_API_KEY: ${{ secrets.OPIK_API_KEY }}
           OPIK_WORKSPACE: recipe-generation
           OPIK_PROJECT_NAME: recipe-generation
+          OPIK_TRACK_DISABLE: "true"
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           COMPARE_MODEL: ${{ github.event.inputs.compare_model }}
         run: |

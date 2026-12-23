@@ -107,6 +107,24 @@ def split_train_val(items: list[dict[str, Any]], val_ratio: float = 0.3) -> tupl
     return items[:-val_count], items[-val_count:]
 
 
+class _DirectLiteLLMChat:
+    """Thin litellm wrapper that avoids Opik's auto-tracing LiteLLMChatModel callback."""
+
+    def __init__(self, *, model_name: str, temperature: float) -> None:
+        import litellm
+
+        self._completion = litellm.completion
+        self._model_name = model_name
+        self._temperature = temperature
+
+    def generate_provider_response(self, *, messages: list[dict[str, str]]) -> Any:
+        return self._completion(
+            model=self._model_name,
+            messages=messages,
+            temperature=self._temperature,
+        )
+
+
 def _call_with_backoff(model: Any, messages: list[dict[str, str]], max_attempts: int = 5) -> str:
     """Call LiteLLM with exponential backoff on transient 429 / upstream overload errors."""
     delay = 3.0
@@ -144,9 +162,7 @@ def evaluate_prompt_over_rows(
     When `details` is a list, one entry per row is appended with the model's output,
     its scores and any allergen words that failed the gate, so failures can be read.
     """
-    from opik.evaluation.models import LiteLLMChatModel
-
-    model = LiteLLMChatModel(model_name=model_name, temperature=temperature)
+    model = _DirectLiteLLMChat(model_name=model_name, temperature=temperature)
     per_row: list[dict[str, float]] = []
     failures: list[dict[str, Any]] = []
     for idx, row in enumerate(rows):
@@ -180,9 +196,7 @@ def propose_candidate_prompt(
     reasoning_model: str,
 ) -> str:
     """Use a reasoning model to propose an improved system prompt addressing observed failures."""
-    from opik.evaluation.models import LiteLLMChatModel
-
-    model = LiteLLMChatModel(model_name=reasoning_model, temperature=0.3)
+    model = _DirectLiteLLMChat(model_name=reasoning_model, temperature=0.3)
     failure_digest = json.dumps(failures[:8], indent=2)
     messages = [
         {

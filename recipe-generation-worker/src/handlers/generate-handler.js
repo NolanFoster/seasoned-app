@@ -710,9 +710,16 @@ async function generateRecipeWithAI(requestData, env, ctx = null) {
       }
     }
 
-    // Create Opik trace and spans with complete data only for drafts that pass.
+    // Create Opik trace and single LLM span with complete data only for drafts that pass.
+    // Step timings are recorded on trace metadata instead of separate tool spans to stay
+    // well inside Opik Cloud's monthly span budget.
     if (env.OPIK_API_KEY && opikClient.isHealthy() && !deterministicGateBlocked) {
-      // Creating Opik trace with complete operation data
+      const calculateDuration = (startTime, endTime) => {
+        return new Date(endTime) - new Date(startTime);
+      };
+      const queryDurationMs = calculateDuration(operationData.queryStartTime, operationData.queryEndTime);
+      const embeddingDurationMs = calculateDuration(operationData.embeddingStartTime, operationData.embeddingEndTime);
+      const searchDurationMs = calculateDuration(operationData.searchStartTime, operationData.searchEndTime);
 
       // Create main trace with actual timing
       const trace = opikClient.createTrace('Recipe Generation',
@@ -728,6 +735,9 @@ async function generateRecipeWithAI(requestData, env, ctx = null) {
           queryTextLength: queryText.length,
           embeddingDimensions: queryEmbedding ? queryEmbedding.length : 0,
           duration: duration,
+          queryDurationMs,
+          embeddingDurationMs,
+          searchDurationMs,
           qualityBar,
           promptVersion: resolvedPrompt.version,
           promptSource: resolvedPrompt.source,
@@ -746,62 +756,6 @@ async function generateRecipeWithAI(requestData, env, ctx = null) {
         // Keep the trace id so a later user signal (saving the recipe) can be
         // scored against the trace that produced it.
         traceId = opikClient.getTraceId(trace);
-
-        // Helper function to calculate duration between timestamps
-        const calculateDuration = (startTime, endTime) => {
-          return new Date(endTime) - new Date(startTime);
-        };
-
-        // Create spans for each operation with actual timing
-        const queryDuration = calculateDuration(operationData.queryStartTime, operationData.queryEndTime);
-        const querySpan = opikClient.createSpan(trace, 'Query Text Generation', 'tool',
-          { requestData: requestData },
-          { queryText: queryText, embedding: queryEmbedding },
-          {
-            metadata: {
-              queryLength: queryText.length,
-              embeddingDimensions: queryEmbedding ? queryEmbedding.length : 0,
-              duration: queryDuration
-            }
-          },
-          operationData.queryStartTime,
-          operationData.queryEndTime
-        );
-        if (querySpan) opikClient.endSpan(querySpan);
-
-        const embeddingDuration = calculateDuration(operationData.embeddingStartTime, operationData.embeddingEndTime);
-        const embeddingSpan = opikClient.createSpan(trace, 'Query Embedding Generation', 'tool',
-          { text: queryText },
-          { embedding: queryEmbedding },
-          {
-            model: 'bge-small-en-v1.5',
-            provider: 'cloudflare',
-            metadata: {
-              textLength: queryText.length,
-              embeddingDimensions: queryEmbedding ? queryEmbedding.length : 0,
-              duration: embeddingDuration
-            }
-          },
-          operationData.embeddingStartTime,
-          operationData.embeddingEndTime
-        );
-        if (embeddingSpan) opikClient.endSpan(embeddingSpan);
-
-        const searchDuration = calculateDuration(operationData.searchStartTime, operationData.searchEndTime);
-        const searchSpan = opikClient.createSpan(trace, 'Similarity Search', 'tool',
-          { queryEmbedding: queryEmbedding },
-          { similarRecipes: similarRecipes, count: similarRecipes.length },
-          {
-            metadata: {
-              embeddingDimensions: queryEmbedding ? queryEmbedding.length : 0,
-              resultsFound: similarRecipes.length,
-              duration: searchDuration
-            }
-          },
-          operationData.searchStartTime,
-          operationData.searchEndTime
-        );
-        if (searchSpan) opikClient.endSpan(searchSpan);
 
         if (operationData.llmResponse && operationData.prompt) {
           const llmDuration = calculateDuration(operationData.llmStartTime, operationData.llmEndTime);

@@ -2931,4 +2931,58 @@ describe('Latency and background Opik work', () => {
     expect(data.recipe.ingredients.length).toBeGreaterThan(0);
     expect(data.recipe.instructions.length).toBeGreaterThan(0);
   });
+
+  it('logs only the LLM child span and puts step timings on trace metadata', async () => {
+    const spanMock = vi.fn().mockReturnValue({ id: 'llm-span-id', end: vi.fn(), error: vi.fn() });
+    const traceMock = vi.fn().mockReturnValue({
+      id: 'trace-single-span',
+      data: { id: 'trace-single-span' },
+      span: spanMock,
+      end: vi.fn(),
+      error: vi.fn()
+    });
+    Opik.mockImplementationOnce(() => ({
+      config: { projectName: 'recipe-generation' },
+      flush: vi.fn().mockResolvedValue(undefined),
+      trace: traceMock,
+      span: spanMock
+    })).mockImplementationOnce(() => ({
+      config: { projectName: 'recipe-generation' },
+      flush: vi.fn().mockResolvedValue(undefined),
+      api: { traces: { scoreBatchOfTraces: vi.fn().mockResolvedValue(undefined) } },
+      trace: vi.fn(),
+      span: vi.fn()
+    }));
+
+    const env = {
+      ...mockEnvWithOpik,
+      AI: {
+        run: vi.fn().mockImplementation((model) => {
+          if (model === '@cf/baai/bge-small-en-v1.5') return Promise.resolve({ data: [[0.1, 0.2]] });
+          return Promise.resolve({ response: validRecipe });
+        })
+      },
+      RECIPE_VECTORS: { query: vi.fn().mockResolvedValue({ matches: [] }) },
+      RECIPE_STORAGE: { get: vi.fn().mockResolvedValue(null) }
+    };
+
+    const response = await handleGenerate(
+      createPostRequest('/generate', { recipeName: 'Quick Garlic Pasta' }),
+      env,
+      corsHeaders
+    );
+
+    expect(response.status).toBe(200);
+    expect(spanMock).toHaveBeenCalledTimes(1);
+    expect(spanMock).toHaveBeenCalledWith(expect.objectContaining({
+      name: 'LLaMA Recipe Generation',
+      type: 'llm'
+    }));
+    const tracePayload = traceMock.mock.calls[0][0];
+    expect(tracePayload.metadata).toEqual(expect.objectContaining({
+      queryDurationMs: expect.any(Number),
+      embeddingDurationMs: expect.any(Number),
+      searchDurationMs: expect.any(Number)
+    }));
+  });
 });

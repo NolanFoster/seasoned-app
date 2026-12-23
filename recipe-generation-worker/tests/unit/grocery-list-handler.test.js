@@ -13,6 +13,7 @@ vi.mock('opik', () => ({
   }))
 }));
 
+import { Opik } from 'opik';
 import { handleGroceryList } from '../../src/handlers/grocery-list-handler.js';
 import { mockEnvWithOpik, createPostRequest } from '../setup.js';
 
@@ -426,5 +427,35 @@ describe('Grocery List Handler', () => {
 
     expect(res.status).toBe(200);
     expect(data.categories[0].items.map((i) => i.name)).toEqual(['lime']);
+  });
+
+  it('logs only the LLM child span and records parseDurationMs on trace metadata', async () => {
+    const spanMock = vi.fn().mockReturnValue({ id: 'grocery-llm-span', end: vi.fn(), error: vi.fn() });
+    const traceMock = vi.fn().mockReturnValue({
+      id: 'grocery-trace-id',
+      span: spanMock,
+      end: vi.fn(),
+      error: vi.fn()
+    });
+    Opik.mockImplementationOnce(() => ({
+      flush: vi.fn().mockResolvedValue(undefined),
+      trace: traceMock,
+      span: spanMock
+    }));
+
+    const mockAI = { run: vi.fn().mockResolvedValue({ response: validLlmJson }) };
+    const env = { ...mockEnvWithOpik, AI: mockAI };
+    const request = createPostRequest('/grocery-list', { ingredients: ['2 limes'] });
+    const res = await handleGroceryList(request, env, corsHeaders);
+
+    expect(res.status).toBe(200);
+    expect(spanMock).toHaveBeenCalledTimes(1);
+    expect(spanMock).toHaveBeenCalledWith(expect.objectContaining({
+      name: 'Grocery List LLM',
+      type: 'llm'
+    }));
+    expect(traceMock.mock.calls[0][0].metadata).toEqual(expect.objectContaining({
+      parseDurationMs: expect.any(Number)
+    }));
   });
 });

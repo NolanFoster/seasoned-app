@@ -687,6 +687,7 @@ export async function handleGroceryList(request, env, corsHeaders, ctx = null) {
   const durationMs = Date.now() - traceWallStart;
   if (tracingEnabled) {
     const traceEndIso = new Date().toISOString();
+    const parseDurationMs = Math.max(0, new Date(traceEndIso) - new Date(llmEndIso));
     const totalItems = categories.reduce((n, c) => n + c.items.length, 0);
     const trace = opikClient.createTrace(
       'Grocery List Generation',
@@ -700,7 +701,8 @@ export async function handleGroceryList(request, env, corsHeaders, ctx = null) {
       {
         model: GROCERY_LLM_MODEL,
         provider: 'cloudflare',
-        durationMs
+        durationMs,
+        parseDurationMs
       },
       traceStartIso,
       traceEndIso
@@ -729,26 +731,6 @@ export async function handleGroceryList(request, env, corsHeaders, ctx = null) {
       );
       if (llmSpan) {
         opikClient.endSpan(llmSpan);
-      }
-
-      const parseStartIso = llmEndIso;
-      const parseEndIso = new Date().toISOString();
-      const parseSpan = opikClient.createSpan(
-        trace,
-        'Parse & validate grocery JSON',
-        'tool',
-        {},
-        { categoryCount: categories.length, totalItems },
-        {
-          metadata: {
-            durationMs: new Date(parseEndIso) - new Date(parseStartIso)
-          }
-        },
-        parseStartIso,
-        parseEndIso
-      );
-      if (parseSpan) {
-        opikClient.endSpan(parseSpan);
       }
 
       opikClient.endTrace(trace);
