@@ -192,6 +192,8 @@ export function MealPlanProvider({ children, apiUrl = USER_MANAGEMENT_URL }) {
   const [grocerySyncStatus, setGrocerySyncStatus] = useState('idle');
   const [planSyncError, setPlanSyncError] = useState(null);
   const [grocerySyncError, setGrocerySyncError] = useState(null);
+  const [syncConflict, setSyncConflict] = useState(null);
+  const dismissSyncConflict = useCallback(() => setSyncConflict(null), []);
   const [planPendingSync, setPlanPendingSync] = useState(false);
   const [groceryPendingSync, setGroceryPendingSync] = useState(false);
 
@@ -301,6 +303,11 @@ export function MealPlanProvider({ children, apiUrl = USER_MANAGEMENT_URL }) {
         setPlanPendingSync(false);
         setPlanSyncStatus('synced');
         setPlanSyncError(null);
+        setSyncConflict({
+          domain: 'plan',
+          message: 'Meal plan updated with newer changes from another session or AI agent.',
+          timestamp: Date.now(),
+        });
         return;
       }
       if (identityRef.current !== active || planUpdatedAtRef.current !== requestVersion) return;
@@ -347,6 +354,11 @@ export function MealPlanProvider({ children, apiUrl = USER_MANAGEMENT_URL }) {
         setGroceryPendingSync(false);
         setGrocerySyncStatus('synced');
         setGrocerySyncError(null);
+        setSyncConflict({
+          domain: 'grocery',
+          message: 'Grocery list updated with newer changes from another session or AI agent.',
+          timestamp: Date.now(),
+        });
         return;
       }
       if (identityRef.current !== active || groceryUpdatedAtRef.current !== requestVersion) return;
@@ -1211,6 +1223,8 @@ export function MealPlanProvider({ children, apiUrl = USER_MANAGEMENT_URL }) {
       setSyncIdentity,
       syncStatus,
       syncError,
+      syncConflict,
+      dismissSyncConflict,
       syncAvailable,
       hasPendingSync,
       isOnline,
@@ -1222,7 +1236,7 @@ export function MealPlanProvider({ children, apiUrl = USER_MANAGEMENT_URL }) {
       groceryList, isGeneratingList, listGenerationError, lastListGeneratedAt,
       setGroceryList, addCustomItem, toggleItemCompletion, editItem, deleteItem,
       clearCompletedItems, clearGroceryList, generateGroceryListStart, generateGroceryListError,
-      setSyncIdentity, syncStatus, syncError, syncAvailable, hasPendingSync, isOnline, retrySync,
+      setSyncIdentity, syncStatus, syncError, syncConflict, dismissSyncConflict, syncAvailable, hasPendingSync, isOnline, retrySync,
     ]
   );
 

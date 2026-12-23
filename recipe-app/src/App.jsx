@@ -444,6 +444,7 @@ export default function App() {
       }
     }
     if (activeRecipe?.generationTraceId && (!recipeId || recipeId === activeRecipe.id)) {
+      cookedReportedTraceRef.current = activeRecipe.generationTraceId
       reportGenerationFeedback(activeRecipe, 'recipe_cooked', { recipeId: recipeId || activeRecipe.id })
     }
     return result
@@ -500,6 +501,7 @@ export default function App() {
   // Id of the open recipe that produced savedRecipeId (a temporary ai-/clip- id
   // before saving), so a later change is only written back to that recipe.
   const savedFromIdRef = useRef(null)
+  const cookedReportedTraceRef = useRef(null)
   const [generatingName, setGeneratingName] = useState('')
   const [clippingFromYouTube, setClippingFromYouTube] = useState(false)
   const inputRef = useRef(null)
@@ -1910,6 +1912,7 @@ export default function App() {
             onArchive={recipeEditingEnabled ? doArchive : undefined}
             archiveRecipeId={storedIdForArchive(activeRecipe, saveState, savedRecipeId, savedFromIdRef.current)}
             onOpenNotes={recipeNotesEnabled ? () => setNotesOpen(true) : undefined}
+            onRecipePlanned={(plannedRecipe) => reportGenerationFeedback(plannedRecipe, 'recipe_planned', { recipeId: plannedRecipe?.id || null })}
             noteCount={recipeNotes.notes.length}
             pantryItems={usablePantryItems}
             pantryPlannerEnabled={pantryPlanningAvailable}
@@ -1919,6 +1922,10 @@ export default function App() {
               void culinaryEvents.recordEvent('recipe_cooked_completed', activeRecipe, { rating, tags })
               if (rating) void culinaryEvents.recordEvent('feedback_rating', activeRecipe, { rating })
               if (tags?.length) void culinaryEvents.recordEvent('feedback_tag', activeRecipe, { tags })
+              if (activeRecipe?.generationTraceId && cookedReportedTraceRef.current !== activeRecipe.generationTraceId) {
+                cookedReportedTraceRef.current = activeRecipe.generationTraceId
+                reportGenerationFeedback(activeRecipe, 'recipe_cooked', { recipeId: activeRecipe?.id || null })
+              }
             }}
           />
         )}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 const USER_MANAGEMENT_URL = import.meta.env.VITE_USER_MANAGEMENT_URL
 const CACHE_PREFIX = 'seasoned_recipe_notes_'
@@ -40,6 +40,12 @@ function errorMessage(error, fallback = 'Notes sync is unavailable') {
   return error instanceof Error ? error.message : fallback
 }
 
+function isOfflineError(error) {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return true
+  if (error && typeof error.status === 'number') return false
+  return error instanceof TypeError || /offline|unavailable|network|failed to fetch/i.test(String(error?.message || ''))
+}
+
 /** Newest first, matching the order the worker returns. */
 export function sortNotes(notes) {
   return [...notes].sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
@@ -53,10 +59,12 @@ export function sortNotes(notes) {
 export function useRecipeNotes(token, userId, recipeId, enabled = true, apiUrl = USER_MANAGEMENT_URL) {
   const initialNotes = useMemo(() => readCache(userId, recipeId), [userId, recipeId])
   const [notes, setNotes] = useState(initialNotes)
+  const notesRef = useRef(initialNotes)
   const [loading, setLoading] = useState(Boolean(token && userId && recipeId && enabled && apiUrl))
   const [syncError, setSyncError] = useState('')
 
   const persist = useCallback((nextNotes) => {
+    notesRef.current = nextNotes
     setNotes(nextNotes)
     writeCache(userId, recipeId, nextNotes)
   }, [userId, recipeId])
@@ -72,7 +80,11 @@ export function useRecipeNotes(token, userId, recipeId, enabled = true, apiUrl =
       },
     })
     const body = await response.json().catch(() => ({}))
-    if (!response.ok || !body.success) throw new Error(body.message || `Notes request failed: ${response.status}`)
+    if (!response.ok || !body.success) {
+      const err = new Error(body.message || `Notes request failed: ${response.status}`)
+      err.status = response.status
+      throw err
+    }
     return body
   }, [apiUrl, token])
 
@@ -124,23 +136,39 @@ export function useRecipeNotes(token, userId, recipeId, enabled = true, apiUrl =
   }, [apiUrl, enabled, persist, recipeId, refresh, request, token, userId])
 
   useEffect(() => {
-    setNotes(readCache(userId, recipeId))
+    const cached = readCache(userId, recipeId)
+    notesRef.current = cached
+    setNotes(cached)
     void refresh()
   }, [refresh, userId, recipeId])
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined
+    let lastFocusRefresh = 0
+    const refreshIfVisible = () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+      const now = Date.now()
+      if (now - lastFocusRefresh < 2000) return
+      lastFocusRefresh = now
+      void syncPendingNotes()
+    }
     const handleOnline = () => { void syncPendingNotes() }
     window.addEventListener('online', handleOnline)
-    return () => window.removeEventListener('online', handleOnline)
+    window.addEventListener('focus', refreshIfVisible)
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', refreshIfVisible)
+    return () => {
+      window.removeEventListener('online', handleOnline)
+      window.removeEventListener('focus', refreshIfVisible)
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', refreshIfVisible)
+    }
   }, [syncPendingNotes])
 
   const addNote = useCallback(async (body, recipeTitle) => {
     const text = String(body || '').trim()
     if (!text) throw new Error('A note needs some text')
     const optimistic = normalizeNote({ recipeId, recipeTitle: recipeTitle || null, body: text })
-    const previous = notes
-    persist([optimistic, ...notes])
+    const previous = notesRef.current
+    persist([optimistic, ...previous])
     if (!token || !apiUrl) return optimistic
     try {
       const saved = await request('/me/recipe-notes', {
@@ -148,21 +176,26 @@ export function useRecipeNotes(token, userId, recipeId, enabled = true, apiUrl =
         body: JSON.stringify({ recipeId, recipeTitle: recipeTitle || null, body: text }),
       })
       const note = normalizeNote(saved.data || optimistic)
-      persist([note, ...previous])
+      persist([note, ...notesRef.current.filter((existing) => existing.id !== optimistic.id)])
       setSyncError('')
       return note
     } catch (error) {
+      if (isOfflineError(error)) {
+        setSyncError(`Working offline: ${errorMessage(error)}`)
+        return optimistic
+      }
+      persist(previous)
       setSyncError(errorMessage(error))
-      return optimistic
+      throw error
     }
-  }, [apiUrl, notes, persist, recipeId, request, token])
+  }, [apiUrl, persist, recipeId, request, token])
 
   const updateNote = useCallback(async (id, body) => {
     const text = String(body || '').trim()
     if (!text) throw new Error('A note needs some text')
-    const previous = notes
-    const nextNote = normalizeNote({ ...notes.find((note) => note.id === id), body: text, id })
-    persist(notes.map((note) => note.id === id ? nextNote : note))
+    const previous = notesRef.current
+    const nextNote = normalizeNote({ ...previous.find((note) => note.id === id), body: text, id })
+    persist(previous.map((note) => note.id === id ? nextNote : note))
     if (!token || !apiUrl || String(id).startsWith('local-')) return nextNote
     try {
       const saved = await request(`/me/recipe-notes/${encodeURIComponent(id)}`, {
@@ -170,7 +203,7 @@ export function useRecipeNotes(token, userId, recipeId, enabled = true, apiUrl =
         body: JSON.stringify({ body: text }),
       })
       const note = normalizeNote(saved.data || nextNote)
-      persist(previous.map((existing) => existing.id === id ? note : existing))
+      persist(notesRef.current.map((existing) => existing.id === id ? note : existing))
       setSyncError('')
       return note
     } catch (error) {
@@ -178,11 +211,11 @@ export function useRecipeNotes(token, userId, recipeId, enabled = true, apiUrl =
       setSyncError(errorMessage(error))
       throw error
     }
-  }, [apiUrl, notes, persist, request, token])
+  }, [apiUrl, persist, request, token])
 
   const removeNote = useCallback(async (id) => {
-    const previous = notes
-    persist(notes.filter((note) => note.id !== id))
+    const previous = notesRef.current
+    persist(previous.filter((note) => note.id !== id))
     if (!token || !apiUrl || String(id).startsWith('local-')) return
     try {
       await request(`/me/recipe-notes/${encodeURIComponent(id)}`, { method: 'DELETE' })
@@ -192,7 +225,7 @@ export function useRecipeNotes(token, userId, recipeId, enabled = true, apiUrl =
       setSyncError(errorMessage(error))
       throw error
     }
-  }, [apiUrl, notes, persist, request, token])
+  }, [apiUrl, persist, request, token])
 
   return {
     notes: sortNotes(notes),

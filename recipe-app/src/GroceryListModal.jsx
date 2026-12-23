@@ -248,6 +248,8 @@ export default function GroceryListModal({
     syncStatus = 'idle',
     hasPendingSync = false,
     isOnline: contextOnline,
+    syncConflict = null,
+    dismissSyncConflict,
   } = useMealPlan() || {}
   const isOnline = typeof contextOnline === 'boolean'
     ? contextOnline
@@ -547,6 +549,16 @@ export default function GroceryListModal({
         {isOnline && syncStatus === 'syncing' && (
           <div className="grocery-offline-banner grocery-offline-banner--syncing" role="status">
             Syncing grocery list changes…
+          </div>
+        )}
+        {syncConflict && (
+          <div className="grocery-offline-banner" role="status" aria-live="polite">
+            <span>{syncConflict.message}</span>
+            {dismissSyncConflict && (
+              <button type="button" className="btn-dismiss-notice" onClick={dismissSyncConflict} aria-label="Dismiss sync notice">
+                Dismiss
+              </button>
+            )}
           </div>
         )}
         {exportNotice && (

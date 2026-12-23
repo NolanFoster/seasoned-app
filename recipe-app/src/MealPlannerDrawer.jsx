@@ -239,6 +239,8 @@ export default function MealPlannerDrawer({
     syncStatus = 'idle',
     hasPendingSync = false,
     isOnline: contextOnline,
+    syncConflict = null,
+    dismissSyncConflict,
   } = useMealPlan() || {}
   const isOnline = typeof contextOnline === 'boolean'
     ? contextOnline
@@ -481,6 +483,16 @@ export default function MealPlannerDrawer({
               {!isOnline
                 ? 'Offline · Meal plan and grocery changes are saved locally and will sync when online.'
                 : 'Sync pending · Changes are saved locally.'}
+            </div>
+          )}
+          {syncConflict && (
+            <div className="drawer-offline-banner" role="status" aria-live="polite">
+              <span>{syncConflict.message}</span>
+              {dismissSyncConflict && (
+                <button type="button" className="btn-dismiss-notice" onClick={dismissSyncConflict} aria-label="Dismiss sync notice">
+                  Dismiss
+                </button>
+              )}
             </div>
           )}
           {pantryPlannerEnabled && expiringPantryItems.length > 0 && (

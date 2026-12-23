@@ -201,7 +201,7 @@ describe('useRecipeNotes', () => {
     render(<LocalHarness />)
     await waitFor(() => expect(global.fetch).toHaveBeenCalled())
 
-    global.fetch.mockRejectedValue(new Error('should not be called'))
+    global.fetch.mockRejectedValue(new Error('offline'))
     fireEvent.click(screen.getByRole('button', { name: 'Add' }))
     await waitFor(() => expect(screen.getByTestId('bodies')).toHaveTextContent('Local note'))
 
@@ -235,5 +235,43 @@ describe('useRecipeNotes', () => {
     window.dispatchEvent(new Event('online'));
     await waitFor(() => expect(global.fetch).toHaveBeenCalledWith('https://test-user.example.com/me/recipe-notes', expect.objectContaining({ method: 'POST' })));
     Object.defineProperty(window.navigator, 'onLine', { value: true, configurable: true });
+  });
+
+  test('refreshes notes on window focus when visible and debounces rapid focus', async () => {
+    render(<NotesHarness />);
+    await waitFor(() => expect(screen.getByTestId('bodies')).toHaveTextContent('Doubled the garlic.'));
+    const callsAfterMount = global.fetch.mock.calls.length;
+
+    window.dispatchEvent(new Event('focus'));
+    await waitFor(() => expect(global.fetch.mock.calls.length).toBeGreaterThan(callsAfterMount));
+
+    const callsAfterFocus = global.fetch.mock.calls.length;
+    window.dispatchEvent(new Event('focus'));
+    expect(global.fetch.mock.calls.length).toBe(callsAfterFocus);
+  });
+
+  test('rolls back optimistic note and sets syncError on non-offline server error', async () => {
+    global.fetch.mockImplementation((url, options = {}) => {
+      if (options.method === 'POST') {
+        return Promise.resolve({
+          ok: false,
+          status: 500,
+          json: () => Promise.resolve({ success: false, message: 'Server failed' }),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ success: true, data: [listedNote] }),
+      });
+    });
+
+    render(<NotesHarness />);
+    await waitFor(() => expect(screen.getByTestId('bodies')).toHaveTextContent('Doubled the garlic.'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(screen.getByTestId('error')).toHaveTextContent('Server failed'));
+    expect(screen.getByTestId('bodies')).toHaveTextContent('Doubled the garlic.');
+    expect(screen.getByTestId('bodies')).not.toHaveTextContent('New note');
   });
 });
