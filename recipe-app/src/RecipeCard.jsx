@@ -35,6 +35,7 @@ export default function RecipeCard({
   onArchive,
   archiveRecipeId,
   onOpenNotes,
+  onRecipePlanned,
   noteCount = 0,
   pantryItems = [],
   pantryPlannerEnabled = false,
@@ -237,6 +238,7 @@ export default function RecipeCard({
     } else {
       try {
         mealPlanContext.addMeal(dateString, mealType, recipe)
+        onRecipePlanned?.(recipe)
         setPlannerFeedback('success')
       } catch {
         setPlannerFeedback('error')
