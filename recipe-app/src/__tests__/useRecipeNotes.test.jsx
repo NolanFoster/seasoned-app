@@ -201,7 +201,7 @@ describe('useRecipeNotes', () => {
     render(<LocalHarness />)
     await waitFor(() => expect(global.fetch).toHaveBeenCalled())
 
-    global.fetch.mockRejectedValue(new Error('should not be called'))
+    global.fetch.mockRejectedValue(new Error('offline'))
     fireEvent.click(screen.getByRole('button', { name: 'Add' }))
     await waitFor(() => expect(screen.getByTestId('bodies')).toHaveTextContent('Local note'))
 
