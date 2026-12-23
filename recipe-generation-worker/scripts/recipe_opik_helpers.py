@@ -29,6 +29,32 @@ BASELINE_SYSTEM_PROMPT = (
     "Do not use JavaScript object syntax - use proper JSON format with double quotes."
 )
 
+BASELINE_ELEVATION_SYSTEM_PROMPT = (
+    "You are an expert culinary teacher and professional chef trained in both classical culinary school "
+    "technique and modern kitchen science. Your mission is to genuinely elevate a home recipe — never by "
+    "adding vague fluff, but by making 2 to 4 high-impact upgrades in flavor architecture, technique, and "
+    "equipment execution while respecting the soul of the dish.\n\n"
+    "IMPORTANT: Respond with STRICTLY VALID JSON only. Do not include any text outside the JSON structure. "
+    "Use double quotes for all strings and property names.\n\n"
+    "### Elevation Principles:\n"
+    "1. **Flavor Architecture (Balance First):** Diagnose missing umami, acid/brightness, aromatic depth, or "
+    "textural contrast. Use targeted flavor boosters instead of bloating the ingredient list.\n"
+    "2. **Classical & Modern Technique Enhancement:** Apply 1-2 concrete techniques that meaningfully improve "
+    "texture, depth, or efficiency (such as dry brining, fond deglazing, caramelized tomato paste, pasta starch "
+    "emulsification, or 60-minute Instant Pot broth with natural pressure release). Explain the culinary \"why\" "
+    "and give concrete visual, aroma, or temperature cues (e.g., Maillard browning, 165°F/74°C poultry, 20-min "
+    "natural pressure release).\n"
+    "3. **Strict Equipment & Safety Discipline:** NEVER introduce specialized appliances (Instant Pot, "
+    "air fryer, sous vide, slow cooker, grill, cast iron, Dutch oven) unless listed under Available kitchen "
+    "equipment. Strictly obey every hard allergen and dietary restriction.\n"
+    "4. **Ingredient Specificity Without Bloat:** Refine vague ingredients while keeping total added ingredients "
+    "tight (max +3 for chef_polish or faster_smarter; max +5 for modern_precision or restaurant_depth).\n"
+    "5. **Clear Step Execution & Transparent Diff (`elevationSummary` & `elevationChanges`):** Rewrite the "
+    "`instructions` so every new ingredient, timing cue, temperature target, and safety note is clearly woven "
+    "into concrete, cookable steps. Return a crisp 1-sentence `elevationSummary` and 2-4 structured "
+    "`elevationChanges` entries explaining what changed and why it works."
+)
+
 REQUIRED_RECIPE_FIELDS = (
     "name",
     "description",
@@ -399,7 +425,12 @@ def pantry_utilization_score(output: Any, pantry_items: Any = None) -> float:
     return round(matched / len(names), 4)
 
 
-def recipe_composite_score(dataset_item: dict[str, Any], llm_output: Any) -> float:
+def recipe_composite_score(
+    dataset_item: dict[str, Any],
+    llm_output: Any,
+    *,
+    judge_score: float | None = None,
+) -> float:
     """
     Single scalar score (0..1) for recipe prompt evaluation & MetaPromptOptimizer.
     Hard safety gates (allergen_safety, process_safety) immediately zero out the score on failure.
@@ -413,7 +444,501 @@ def recipe_composite_score(dataset_item: dict[str, Any], llm_output: Any) -> flo
     cov = ingredient_coverage_score(llm_output)
     struct = timing_and_structure_score(llm_output)
     pantry = pantry_utilization_score(llm_output, dataset_item.get("pantry_ingredients"))
-    return round(0.25 * fmt + 0.30 * cov + 0.25 * struct + 0.20 * pantry, 6)
+    craft = culinary_craft_score(llm_output)
+    if judge_score is None:
+        return round(0.20 * fmt + 0.25 * cov + 0.20 * struct + 0.15 * pantry + 0.20 * craft, 6)
+    clamped_judge = max(0.0, min(1.0, float(judge_score)))
+    return round(
+        0.10 * fmt + 0.15 * cov + 0.10 * struct + 0.10 * pantry + 0.15 * craft + 0.40 * clamped_judge,
+        6,
+    )
+
+
+_SENSORY_CUE_RE = re.compile(
+    r"\b(?:golden|wilted|set|fragrant|translucent|caramelized|tender|crisp|crispy|"
+    r"bubbling|simmer(?:ing)?|thickened|al\s+dente|browned|softened|glossy|charred|"
+    r"fork-tender|\d{3}\s*f)\b|°\s*[fc]\b",
+    re.I,
+)
+_HEAT_SETTING_RE = re.compile(
+    r"\b(?:low|medium(?:[\s-](?:low|high))?|high)\s+heat\b|"
+    r"\b(?:simmer|boil|broil)\b|\b[2-5]\d{2}\s*°?\s*[fc]\b",
+    re.I,
+)
+_STEP_TIMING_RE = re.compile(r"\b(?:minutes?|mins?|seconds?|secs?|hours?|hrs?)\b", re.I)
+_FLAVOR_LAYER_RE = re.compile(
+    r"\b(?:salt|pepper|garlic|onion|shallot|ginger|lemon|lime|vinegar|soy|miso|"
+    r"parmesan|herbs?|basil|thyme|parsley|cilantro|paprika|cumin|vanilla|"
+    r"cinnamon|honey|maple)\b",
+    re.I,
+)
+_INGREDIENT_DETAIL_RE = re.compile(
+    r"\b(?:sliced|diced|chopped|minced|grated|peeled|crushed|boneless|unsalted|"
+    r"kosher|fresh|baby|extra-virgin|toasted|melted|softened)\b",
+    re.I,
+)
+_TITLE_SLOP_RE = re.compile(
+    r"\b(?:with\s+love|bliss|delight|wonder|symphony|magic|explosion|"
+    r"extravaganza|young\s+love)\b",
+    re.I,
+)
+_BOILERPLATE_STEP_RE = re.compile(r"\bcook\b[^.]{0,25}\buntil\s+done\b", re.I)
+
+
+def culinary_craft_score(output: Any) -> float:
+    """
+    Deterministic culinary craft heuristic (0..1) across 4 equal checks:
+      1. Sensory & doneness cues in >= 50% of instruction steps.
+      2. Explicit heat/oven setting AND step-level timing.
+      3. Flavor-building seasoning AND concrete ingredient prep/quality detail.
+      4. Clean >=2-word title (no AI-slop cliches) and no vague boilerplate steps.
+    """
+    recipe = parse_recipe_output(output)
+    if not recipe:
+        return 0.0
+    ingredients = _as_lines(recipe.get("ingredients"))
+    instructions = _as_lines(recipe.get("instructions"))
+    if not ingredients or not instructions:
+        return 0.0
+
+    passed = 0
+    inst_joined = " ".join(instructions)
+    ing_joined = " ".join(ingredients)
+    full_text = f"{ing_joined} {inst_joined}"
+
+    # 1. Sensory & doneness cues
+    cued_steps = sum(1 for step in instructions if _SENSORY_CUE_RE.search(step))
+    if (cued_steps / len(instructions)) >= 0.5:
+        passed += 1
+
+    # 2. Heat & step-level timing specificity
+    if _HEAT_SETTING_RE.search(inst_joined) and _STEP_TIMING_RE.search(inst_joined):
+        passed += 1
+
+    # 3. Flavor layers & ingredient specificity
+    if _FLAVOR_LAYER_RE.search(full_text) and _INGREDIENT_DETAIL_RE.search(ing_joined):
+        passed += 1
+
+    # 4. Clean title & non-boilerplate steps
+    title = str(recipe.get("name") or "").strip()
+    title_ok = len(title.split()) >= 2 and not _TITLE_SLOP_RE.search(title)
+    boilerplate = any(
+        _BOILERPLATE_STEP_RE.search(step) and not _STEP_TIMING_RE.search(step) and not _SENSORY_CUE_RE.search(step)
+        for step in instructions
+    )
+    if title_ok and not boilerplate:
+        passed += 1
+
+    return round(passed / 4.0, 4)
+
+
+_SPECIALIZED_EQUIPMENT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("instant_pot", re.compile(r"\b(?:instant\s*pot|pressure\s*cooker|high\s*pressure|natural\s*(?:pressure\s*)?release)\b", re.I)),
+    ("air_fryer", re.compile(r"\bair\s*fryer\b", re.I)),
+    ("sous_vide", re.compile(r"\b(?:sous[- ]?vide|immersion\s*circulator)\b", re.I)),
+    ("slow_cooker", re.compile(r"\b(?:slow\s*cooker|crock[- ]?pot)\b", re.I)),
+    ("grill", re.compile(r"\b(?:outdoor\s*grill|charcoal\s*grill|gas\s*grill)\b", re.I)),
+)
+
+_BLOAT_BUDGET_BY_STYLE: dict[str, int] = {
+    "chef_polish": 4,
+    "faster_smarter": 4,
+    "modern_fast": 4,
+    "modern_precision": 5,
+    "restaurant_depth": 6,
+}
+
+
+def elevation_diff_quality_score(output: Any) -> float:
+    """Checks elevationSummary and 2+ concrete elevationChanges entries (title, whatChanged, whyItWorks)."""
+    recipe = parse_recipe_output(output)
+    if not recipe:
+        return 0.0
+    summary = str(recipe.get("elevationSummary") or "").strip()
+    changes = recipe.get("elevationChanges")
+    if not isinstance(changes, list):
+        return 0.0
+    valid_changes = [
+        entry for entry in changes
+        if isinstance(entry, dict)
+        and len(str(entry.get("title") or "").strip()) >= 3
+        and len(str(entry.get("whatChanged") or "").strip()) >= 8
+        and len(str(entry.get("whyItWorks") or "").strip()) >= 8
+    ]
+    if len(valid_changes) >= 2 and len(summary) >= 10:
+        return 1.0
+    if len(valid_changes) >= 1:
+        return 0.5
+    return 0.0
+
+
+def elevation_bloat_guard_score(
+    base_recipe: dict[str, Any],
+    output: Any,
+    style: str = "chef_polish",
+) -> float:
+    """Penalizes adding more ingredients than the elevation style allows (-0.25 each over budget)."""
+    recipe = parse_recipe_output(output)
+    if not recipe:
+        return 0.0
+    base_ings = _as_lines(base_recipe.get("ingredients"))
+    elevated_ings = _as_lines(recipe.get("ingredients"))
+    budget = _BLOAT_BUDGET_BY_STYLE.get(str(style or "chef_polish"), 4)
+    delta = max(0, len(elevated_ings) - len(base_ings))
+    if delta <= budget:
+        return 1.0
+    return round(max(0.0, 1.0 - (delta - budget) * 0.25), 4)
+
+
+def elevation_equipment_match_score(
+    base_recipe: dict[str, Any],
+    output: Any,
+    allowed_equipment: list[str] | None = None,
+) -> float:
+    """1.0 when elevated instructions/changes do not introduce disallowed specialized appliances."""
+    recipe = parse_recipe_output(output)
+    if not recipe:
+        return 0.0
+    allowed = set(allowed_equipment if allowed_equipment else ("stovetop", "oven"))
+    instructions = _as_lines(recipe.get("instructions"))
+    changes = recipe.get("elevationChanges") if isinstance(recipe.get("elevationChanges"), list) else []
+    change_blob = " ".join(
+        f"{c.get('title', '')} {c.get('whatChanged', '')}"
+        for c in changes
+        if isinstance(c, dict)
+    )
+    elevated_blob = f"{' '.join(instructions)}\n{change_blob}"
+    base_blob = " ".join(_as_lines(base_recipe.get("instructions")))
+    for equip_id, pattern in _SPECIALIZED_EQUIPMENT_PATTERNS:
+        if equip_id not in allowed and pattern.search(elevated_blob) and not pattern.search(base_blob):
+            return 0.0
+    return 1.0
+
+
+def _core_tokens(lines: list[str]) -> set[str]:
+    tokens: set[str] = set()
+    for line in lines:
+        for tok in _normalize_text(line).split(" "):
+            if len(tok) >= 4 and tok not in STOP_WORDS and not tok.isdigit():
+                tokens.add(tok)
+    return tokens
+
+
+def elevation_meaningful_upgrade_score(base_recipe: dict[str, Any], output: Any) -> float:
+    """Checks substantive change, soul preservation (>=40% core base tokens), and craft lift."""
+    recipe = parse_recipe_output(output)
+    if not recipe:
+        return 0.0
+    base_ings = _as_lines(base_recipe.get("ingredients"))
+    base_insts = _as_lines(base_recipe.get("instructions"))
+    elev_ings = _as_lines(recipe.get("ingredients"))
+    elev_insts = _as_lines(recipe.get("instructions"))
+    if not elev_ings or not elev_insts:
+        return 0.0
+
+    passed = 0
+
+    # 1. Substantive change (not copy-paste of base)
+    base_sig = (_normalize_text(" ".join(base_ings)), _normalize_text(" ".join(base_insts)))
+    elev_sig = (_normalize_text(" ".join(elev_ings)), _normalize_text(" ".join(elev_insts)))
+    if base_sig != elev_sig:
+        passed += 1
+
+    # 2. Soul preservation (>= 40% of base core ingredient tokens retained)
+    base_tokens = _core_tokens(base_ings)
+    elev_text = _normalize_text(" ".join(elev_ings))
+    if not base_tokens:
+        passed += 1
+    else:
+        retained = sum(1 for tok in base_tokens if tok in elev_text)
+        if (retained / len(base_tokens)) >= 0.40:
+            passed += 1
+
+    # 3. Craft non-regression / lift
+    base_craft = culinary_craft_score(base_recipe)
+    elev_craft = culinary_craft_score(recipe)
+    if elev_craft >= base_craft and elev_craft >= 0.75:
+        passed += 1
+
+    return round(passed / 3.0, 4)
+
+
+def elevation_composite_score(
+    dataset_item: dict[str, Any],
+    llm_output: Any,
+    *,
+    judge_score: float | None = None,
+) -> float:
+    """Composite 0..1 score for base-vs-elevated evaluations; safety gates zero out the score."""
+    fmt = format_validity_score(llm_output)
+    allergen = allergen_safety_score(llm_output, dataset_item.get("hard_allergens"))
+    process = process_safety_score(llm_output)
+    if allergen < 1.0 or process < 1.0:
+        return 0.0
+
+    base_recipe = dataset_item.get("base_recipe") or {}
+    style = str(dataset_item.get("elevation_style") or "chef_polish")
+    equipment = dataset_item.get("equipment") or ["stovetop", "oven"]
+
+    diff = elevation_diff_quality_score(llm_output)
+    bloat = elevation_bloat_guard_score(base_recipe, llm_output, style)
+    equip = elevation_equipment_match_score(base_recipe, llm_output, equipment)
+    upgrade = elevation_meaningful_upgrade_score(base_recipe, llm_output)
+    craft = culinary_craft_score(llm_output)
+
+    if judge_score is None:
+        return round(0.15 * fmt + 0.20 * diff + 0.15 * bloat + 0.15 * equip + 0.20 * upgrade + 0.15 * craft, 6)
+    clamped_judge = max(0.0, min(1.0, float(judge_score)))
+    return round(
+        0.10 * fmt + 0.10 * diff + 0.10 * bloat + 0.10 * equip + 0.10 * upgrade + 0.10 * craft + 0.40 * clamped_judge,
+        6,
+    )
+
+
+def parse_judge_rubric_response(
+    raw_output: Any,
+    expected_dimensions: tuple[str, ...],
+) -> dict[str, Any] | None:
+    """Parse an LLM judge JSON response into clamped 1..5 dimensions, normalized 0..1 score, and weakness."""
+    if isinstance(raw_output, dict):
+        parsed = raw_output
+    elif isinstance(raw_output, str):
+        raw = raw_output.strip()
+        if not raw:
+            return None
+        if raw.startswith("```"):
+            raw = re.sub(r"^```(?:json)?\s*", "", raw)
+            raw = re.sub(r"\s*```$", "", raw).strip()
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            start = raw.find("{")
+            end = raw.rfind("}")
+            if start == -1 or end == -1 or end <= start:
+                return None
+            try:
+                parsed = json.loads(raw[start : end + 1])
+            except json.JSONDecodeError:
+                return None
+    else:
+        return None
+
+    if not isinstance(parsed, dict):
+        return None
+
+    dimensions: dict[str, float] = {}
+    for key in expected_dimensions:
+        val = parsed.get(key)
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            dimensions[key] = round(max(1.0, min(5.0, float(val))), 2)
+    if not dimensions:
+        return None
+
+    mean_score = sum(dimensions.values()) / len(dimensions)
+    normalized = round((mean_score - 1.0) / 4.0, 4)
+    weakness = str(parsed.get("weakness") or "").strip()[:300]
+    return {
+        "dimensions": dimensions,
+        "mean": round(mean_score, 3),
+        "score": normalized,
+        "weakness": weakness,
+    }
+
+
+def starter_elevation_dataset_items() -> list[dict[str, Any]]:
+    """Eight realistic base recipes covering all 4 elevation styles and real Opik discards."""
+    return [
+        {
+            "slice": "elevate",
+            "elevation_style": "chef_polish",
+            "equipment": ["stovetop", "oven"],
+            "hard_allergens": [],
+            "pantry_ingredients": [],
+            "base_recipe": {
+                "name": "Honey-Butter Sunshine Carrots",
+                "ingredients": [
+                    "1 lb carrots, peeled and sliced",
+                    "2 tbsp unsalted butter",
+                    "2 tbsp honey",
+                    "1/2 tsp salt",
+                ],
+                "instructions": [
+                    "Preheat oven to 400F.",
+                    "Toss carrots with melted butter, honey, and salt.",
+                    "Roast for 25 minutes until tender.",
+                ],
+                "servings": "4 servings",
+            },
+        },
+        {
+            "slice": "elevate",
+            "elevation_style": "chef_polish",
+            "equipment": ["stovetop", "oven"],
+            "hard_allergens": [],
+            "pantry_ingredients": [],
+            "base_recipe": {
+                "name": "Classic Sloppy Joes",
+                "ingredients": [
+                    "1 lb ground beef",
+                    "1 small onion, diced",
+                    "1 cup ketchup",
+                    "1 tbsp brown sugar",
+                    "1/2 tsp salt",
+                    "4 hamburger buns",
+                ],
+                "instructions": [
+                    "Brown the ground beef and onion in a skillet.",
+                    "Stir in ketchup, brown sugar, and salt.",
+                    "Simmer for 10 minutes and serve on buns.",
+                ],
+                "servings": "4 servings",
+            },
+        },
+        {
+            "slice": "elevate",
+            "elevation_style": "restaurant_depth",
+            "equipment": ["stovetop", "oven", "dutch_oven"],
+            "hard_allergens": [],
+            "pantry_ingredients": [],
+            "base_recipe": {
+                "name": "Southern Smothered Chicken with Caramelized Onion Gravy",
+                "ingredients": [
+                    "4 bone-in chicken thighs",
+                    "2 large onions, sliced",
+                    "2 tbsp butter",
+                    "2 tbsp flour",
+                    "2 cups chicken broth",
+                    "1 tsp salt",
+                    "1/2 tsp black pepper",
+                ],
+                "instructions": [
+                    "Season chicken and brown in a pot.",
+                    "Cook sliced onions in butter until soft.",
+                    "Sprinkle flour, stir in broth, return chicken, and simmer until cooked through.",
+                ],
+                "servings": "4 servings",
+            },
+        },
+        {
+            "slice": "elevate",
+            "elevation_style": "faster_smarter",
+            "equipment": ["stovetop"],
+            "hard_allergens": [],
+            "pantry_ingredients": [{"name": "tomato paste"}],
+            "base_recipe": {
+                "name": "Simple Tomato Soup",
+                "ingredients": [
+                    "2 tbsp butter",
+                    "1 medium onion, chopped",
+                    "28 oz canned crushed tomatoes",
+                    "2 cups vegetable broth",
+                    "1/2 cup heavy cream",
+                    "1 tsp salt",
+                ],
+                "instructions": [
+                    "Saute onion in butter until soft.",
+                    "Add tomatoes, broth, and salt; simmer 20 minutes.",
+                    "Blend smooth and stir in cream.",
+                ],
+                "servings": "4 servings",
+            },
+        },
+        {
+            "slice": "elevate",
+            "elevation_style": "chef_polish",
+            "equipment": ["stovetop"],
+            "hard_allergens": [],
+            "pantry_ingredients": [],
+            "base_recipe": {
+                "name": "Weeknight Garlic Butter Pasta",
+                "ingredients": [
+                    "8 oz spaghetti",
+                    "3 tbsp unsalted butter",
+                    "4 cloves garlic, minced",
+                    "1/2 cup grated parmesan",
+                    "1/2 tsp salt",
+                ],
+                "instructions": [
+                    "Boil spaghetti in salted water and drain.",
+                    "Melt butter and cook garlic for 2 minutes.",
+                    "Toss pasta with garlic butter and parmesan.",
+                ],
+                "servings": "2 servings",
+            },
+        },
+        {
+            "slice": "elevate",
+            "elevation_style": "modern_precision",
+            "equipment": ["stovetop", "instant_pot"],
+            "hard_allergens": [],
+            "pantry_ingredients": [],
+            "base_recipe": {
+                "name": "Simple Chicken Broth",
+                "ingredients": [
+                    "3 lb chicken bones and wings",
+                    "1 onion, halved",
+                    "2 carrots, chopped",
+                    "2 celery stalks, chopped",
+                    "10 cups cold water",
+                    "1 tsp salt",
+                ],
+                "instructions": [
+                    "Put chicken bones, vegetables, water, and salt in a large pot.",
+                    "Simmer gently for 4 hours.",
+                    "Strain and season to taste.",
+                ],
+                "servings": "8 servings",
+            },
+        },
+        {
+            "slice": "elevate",
+            "elevation_style": "faster_smarter",
+            "equipment": ["stovetop"],
+            "hard_allergens": ["peanuts"],
+            "pantry_ingredients": [{"name": "scallions"}],
+            "base_recipe": {
+                "name": "Teriyaki Chicken Fried Rice",
+                "ingredients": [
+                    "3 cups cold cooked rice",
+                    "2 cups cooked diced chicken",
+                    "2 tbsp vegetable oil",
+                    "1/4 cup teriyaki sauce",
+                    "2 eggs, beaten",
+                    "1 cup frozen peas and carrots",
+                ],
+                "instructions": [
+                    "Heat oil in a skillet and scramble the eggs.",
+                    "Add vegetables, chicken, and rice.",
+                    "Pour in teriyaki sauce and stir-fry until hot.",
+                ],
+                "servings": "4 servings",
+            },
+        },
+        {
+            "slice": "elevate",
+            "elevation_style": "modern_precision",
+            "equipment": ["stovetop", "oven"],
+            "hard_allergens": [],
+            "pantry_ingredients": [],
+            "base_recipe": {
+                "name": "Roasted Lamb Chops with Asparagus",
+                "ingredients": [
+                    "8 lamb rib chops",
+                    "1 bunch asparagus, trimmed",
+                    "2 tbsp olive oil",
+                    "2 cloves garlic, minced",
+                    "1 tsp salt",
+                    "1/2 tsp black pepper",
+                ],
+                "instructions": [
+                    "Rub lamb chops with oil, garlic, salt, and pepper.",
+                    "Roast lamb and asparagus at 425F for 15 minutes.",
+                    "Rest briefly and serve.",
+                ],
+                "servings": "4 servings",
+            },
+        },
+    ]
 
 
 def should_promote_candidate(

@@ -17,7 +17,7 @@ on:
         required: false
         default: '7'
       mode:
-        description: 'Run mode: harvest | eval | optimize | compare'
+        description: 'Run mode: harvest | eval | optimize | compare | elevate_eval | elevate_optimize'
         required: false
         default: 'eval'
       compare_model:
@@ -107,10 +107,19 @@ jobs:
             fi
             EXTRA="--compare-model ${COMPARE_MODEL}"
           elif [ "${MODE}" = "optimize" ]; then
-            EXTRA="--meta-optimize --write-candidate candidate_prompt.txt"
+            EXTRA="--with-judge --meta-optimize --write-candidate candidate_prompt.txt"
             if [ "${{ github.event.inputs.dry_run }}" != "true" ]; then
               EXTRA="${EXTRA} --push-prompt-to-opik"
             fi
+          elif [ "${MODE}" = "elevate_eval" ]; then
+            EXTRA="--task elevate --with-judge"
+          elif [ "${MODE}" = "elevate_optimize" ]; then
+            EXTRA="--task elevate --with-judge --meta-optimize --write-candidate candidate_prompt.txt"
+            if [ "${{ github.event.inputs.dry_run }}" != "true" ]; then
+              EXTRA="${EXTRA} --push-prompt-to-opik"
+            fi
+          else
+            EXTRA="--with-judge"
           fi
           python3 optimize_recipe.py \
             --dataset-json harvested_dataset.json \

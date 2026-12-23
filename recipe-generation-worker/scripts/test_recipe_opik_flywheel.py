@@ -15,12 +15,20 @@ from recipe_opik_helpers import (
     allergen_safety_score,
     allergen_violations,
     build_model_comparison,
+    culinary_craft_score,
+    elevation_bloat_guard_score,
+    elevation_composite_score,
+    elevation_diff_quality_score,
+    elevation_equipment_match_score,
+    elevation_meaningful_upgrade_score,
     format_validity_score,
     ingredient_coverage_score,
     pantry_utilization_score,
+    parse_judge_rubric_response,
     process_safety_score,
     recipe_composite_score,
     should_promote_candidate,
+    starter_elevation_dataset_items,
     starter_recipe_dataset_items,
     timing_and_structure_score,
 )
@@ -308,6 +316,123 @@ class AllergenCheckTests(unittest.TestCase):
 
     def test_unparseable_output_fails_the_gate(self):
         self.assertEqual(allergen_safety_score("not json", ["peanuts"]), 0.0)
+
+
+class CulinaryRubricAndElevationTests(unittest.TestCase):
+    def test_culinary_craft_scores_good_high_and_slop_low(self):
+        self.assertEqual(culinary_craft_score(GOOD_RECIPE), 1.0)
+        slop = {
+            "name": "Magic Chicken Bliss",
+            "description": "Nice chicken.",
+            "ingredients": ["1 lb chicken", "1 tbsp oil"],
+            "instructions": ["Cook chicken until done.", "Put it on a plate."],
+            "prepTime": "5 minutes",
+            "cookTime": "15 minutes",
+            "totalTime": "20 minutes",
+            "servings": "2",
+            "difficulty": "Easy",
+        }
+        self.assertLessEqual(culinary_craft_score(slop), 0.5)
+
+    def test_judge_score_weights_composite_while_safety_still_zeros(self):
+        clean_low_appeal = recipe_composite_score({}, GOOD_RECIPE, judge_score=0.5)
+        clean_high_appeal = recipe_composite_score({}, GOOD_RECIPE, judge_score=1.0)
+        self.assertLess(clean_low_appeal, 0.85)
+        self.assertEqual(clean_high_appeal, 1.0)
+
+        unsafe = dict(GOOD_RECIPE, ingredients=[*GOOD_RECIPE["ingredients"], "2 tbsp peanut butter"])
+        self.assertEqual(recipe_composite_score({"hard_allergens": ["peanuts"]}, unsafe, judge_score=1.0), 0.0)
+
+    def test_elevation_scorers_and_composite(self):
+        base = {
+            "name": "Honey-Butter Sunshine Carrots",
+            "ingredients": ["1 lb carrots, peeled and sliced", "2 tbsp unsalted butter", "2 tbsp honey", "1/2 tsp salt"],
+            "instructions": ["Preheat oven to 400F.", "Toss carrots with butter and honey.", "Roast 25 minutes."],
+            "servings": "4 servings",
+        }
+        good_elevated = {
+            "name": "Brown-Butter Citrus Roasted Carrots",
+            "description": "Nutty browned butter carrots finished with lemon zest and flaky salt.",
+            "ingredients": [
+                "1 lb carrots, peeled and sliced diagonally",
+                "2 tbsp unsalted butter",
+                "2 tbsp honey",
+                "1/2 tsp kosher salt",
+                "1 tsp fresh lemon zest",
+                "1/4 tsp smoked paprika",
+            ],
+            "instructions": [
+                "Preheat oven to 425F and heat butter in a skillet over medium heat for 4 minutes until golden and fragrant.",
+                "Toss carrots with browned butter, honey, smoked paprika, and kosher salt.",
+                "Roast for 22 minutes until tender and caramelized at the edges, then finish with fresh lemon zest.",
+            ],
+            "prepTime": "10 minutes",
+            "cookTime": "25 minutes",
+            "totalTime": "35 minutes",
+            "servings": "4 servings",
+            "difficulty": "Easy",
+            "elevationSummary": "Browned the butter and added smoked paprika plus lemon zest to balance sweetness.",
+            "elevationChanges": [
+                {
+                    "category": "technique",
+                    "title": "Brown the butter",
+                    "whatChanged": "Cooked butter until golden and nutty before tossing carrots.",
+                    "whyItWorks": "Toasted milk solids add savory depth that offsets honey.",
+                },
+                {
+                    "category": "flavor_pairing",
+                    "title": "Citrus finishing acid",
+                    "whatChanged": "Finished off-heat with fresh lemon zest.",
+                    "whyItWorks": "Bright acidity lifts the caramelized sugars.",
+                },
+            ],
+        }
+        item = {"base_recipe": base, "elevation_style": "chef_polish", "equipment": ["stovetop", "oven"], "hard_allergens": []}
+        self.assertEqual(elevation_diff_quality_score(good_elevated), 1.0)
+        self.assertEqual(elevation_bloat_guard_score(base, good_elevated, "chef_polish"), 1.0)
+        self.assertEqual(elevation_equipment_match_score(base, good_elevated, ["stovetop", "oven"]), 1.0)
+        self.assertEqual(elevation_meaningful_upgrade_score(base, good_elevated), 1.0)
+        self.assertEqual(elevation_composite_score(item, good_elevated, judge_score=1.0), 1.0)
+
+        # Bloated + disallowed Instant Pot
+        bad_elevated = dict(
+            good_elevated,
+            ingredients=[*good_elevated["ingredients"], "a", "b", "c", "d", "e", "f"],
+            instructions=["Cook in an Instant Pot on high pressure for 10 minutes."],
+        )
+        self.assertLess(elevation_bloat_guard_score(base, bad_elevated, "chef_polish"), 1.0)
+        self.assertEqual(elevation_equipment_match_score(base, bad_elevated, ["stovetop", "oven"]), 0.0)
+
+        # Copy-paste no-op
+        copy_paste = dict(base, description="Same.", prepTime="5m", cookTime="25m", totalTime="30m", difficulty="Easy")
+        self.assertLess(elevation_meaningful_upgrade_score(base, copy_paste), 1.0)
+
+        # Allergen violation zeros composite even with perfect judge score
+        peanut_item = {**item, "hard_allergens": ["peanuts"]}
+        peanut_elevated = dict(good_elevated, ingredients=[*good_elevated["ingredients"], "2 tbsp peanut oil"])
+        self.assertEqual(elevation_composite_score(peanut_item, peanut_elevated, judge_score=1.0), 0.0)
+
+    def test_parse_judge_rubric_response(self):
+        dims = ("flavor_depth", "technique_clarity", "home_cook_appeal", "constraint_fidelity")
+        fenced = '```json\n{"flavor_depth": 4, "technique_clarity": 3, "home_cook_appeal": 9, "constraint_fidelity": 0, "weakness": "Under-seasoned sauce"}\n```'
+        parsed = parse_judge_rubric_response(fenced, dims)
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed["dimensions"]["home_cook_appeal"], 5.0)
+        self.assertEqual(parsed["dimensions"]["constraint_fidelity"], 1.0)
+        self.assertEqual(parsed["weakness"], "Under-seasoned sauce")
+        # Mean of (4, 3, 5, 1) = 3.25 -> (3.25 - 1) / 4 = 0.5625
+        self.assertEqual(parsed["score"], 0.5625)
+        self.assertIsNone(parse_judge_rubric_response("not json at all", dims))
+
+    def test_starter_elevation_dataset_covers_all_4_styles(self):
+        items = starter_elevation_dataset_items()
+        styles = {item["elevation_style"] for item in items}
+        self.assertGreaterEqual(len(items), 8)
+        self.assertEqual(styles, {"chef_polish", "faster_smarter", "modern_precision", "restaurant_depth"})
+        for item in items:
+            self.assertIn("base_recipe", item)
+            self.assertTrue(item["base_recipe"].get("ingredients"))
+            self.assertTrue(item["base_recipe"].get("instructions"))
 
 
 if __name__ == "__main__":
