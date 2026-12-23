@@ -9,8 +9,9 @@ import {
   pairSideToRecipeObject
 } from '../../../shared/complete-meal.js';
 import { applyProcessSafetyGates } from '../process-safety.js';
+import { DEFAULT_RECIPE_MODEL, parseModelJson } from '../recipe-model.js';
 
-export const PAIRINGS_MODEL = '@cf/meta/llama-4-scout-17b-16e-instruct';
+export const PAIRINGS_MODEL = DEFAULT_RECIPE_MODEL;
 const CACHE_PREFIX = 'pairings:v1:';
 const CACHE_TTL_SECONDS = 60 * 60 * 24 * 30;
 
@@ -95,9 +96,8 @@ async function writeCache(env, key, value) {
 function parseModelSides(response) {
   let parsed = response;
   if (typeof parsed === 'string') {
-    try {
-      parsed = JSON.parse(parsed);
-    } catch {
+    parsed = parseModelJson(parsed);
+    if (typeof parsed === 'string') {
       throw new Error('AI returned invalid JSON for meal pairings');
     }
   }

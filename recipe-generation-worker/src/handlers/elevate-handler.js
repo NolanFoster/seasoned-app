@@ -1,4 +1,4 @@
-import { OpikClient } from '../opik-client.js';
+import { OpikClient, runBackgroundWork } from '../opik-client.js';
 import { getRecipeModel, RECIPE_MAX_TOKENS, runRecipeModelJson } from '../recipe-model.js';
 import { buildGenerationConstraints, normalizeCulinaryProfile } from '../../../shared/culinary-profile.js';
 import { AllergenSafetyError, enforceAllergenSafety } from '../../../shared/allergen-graph.js';
@@ -383,12 +383,19 @@ function resolveOptionsFromContext(recipe, options = {}) {
  * Core culinary elevation engine shared by POST /elevate and POST /generate (elevate: true).
  */
 export async function elevateRecipeWithKnowledge(recipe, env = {}, options = {}) {
+  const ctx = options.ctx || null;
   const resolved = resolveOptionsFromContext(recipe, options);
-  const retrievalContext = await retrieveElevationContextWithD1(
+  const retrievalContextPromise = retrieveElevationContextWithD1(
     recipe,
     resolved,
     env?.CULINARY_KB_DB || null
   );
+  const promptResolutionPromise = env?.AI
+    ? resolveElevationSystemPrompt(env, options.promptVariant || null)
+    : null;
+  const [retrievalContext, promptResolution] = promptResolutionPromise
+    ? await Promise.all([retrievalContextPromise, promptResolutionPromise])
+    : [await retrievalContextPromise, null];
 
   const annotateElevated = (value) => applyProcessSafetyGates(
     resolved.hardAllergens.length > 0 ? enforceAllergenSafety(value, resolved.hardAllergens) : value,
@@ -441,7 +448,6 @@ export async function elevateRecipeWithKnowledge(recipe, env = {}, options = {})
   }
 
   const model = getRecipeModel(env);
-  const promptResolution = await resolveElevationSystemPrompt(env, options.promptVariant || null);
   const userPrompt = buildElevationUserPrompt(recipe, retrievalContext, {
     hardAllergens: resolved.hardAllergens,
     elevationFocus: resolved.elevationFocus,
@@ -507,7 +513,7 @@ export async function elevateRecipeWithKnowledge(recipe, env = {}, options = {})
   } catch (aiError) {
     if (opikClient && trace) {
       opikClient.endTrace(trace, aiError);
-      await opikClient.flush();
+      await runBackgroundWork(ctx, () => opikClient.flush());
     }
     throw new Error(`AI elevation failed: ${aiError.message || aiError.toString()}`);
   }
@@ -516,7 +522,7 @@ export async function elevateRecipeWithKnowledge(recipe, env = {}, options = {})
     const err = new Error('Invalid response from LLaMA model for recipe elevation');
     if (opikClient && trace) {
       opikClient.endTrace(trace, err);
-      await opikClient.flush();
+      await runBackgroundWork(ctx, () => opikClient.flush());
     }
     throw err;
   }
@@ -610,17 +616,19 @@ export async function elevateRecipeWithKnowledge(recipe, env = {}, options = {})
 
   // Record deterministic Opik evaluation scores
   if (opikClient && trace) {
-    try {
-      const scores = scoreElevationOutput(recipe, safeResult, retrievalContext);
-      opikClient.endTrace(trace);
-      if (traceId) {
-        await opikClient.logTraceFeedbackBatch(traceId, scores);
-      } else {
-        await opikClient.flush();
+    await runBackgroundWork(ctx, async () => {
+      try {
+        const scores = scoreElevationOutput(recipe, safeResult, retrievalContext);
+        opikClient.endTrace(trace);
+        if (traceId) {
+          await opikClient.logTraceFeedbackBatch(traceId, scores);
+        } else {
+          await opikClient.flush();
+        }
+      } catch (scoreErr) {
+        console.warn('Failed to log Opik elevation scores:', scoreErr?.message || scoreErr);
       }
-    } catch (scoreErr) {
-      console.warn('Failed to log Opik elevation scores:', scoreErr?.message || scoreErr);
-    }
+    });
   }
 
   return safeResult;
@@ -630,7 +638,7 @@ export async function elevateRecipeWithKnowledge(recipe, env = {}, options = {})
  * HTTP handler for POST /elevate — elevates an existing recipe directly in one
  * pass using Structured Culinary Knowledge, equipment gating, and safety gates.
  */
-export async function handleElevate(request, env, corsHeaders) {
+export async function handleElevate(request, env, corsHeaders, ctx = null) {
   let requestBody;
   try {
     requestBody = await request.json();
@@ -685,7 +693,8 @@ export async function handleElevate(request, env, corsHeaders) {
       appliedConstraints,
       equipment: appliedConstraints.equipment,
       pantryIngredients: requestBody.pantryIngredients || [],
-      promptVariant: requestBody.promptVariant || null
+      promptVariant: requestBody.promptVariant || null,
+      ctx
     });
 
     const verified = enforceRecipeSafety(

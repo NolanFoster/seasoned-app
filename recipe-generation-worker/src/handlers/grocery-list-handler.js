@@ -16,7 +16,7 @@
  *   }
  */
 
-import { OpikClient } from '../opik-client.js';
+import { OpikClient, runBackgroundWork } from '../opik-client.js';
 import {
   classifyGroceryItems,
   mergeDuplicateGroceryItems,
@@ -519,7 +519,7 @@ function classifyCategories(categories, pantryItems) {
  * @param {object} corsHeaders - Pre-built CORS headers from index.js
  * @returns {Response}
  */
-export async function handleGroceryList(request, env, corsHeaders) {
+export async function handleGroceryList(request, env, corsHeaders, ctx = null) {
   const json = (body, status = 200) =>
     new Response(JSON.stringify(body), {
       status,
@@ -583,11 +583,7 @@ export async function handleGroceryList(request, env, corsHeaders) {
     if (!tracingEnabled) {
       return;
     }
-    try {
-      await opikClient.flush();
-    } catch (flushErr) {
-      console.warn('[grocery-list] Opik flush failed:', flushErr?.message ?? flushErr);
-    }
+    await runBackgroundWork(ctx, () => opikClient.flush());
   };
 
   const prompt = buildPrompt(ingredientStrings);

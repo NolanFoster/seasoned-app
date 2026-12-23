@@ -15,6 +15,8 @@ vi.mock('opik', () => ({
 }));
 
 import { handleGenerate } from '../../src/handlers/generate-handler.js';
+import { DEFAULT_RECIPE_MODEL } from '../../src/recipe-model.js';
+import { Opik } from 'opik';
 import { mockEnv, mockEnvWithOpik, createPostRequest, assertCorsHeaders, assertJsonResponse } from '../setup.js';
 
 describe('Generate Handler - Unit Tests', () => {
@@ -58,7 +60,7 @@ describe('Generate Handler - Unit Tests', () => {
         return Promise.resolve({
           data: [[0.1, 0.2, 0.3, 0.4, 0.5]] // Mock embedding
         });
-      } else if (model === '@cf/meta/llama-4-scout-17b-16e-instruct') {
+      } else if (model === DEFAULT_RECIPE_MODEL) {
         // Extract request info from the user prompt to make dynamic responses
         const userMessage = params.messages?.find(m => m.role === 'user')?.content || '';
 
@@ -198,7 +200,7 @@ describe('Generate Handler - Unit Tests', () => {
       const scoutImpl = mockAI.run.getMockImplementation();
       mockAI.run.mockImplementation(async (model, params) => {
         if (model !== candidate) return scoutImpl(model, params);
-        const scoutReply = await scoutImpl('@cf/meta/llama-4-scout-17b-16e-instruct', params);
+        const scoutReply = await scoutImpl(DEFAULT_RECIPE_MODEL, params);
         return { response: JSON.stringify(scoutReply.response) };
       });
 
@@ -211,7 +213,7 @@ describe('Generate Handler - Unit Tests', () => {
 
       expect(response.status).toBe(200);
       expect(mockAI.run).toHaveBeenCalledWith(candidate, expect.any(Object));
-      expect(mockAI.run).not.toHaveBeenCalledWith('@cf/meta/llama-4-scout-17b-16e-instruct', expect.any(Object));
+      expect(mockAI.run).not.toHaveBeenCalledWith(DEFAULT_RECIPE_MODEL, expect.any(Object));
       expect(data.recipe.name).toBeDefined();
       expect(data.recipe.provenance.model).toBe(candidate);
     });
@@ -220,7 +222,7 @@ describe('Generate Handler - Unit Tests', () => {
       const scoutImpl = mockAI.run.getMockImplementation();
       let recipeCalls = 0;
       mockAI.run.mockImplementation(async (model, params) => {
-        if (model !== '@cf/meta/llama-4-scout-17b-16e-instruct') return scoutImpl(model, params);
+        if (model !== DEFAULT_RECIPE_MODEL) return scoutImpl(model, params);
         recipeCalls += 1;
         if (recipeCalls === 1) return { response: '{"name":"Half a recipe","ingredients":["1 cup ri' };
         return scoutImpl(model, params);
@@ -244,7 +246,7 @@ describe('Generate Handler - Unit Tests', () => {
         enhancedMockEnv,
         corsHeaders
       );
-      const call = mockAI.run.mock.calls.find(([model]) => model === '@cf/meta/llama-4-scout-17b-16e-instruct');
+      const call = mockAI.run.mock.calls.find(([model]) => model === DEFAULT_RECIPE_MODEL);
       const prompt = call[1].messages.find(({ role }) => role === 'user').content;
       expect(prompt).toContain('cashews');
       expect(prompt).toContain('milk/dairy');
@@ -284,7 +286,7 @@ describe('Generate Handler - Unit Tests', () => {
 
       // Verify AI calls were made
       expect(mockAI.run).toHaveBeenCalledWith('@cf/baai/bge-small-en-v1.5', expect.any(Object));
-      expect(mockAI.run).toHaveBeenCalledWith('@cf/meta/llama-4-scout-17b-16e-instruct', expect.any(Object));
+      expect(mockAI.run).toHaveBeenCalledWith(DEFAULT_RECIPE_MODEL, expect.any(Object));
       expect(mockVectors.query).toHaveBeenCalled();
     });
 
@@ -302,7 +304,7 @@ describe('Generate Handler - Unit Tests', () => {
       const response = await handleGenerate(request, enhancedMockEnv, corsHeaders);
 
       expect(response.status).toBe(200);
-      const llamaCall = mockAI.run.mock.calls.find(([model]) => model === '@cf/meta/llama-4-scout-17b-16e-instruct');
+      const llamaCall = mockAI.run.mock.calls.find(([model]) => model === DEFAULT_RECIPE_MODEL);
       const prompt = llamaCall[1].messages.find(({ role }) => role === 'user').content;
       expect(prompt).toContain('prioritize using these ingredients already in the user\'s pantry');
       expect(prompt).toContain('chickpeas, spinach');
@@ -329,7 +331,7 @@ describe('Generate Handler - Unit Tests', () => {
 
       expect(response.status).toBe(200);
       expect(mockAI.run).toHaveBeenCalledWith(
-        '@cf/meta/llama-4-scout-17b-16e-instruct',
+        DEFAULT_RECIPE_MODEL,
         expect.objectContaining({
           messages: expect.arrayContaining([
             expect.objectContaining({
@@ -340,7 +342,7 @@ describe('Generate Handler - Unit Tests', () => {
         })
       );
 
-      const llamaCall = mockAI.run.mock.calls.find(([model]) => model === '@cf/meta/llama-4-scout-17b-16e-instruct');
+      const llamaCall = mockAI.run.mock.calls.find(([model]) => model === DEFAULT_RECIPE_MODEL);
       const prompt = llamaCall[1].messages.find(({ role }) => role === 'user').content;
       expect(prompt).toContain('serves 6 people');
       expect(prompt).toContain('italian cuisine');
@@ -381,7 +383,7 @@ describe('Generate Handler - Unit Tests', () => {
 
       const response = await handleGenerate(createPostRequest('/generate', requestBody), enhancedMockEnv, corsHeaders);
       const data = await response.json();
-      const llamaCall = mockAI.run.mock.calls.find(([model]) => model === '@cf/meta/llama-4-scout-17b-16e-instruct');
+      const llamaCall = mockAI.run.mock.calls.find(([model]) => model === DEFAULT_RECIPE_MODEL);
       const prompt = llamaCall[1].messages.find(({ role }) => role === 'user').content;
 
       expect(prompt).toContain('using stovetop cooking method');
@@ -1155,7 +1157,7 @@ describe('Generate Handler - Unit Tests', () => {
               return Promise.resolve({
                 data: [[0.1, 0.2, 0.3, 0.4, 0.5]] // Mock embedding
               });
-            } else if (model === '@cf/meta/llama-4-scout-17b-16e-instruct') {
+            } else if (model === DEFAULT_RECIPE_MODEL) {
               // Check if this is an elevation call by looking for the culinary expert prompt
               const systemMessage = _params.messages?.find(m => m.role === 'system')?.content || '';
               if (systemMessage.includes('expert culinary teacher')) {
@@ -1268,7 +1270,7 @@ describe('Generate Handler - Unit Tests', () => {
               return Promise.resolve({
                 data: [[0.1, 0.2, 0.3, 0.4, 0.5]]
               });
-            } else if (model === '@cf/meta/llama-4-scout-17b-16e-instruct') {
+            } else if (model === DEFAULT_RECIPE_MODEL) {
               return Promise.resolve({
                 response: {
                   name: 'Test Recipe',
@@ -1317,7 +1319,7 @@ describe('Generate Handler - Unit Tests', () => {
               return Promise.resolve({
                 data: [[0.1, 0.2, 0.3, 0.4, 0.5]]
               });
-            } else if (model === '@cf/meta/llama-4-scout-17b-16e-instruct') {
+            } else if (model === DEFAULT_RECIPE_MODEL) {
               return Promise.resolve({
                 response: {
                   name: 'Test Recipe 2',
@@ -1366,7 +1368,7 @@ describe('Generate Handler - Unit Tests', () => {
               return Promise.resolve({
                 data: [[0.1, 0.2, 0.3, 0.4, 0.5]]
               });
-            } else if (model === '@cf/meta/llama-4-scout-17b-16e-instruct') {
+            } else if (model === DEFAULT_RECIPE_MODEL) {
               return Promise.resolve({
                 response: {
                   name: 'Test Recipe 3',
@@ -1415,7 +1417,7 @@ describe('Generate Handler - Unit Tests', () => {
               return Promise.resolve({
                 data: [[0.1, 0.2, 0.3, 0.4, 0.5]]
               });
-            } else if (model === '@cf/meta/llama-4-scout-17b-16e-instruct') {
+            } else if (model === DEFAULT_RECIPE_MODEL) {
               return Promise.resolve({
                 response: {
                   name: 'Test Recipe 4',
@@ -1554,7 +1556,7 @@ describe('Generate Handler - Unit Tests', () => {
               return Promise.resolve({
                 data: [[0.1, 0.2, 0.3, 0.4, 0.5]]
               });
-            } else if (model === '@cf/meta/llama-4-scout-17b-16e-instruct') {
+            } else if (model === DEFAULT_RECIPE_MODEL) {
               return Promise.resolve({
                 response: {
                   name: 'Complex Test Recipe',
@@ -2574,7 +2576,7 @@ describe('Food-process safety enforcement', () => {
     }), processEnv, processCorsHeaders);
 
     expect(response.status).toBe(200);
-    const lastCall = processMockAI.run.mock.calls.find((call) => call[0] === '@cf/meta/llama-4-scout-17b-16e-instruct');
+    const lastCall = processMockAI.run.mock.calls.find((call) => call[0] === DEFAULT_RECIPE_MODEL);
     expect(lastCall).toBeDefined();
     const promptText = lastCall[1].messages[1].content;
     expect(promptText).toContain('align with nutrition focus: high protein');
@@ -2684,7 +2686,7 @@ describe('Food-process safety enforcement', () => {
     }), processEnv, processCorsHeaders);
 
     expect(response.status).toBe(200);
-    const lastCall = processMockAI.run.mock.calls.find((call) => call[0] === '@cf/meta/llama-4-scout-17b-16e-instruct');
+    const lastCall = processMockAI.run.mock.calls.find((call) => call[0] === DEFAULT_RECIPE_MODEL);
     expect(lastCall).toBeDefined();
     const promptText = lastCall[1].messages[1].content;
     expect(promptText).toContain('inferred taste preferences (soft guidance');
@@ -2715,5 +2717,218 @@ describe('Cook program generation rollout', () => {
     const disabledData = await disabled.json();
     expect(disabled.status).toBe(200);
     expect(disabledData.recipe).not.toHaveProperty('cookProgram');
+  });
+});
+
+describe('Latency and background Opik work', () => {
+  const corsHeaders = {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type'
+  };
+
+  const validRecipe = {
+    name: 'Quick Garlic Pasta',
+    description: 'Simple garlic pasta for two.',
+    ingredients: ['8 oz pasta', '2 tbsp olive oil', '3 cloves garlic'],
+    instructions: ['Boil pasta until al dente.', 'Saute garlic in olive oil and toss with pasta.'],
+    prepTime: '5 minutes',
+    cookTime: '10 minutes',
+    totalTime: '15 minutes',
+    servings: '2 servings',
+    difficulty: 'Easy',
+    cuisine: 'Italian',
+    dietary: []
+  };
+
+  it('uses ctx.waitUntil so pending Opik flush and feedback batch do not block /generate', async () => {
+    let resolveFlush;
+    const pendingFlush = new Promise((resolve) => {
+      resolveFlush = resolve;
+    });
+    const scoreBatchOfTraces = vi.fn().mockImplementation(() => pendingFlush);
+    const flush = vi.fn().mockImplementation(() => pendingFlush);
+    Opik.mockImplementationOnce(() => ({
+      config: { projectName: 'recipe-generation' },
+      flush,
+      trace: vi.fn().mockReturnValue({
+        id: 'bg-trace-id',
+        data: { id: 'bg-trace-id' },
+        span: vi.fn().mockReturnValue({ id: 'bg-span-id', end: vi.fn(), error: vi.fn() }),
+        end: vi.fn(),
+        error: vi.fn()
+      }),
+      span: vi.fn().mockReturnValue({ id: 'bg-span-id', end: vi.fn(), error: vi.fn() })
+    })).mockImplementationOnce(() => ({
+      config: { projectName: 'recipe-generation' },
+      flush,
+      api: { traces: { scoreBatchOfTraces } },
+      trace: vi.fn(),
+      span: vi.fn()
+    }));
+
+    const backgroundTasks = [];
+    const ctx = {
+      waitUntil: vi.fn((promise) => backgroundTasks.push(promise))
+    };
+
+    const env = {
+      ...mockEnvWithOpik,
+      AI: {
+        run: vi.fn().mockImplementation((model) => {
+          if (model === '@cf/baai/bge-small-en-v1.5') return Promise.resolve({ data: [[0.1, 0.2]] });
+          return Promise.resolve({ response: validRecipe });
+        })
+      },
+      RECIPE_VECTORS: { query: vi.fn().mockResolvedValue({ matches: [] }) },
+      RECIPE_STORAGE: { get: vi.fn().mockResolvedValue(null) }
+    };
+
+    // Because flush and scoreBatchOfTraces never resolve yet, handleGenerate
+    // can only return if both are scheduled through ctx.waitUntil.
+    const response = await handleGenerate(
+      createPostRequest('/generate', { recipeName: 'Quick Garlic Pasta' }),
+      env,
+      corsHeaders,
+      ctx
+    );
+
+    expect(response.status).toBe(200);
+    const data = await response.json();
+    expect(data.success).toBe(true);
+    expect(data.traceId).toBe('bg-trace-id');
+    expect(ctx.waitUntil).toHaveBeenCalledTimes(2);
+    expect(flush).toHaveBeenCalledTimes(1);
+    expect(scoreBatchOfTraces).toHaveBeenCalledTimes(1);
+
+    resolveFlush(undefined);
+    await Promise.all(backgroundTasks);
+  });
+
+  it('fetches similar recipe KV records concurrently', async () => {
+    const started = [];
+    const resolvers = {};
+    const kvGet = vi.fn().mockImplementation((key) => {
+      if (key === 'prompt:recipe-gen:active') return Promise.resolve(null);
+      started.push(key);
+      return new Promise((resolve) => {
+        resolvers[key] = resolve;
+      });
+    });
+
+    const env = {
+      ...mockEnv,
+      AI: {
+        run: vi.fn().mockImplementation((model) => {
+          if (model === '@cf/baai/bge-small-en-v1.5') return Promise.resolve({ data: [[0.1, 0.2]] });
+          return Promise.resolve({ response: validRecipe });
+        })
+      },
+      RECIPE_VECTORS: {
+        query: vi.fn().mockResolvedValue({
+          matches: [
+            { id: 'r1', score: 0.9, metadata: { title: 'One' } },
+            { id: 'r2', score: 0.8, metadata: { title: 'Two' } },
+            { id: 'r3', score: 0.7, metadata: { title: 'Three' } }
+          ]
+        })
+      },
+      RECIPE_STORAGE: { get: kvGet }
+    };
+
+    const generatePromise = handleGenerate(
+      createPostRequest('/generate', { recipeName: 'Quick Garlic Pasta' }),
+      env,
+      corsHeaders
+    );
+
+    // Wait for all KV lookups to start before resolving any of them.
+    // A sequential loop would hang after starting only the first key.
+    await vi.waitFor(() => {
+      expect(started).toHaveLength(3);
+    });
+    expect(started).toEqual(expect.arrayContaining(['r1', 'r2', 'r3']));
+
+    for (const key of started) {
+      resolvers[key](JSON.stringify({ name: `Recipe ${key}`, ingredients: ['1 cup rice'], instructions: ['Cook.'] }));
+    }
+
+    const response = await generatePromise;
+    expect(response.status).toBe(200);
+    const data = await response.json();
+    expect(data.recipe.similarRecipesFound).toBe(3);
+    expect(data.recipe.similarRecipeIds).toEqual(['r1', 'r2', 'r3']);
+  });
+
+  it('sanitizes leading delimiter artifacts from model scalar fields', async () => {
+    const env = {
+      ...mockEnv,
+      AI: {
+        run: vi.fn().mockImplementation((model) => {
+          if (model === '@cf/baai/bge-small-en-v1.5') return Promise.resolve({ data: [[0.1, 0.2]] });
+          return Promise.resolve({
+            response: {
+              ...validRecipe,
+              name: ': ',
+              servings: ': 2',
+              prepTime: ': 10 minutes',
+              cookTime: '>15 minutes'
+            }
+          });
+        })
+      },
+      RECIPE_VECTORS: { query: vi.fn().mockResolvedValue({ matches: [] }) },
+      RECIPE_STORAGE: { get: vi.fn().mockResolvedValue(null) }
+    };
+
+    const response = await handleGenerate(
+      createPostRequest('/generate', { recipeName: 'Simple Tomato Soup', servings: 2 }),
+      env,
+      corsHeaders
+    );
+
+    expect(response.status).toBe(200);
+    const data = await response.json();
+    expect(data.recipe.name).toBe('Simple Tomato Soup');
+    expect(data.recipe.servings).toBe('2');
+    expect(data.recipe.prepTime).toBe('10 minutes');
+    expect(data.recipe.cookTime).toBe('15 minutes');
+  });
+
+  it('retries once when attempt 1 returns empty ingredients or instructions', async () => {
+    let recipeCalls = 0;
+    const env = {
+      ...mockEnv,
+      AI: {
+        run: vi.fn().mockImplementation((model) => {
+          if (model === '@cf/baai/bge-small-en-v1.5') return Promise.resolve({ data: [[0.1, 0.2]] });
+          recipeCalls += 1;
+          if (recipeCalls === 1) {
+            return Promise.resolve({
+              response: {
+                ...validRecipe,
+                ingredients: [],
+                instructions: []
+              }
+            });
+          }
+          return Promise.resolve({ response: validRecipe });
+        })
+      },
+      RECIPE_VECTORS: { query: vi.fn().mockResolvedValue({ matches: [] }) },
+      RECIPE_STORAGE: { get: vi.fn().mockResolvedValue(null) }
+    };
+
+    const response = await handleGenerate(
+      createPostRequest('/generate', { recipeName: 'Quick Garlic Pasta' }),
+      env,
+      corsHeaders
+    );
+
+    expect(response.status).toBe(200);
+    expect(recipeCalls).toBe(2);
+    const data = await response.json();
+    expect(data.recipe.ingredients.length).toBeGreaterThan(0);
+    expect(data.recipe.instructions.length).toBeGreaterThan(0);
   });
 });

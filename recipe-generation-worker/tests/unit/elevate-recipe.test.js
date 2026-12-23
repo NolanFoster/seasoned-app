@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { elevateRecipe } from '../../src/handlers/generate-handler.js';
+import { DEFAULT_RECIPE_MODEL } from '../../src/recipe-model.js';
 
 describe('elevateRecipe', () => {
   let mockEnv;
@@ -136,7 +137,7 @@ describe('elevateRecipe', () => {
 
       const result = await elevateRecipe(mockRecipe, mockEnv);
 
-      expect(mockEnv.AI.run).toHaveBeenCalledWith('@cf/meta/llama-4-scout-17b-16e-instruct', {
+      expect(mockEnv.AI.run).toHaveBeenCalledWith(DEFAULT_RECIPE_MODEL, {
         messages: [
           {
             role: 'system',

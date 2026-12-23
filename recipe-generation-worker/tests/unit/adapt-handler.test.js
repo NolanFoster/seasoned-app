@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { handleAdapt, mockAdaptRecipe, normalizeAdaptedRecipe } from '../../src/handlers/adapt-handler.js';
+import { DEFAULT_RECIPE_MODEL } from '../../src/recipe-model.js';
 import { createPostRequest } from '../setup.js';
 
 const corsHeaders = {
@@ -128,7 +129,7 @@ describe('RecipeAdapt handler', () => {
     expect(response.status).toBe(200);
     expect(data.recipe.name).toBe('Adapted Pasta');
     expect(data.recipe.substitutions[0].to).toBe('rice noodles');
-    expect(run).toHaveBeenCalledWith('@cf/meta/llama-4-scout-17b-16e-instruct', expect.objectContaining({
+    expect(run).toHaveBeenCalledWith(DEFAULT_RECIPE_MODEL, expect.objectContaining({
       response_format: expect.objectContaining({
         json_schema: expect.objectContaining({ name: 'recipe_adaptation' })
       })

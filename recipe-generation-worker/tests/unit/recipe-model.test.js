@@ -10,8 +10,8 @@ import { handleAdapt } from '../../src/handlers/adapt-handler.js';
 import { createPostRequest } from '../setup.js';
 
 describe('recipe model selection', () => {
-  it('defaults to Llama 4 Scout', () => {
-    expect(DEFAULT_RECIPE_MODEL).toBe('@cf/meta/llama-4-scout-17b-16e-instruct');
+  it('defaults to Llama 3.3 70B FP8 Fast', () => {
+    expect(DEFAULT_RECIPE_MODEL).toBe('@cf/meta/llama-3.3-70b-instruct-fp8-fast');
     expect(getRecipeModel(undefined)).toBe(DEFAULT_RECIPE_MODEL);
     expect(getRecipeModel({})).toBe(DEFAULT_RECIPE_MODEL);
   });
@@ -75,6 +75,10 @@ describe('parseModelJson', () => {
     expect(parseModelJson('```json\n{"name":"Dish"}\n```')).toEqual({ name: 'Dish' });
   });
 
+  it('extracts a JSON object wrapped in surrounding prose', () => {
+    expect(parseModelJson('Here is the recipe:\n{"name":"Dish"}\nEnjoy!')).toEqual({ name: 'Dish' });
+  });
+
   it('returns non-JSON text unchanged so callers can reject it', () => {
     expect(parseModelJson('not json')).toBe('not json');
   });
@@ -130,5 +134,36 @@ describe('runRecipeModelJson', () => {
     const result = await runRecipeModelJson({ run }, 'm', {});
     expect(run).toHaveBeenCalledTimes(1);
     expect(result.response).toBeNull();
+  });
+
+  it('retries once when an object reply fails isUsable and returns the usable second reply', async () => {
+    const run = vi.fn()
+      .mockResolvedValueOnce({ response: { name: 'Empty', ingredients: [], instructions: [] } })
+      .mockResolvedValueOnce({ response: { name: 'Full', ingredients: ['1 cup rice'], instructions: ['Cook.'] } });
+
+    const result = await runRecipeModelJson(
+      { run },
+      '@cf/example/model',
+      { messages: [] },
+      { isUsable: (obj) => Array.isArray(obj.ingredients) && obj.ingredients.length > 0 }
+    );
+
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(result).toMatchObject({ response: { name: 'Full' }, attempts: 2 });
+  });
+
+  it('returns the final object rather than throwing when all attempts fail isUsable', async () => {
+    const incomplete = { name: 'Still Empty', ingredients: [], instructions: [] };
+    const run = vi.fn().mockResolvedValue({ response: incomplete });
+
+    const result = await runRecipeModelJson(
+      { run },
+      '@cf/example/model',
+      { messages: [] },
+      { isUsable: (obj) => Array.isArray(obj.ingredients) && obj.ingredients.length > 0 }
+    );
+
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(result).toMatchObject({ response: incomplete, attempts: 2 });
   });
 });

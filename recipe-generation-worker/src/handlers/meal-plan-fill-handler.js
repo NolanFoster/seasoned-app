@@ -226,7 +226,7 @@ async function fillOneSlot(slot, ctx, env, corsHeaders) {
       body: JSON.stringify(requestBody)
     });
 
-    const res = await handleGenerate(generateRequest, env, corsHeaders);
+    const res = await handleGenerate(generateRequest, env, corsHeaders, ctx.workerCtx || null);
     if (!res.ok) {
       const err = await readGenerateError(res);
       return { warning: { slot: slot.slot, code: err.code, message: err.message, status: res.status } };
@@ -259,7 +259,7 @@ async function fillOneSlot(slot, ctx, env, corsHeaders) {
  * @param {object} corsHeaders - pre-built CORS headers from index.js
  * @returns {Response}
  */
-export async function handleMealPlanFill(request, env, corsHeaders) {
+export async function handleMealPlanFill(request, env, corsHeaders, workerCtx = null) {
   let body;
   try {
     body = await request.json();
@@ -327,7 +327,8 @@ export async function handleMealPlanFill(request, env, corsHeaders) {
     usePantry: body?.usePantry === true,
     pantryIngredients: Array.isArray(body?.pantryIngredients) ? body.pantryIngredients : [],
     prioritizeExpiring: body?.prioritizeExpiring === true && body?.usePantry === true,
-    generateImage: body?.generateImage === true // images are opt-in, matching /generate
+    generateImage: body?.generateImage === true, // images are opt-in, matching /generate
+    workerCtx
   };
 
   const meals = [];

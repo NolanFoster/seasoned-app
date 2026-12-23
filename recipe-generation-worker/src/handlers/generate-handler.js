@@ -5,7 +5,7 @@ import {
   runRecipeModelJson
 } from '../recipe-model.js';
 import { describeHardAllergensForPrompt } from '../../../shared/allergen-graph.js';
-import { OpikClient } from '../opik-client.js';
+import { OpikClient, runBackgroundWork } from '../opik-client.js';
 import { getRecipeFromKV } from '../../../shared/kv-storage.js';
 import { withIngredientEntityFeature } from '../../../shared/ingredient-entity.js';
 import { withCookProgramFeature } from '../../../shared/cook-program.js';
@@ -186,7 +186,7 @@ export function buildDeterministicTraceScores(finalRecipe, requestBody = {}, rem
 /**
  * Recipe generation endpoint handler - processes recipe generation requests
  */
-export async function handleGenerate(request, env, corsHeaders) {
+export async function handleGenerate(request, env, corsHeaders, ctx = null) {
   let remediation = null;
   try {
     // Parse the request body
@@ -363,7 +363,7 @@ export async function handleGenerate(request, env, corsHeaders) {
     // Generate recipe using AI (Opik if available, otherwise LLaMA)
     let generatedRecipe;
     try {
-      generatedRecipe = await generateRecipeWithAI(requestBody, env);
+      generatedRecipe = await generateRecipeWithAI(requestBody, env, ctx);
     } catch (error) {
       // The AI generation boundary keeps a failed quality draft private on the
       // Error object so the opt-in remediation path can inspect it. The off
@@ -404,7 +404,8 @@ export async function handleGenerate(request, env, corsHeaders) {
             elevationFocus: requestBody.elevationFocus,
             culinaryProfile: requestBody.culinaryProfile,
             appliedConstraints,
-            pantryIngredients: requestBody.pantryIngredients || []
+            pantryIngredients: requestBody.pantryIngredients || [],
+            ctx
           }),
           appliedConstraints.hardAllergens,
           env,
@@ -473,15 +474,17 @@ export async function handleGenerate(request, env, corsHeaders) {
     if (generationTraceId) {
       finalRecipe.traceId = generationTraceId;
       if (env.OPIK_API_KEY) {
-        try {
-          const scoreClient = new OpikClient(env.OPIK_API_KEY, 'recipe-generation');
-          if (scoreClient.isHealthy() && typeof scoreClient.logTraceFeedbackBatch === 'function') {
-            const deterministicScores = buildDeterministicTraceScores(finalRecipe, requestBody, remediation);
-            await scoreClient.logTraceFeedbackBatch(generationTraceId, deterministicScores);
+        await runBackgroundWork(ctx, async () => {
+          try {
+            const scoreClient = new OpikClient(env.OPIK_API_KEY, 'recipe-generation');
+            if (scoreClient.isHealthy() && typeof scoreClient.logTraceFeedbackBatch === 'function') {
+              const deterministicScores = buildDeterministicTraceScores(finalRecipe, requestBody, remediation);
+              await scoreClient.logTraceFeedbackBatch(generationTraceId, deterministicScores);
+            }
+          } catch (scoreError) {
+            console.warn('Failed to attach deterministic Opik trace scores:', scoreError?.message || scoreError);
           }
-        } catch (scoreError) {
-          console.warn('Failed to attach deterministic Opik trace scores:', scoreError?.message || scoreError);
-        }
+        });
       }
     }
     finalRecipe = applyIngredientEntityFeature(finalRecipe, env, requestBody);
@@ -592,7 +595,7 @@ export async function handleGenerate(request, env, corsHeaders) {
 /**
  * Generate recipe using AI - original LLaMA implementation with Opik tracing
  */
-async function generateRecipeWithAI(requestData, env) {
+async function generateRecipeWithAI(requestData, env, ctx = null) {
   const startTime = Date.now();
   let traceId = null;
 
@@ -630,6 +633,12 @@ async function generateRecipeWithAI(requestData, env) {
     operationData.queryEndTime = new Date().toISOString();
     // Generated query text: ${queryText.substring(0, 200)}...
 
+    // Start prompt resolution in parallel with embedding and vector retrieval.
+    // resolveRecipeSystemPrompt handles KV errors internally; attach a no-op
+    // catch so an early failure before await cannot trigger an unhandled rejection.
+    const resolvedPromptPromise = resolveRecipeSystemPrompt(env, requestData.promptVariant || null);
+    resolvedPromptPromise.catch(() => null);
+
     // Step 2: Generate embedding for the query
     operationData.embeddingStartTime = new Date().toISOString();
     const queryEmbedding = await generateQueryEmbedding(queryText, env.AI);
@@ -657,7 +666,7 @@ async function generateRecipeWithAI(requestData, env) {
     operationData.searchEndTime = new Date().toISOString();
 
     // Step 4: Generate new recipe using LLaMA with context from similar recipes
-    const resolvedPrompt = await resolveRecipeSystemPrompt(env, requestData.promptVariant || null);
+    const resolvedPrompt = await resolvedPromptPromise;
     operationData.llmStartTime = new Date().toISOString();
     const generatedRecipe = await generateRecipeWithLLaMA(
       requestData,
@@ -817,7 +826,7 @@ async function generateRecipeWithAI(requestData, env) {
 
         // End trace and flush
         opikClient.endTrace(trace);
-        await opikClient.flush();
+        await runBackgroundWork(ctx, () => opikClient.flush());
       }
     }
 
@@ -848,7 +857,7 @@ async function generateRecipeWithAI(requestData, env) {
       );
       if (errorTrace) {
         opikClient.endTrace(errorTrace, error);
-        await opikClient.flush();
+        await runBackgroundWork(ctx, () => opikClient.flush());
       }
     }
 
@@ -948,34 +957,36 @@ async function findSimilarRecipes(queryEmbedding, vectorStorage, env) {
       return [];
     }
 
-    // Fetch full recipe data from KV storage for each match
-    const fullRecipes = [];
-    for (const match of result.matches) {
-      try {
-        // Get full recipe data from KV storage using the recipe ID
-        const recipeResult = await getRecipeFromKV(env, match.id);
+    // Fetch full recipe data from KV storage for each match concurrently
+    const results = await Promise.all(
+      result.matches.map(async (match) => {
+        try {
+          // Get full recipe data from KV storage using the recipe ID
+          const recipeResult = await getRecipeFromKV(env, match.id);
 
-        if (recipeResult.success && recipeResult.recipe) {
-          fullRecipes.push({
+          if (recipeResult.success && recipeResult.recipe) {
+            return {
+              id: match.id,
+              score: match.score,
+              metadata: match.metadata,
+              fullRecipe: recipeResult.recipe
+            };
+          }
+          return null;
+        } catch {
+          // Failed to fetch full recipe for ${match.id}
+          // Still include the match with metadata only
+          return {
             id: match.id,
             score: match.score,
             metadata: match.metadata,
-            fullRecipe: recipeResult.recipe
-          });
+            fullRecipe: null
+          };
         }
-      } catch {
-        // Failed to fetch full recipe for ${match.id}
-        // Still include the match with metadata only
-        fullRecipes.push({
-          id: match.id,
-          score: match.score,
-          metadata: match.metadata,
-          fullRecipe: null
-        });
-      }
-    }
+      })
+    );
 
-    return fullRecipes;
+    return results.filter(Boolean);
 
   } catch {
     // Error finding similar recipes
@@ -1135,8 +1146,8 @@ async function generateRecipeWithLLaMA(requestData, similarRecipes, aiBinding, o
       }
     },
     max_tokens: RECIPE_MAX_TOKENS,
-    temperature: 0.65
-  });
+    temperature: 0.5
+  }, { isUsable: hasGeneratedRecipeContent });
 
   if (!parsedResponse) {
     throw new Error('Invalid response from LLaMA model');
@@ -1187,8 +1198,19 @@ async function generateRecipeWithLLaMA(requestData, similarRecipes, aiBinding, o
   structuredRecipe.generatedAt = new Date().toISOString();
   structuredRecipe.sourceIngredients = requestData.ingredients || [];
 
+  // Strip leading delimiter/punctuation artifacts emitted occasionally under
+  // Workers AI constrained json_schema decoding (e.g. ": ", ">2").
+  for (const field of ['name', 'description', 'servings', 'prepTime', 'cookTime', 'totalTime', 'cuisine']) {
+    if (typeof structuredRecipe[field] === 'string') {
+      structuredRecipe[field] = cleanModelScalar(structuredRecipe[field]);
+    }
+  }
+  if (typeof structuredRecipe.servings === 'string' && !structuredRecipe.servings) {
+    structuredRecipe.servings = '';
+  }
+
   // Ensure required fields have fallback values
-  if (!structuredRecipe.name) {
+  if (!structuredRecipe.name || !/[a-z0-9]/i.test(structuredRecipe.name)) {
     structuredRecipe.name = requestData.recipeName || 'Generated Recipe';
   }
   if (!structuredRecipe.servings) {
@@ -1250,6 +1272,22 @@ async function generateRecipeWithLLaMA(requestData, similarRecipes, aiBinding, o
   }
 
   return structuredRecipe;
+}
+
+function hasGeneratedRecipeContent(candidate) {
+  if (!candidate || typeof candidate !== 'object') return false;
+  const recipe = candidate.recipe && typeof candidate.recipe === 'object' ? candidate.recipe : candidate;
+  const ingredients = recipe.ingredients ?? recipe.Ingredients;
+  const instructions = recipe.instructions ?? recipe.Instructions;
+  const hasList = (value) => (Array.isArray(value)
+    ? value.length > 0
+    : Boolean(value && typeof value === 'object' && Object.keys(value).length > 0));
+  return hasList(ingredients) && hasList(instructions);
+}
+
+function cleanModelScalar(value) {
+  if (typeof value !== 'string') return value;
+  return value.replace(/^[\s:;,>"'-]+/, '').trim();
 }
 
 /**
@@ -1474,17 +1512,19 @@ function buildLLaMAPrompt(requestData, contexts, { emitProcessGraph = false } = 
   }
 
   // Add instructions for JSON output
-  prompt += `\n\nProvide a complete recipe with:
-- A creative and descriptive name
-- A brief description highlighting the dish's appeal
-- Complete ingredients list with precise measurements
-- Clear step-by-step cooking instructions
-- Accurate prep time, cook time, and total time
-- Number of servings
-- Difficulty level (Easy, Medium, or Hard)
-- Cuisine type
-- Any dietary considerations
-- Helpful cooking tips and variations
+  prompt += `\n\nReturn a single valid JSON object with these exact fields (all required fields must be complete and non-empty):
+- "name": string — descriptive recipe name
+- "description": string — brief description highlighting the dish's appeal
+- "ingredients": non-empty array of strings — complete ingredients list with precise measurements
+- "instructions": non-empty array of strings — clear step-by-step cooking instructions
+- "prepTime": string — preparation time (e.g., "15 minutes")
+- "cookTime": string — cooking time (e.g., "30 minutes")
+- "totalTime": string — total time (e.g., "45 minutes")
+- "servings": string — number of servings (e.g., "4 servings")
+- "difficulty": "Easy", "Medium", or "Hard"
+- "cuisine": string — cuisine type
+- "dietary": array of strings — any dietary tags (empty array if none)
+- "tips": array of strings — helpful cooking tips and variations
 
 Make the recipe practical for home cooks with commonly available ingredients. Include food safety notes where appropriate and provide measurement conversions when helpful.`;
 

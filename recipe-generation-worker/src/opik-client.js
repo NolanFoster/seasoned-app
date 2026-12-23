@@ -392,3 +392,24 @@ export function createOpikClient(apiKey = null, workspaceName = 'recipe-generati
   return new OpikClient(apiKey, workspaceName);
 }
 
+/**
+ * Run non-critical async work (such as Opik flushes) via ctx.waitUntil when
+ * available so it stays off the HTTP response critical path. Falls back to
+ * returning the promise when ctx is omitted (e.g. unit tests).
+ * @param {Object|null} ctx - Cloudflare Workers ExecutionContext
+ * @param {Function} work - Zero-arg async callback to execute
+ * @returns {Promise<void>}
+ */
+export function runBackgroundWork(ctx, work) {
+  const promise = Promise.resolve()
+    .then(work)
+    .catch((error) => {
+      console.warn('Background task failed:', error?.message || error);
+    });
+  if (ctx && typeof ctx.waitUntil === 'function') {
+    ctx.waitUntil(promise);
+    return Promise.resolve();
+  }
+  return promise;
+}
+
