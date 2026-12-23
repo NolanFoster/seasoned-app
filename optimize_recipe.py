@@ -184,6 +184,7 @@ def judge_elevation_output(
                 "- 3: Modest or generic tweak; barely better than the original.\n"
                 "- 2: Bloated, fussy, changed into a different dish, or weak diff explanations.\n"
                 "- 1: Worse than the original, violates equipment/allergens, or uncookable.\n"
+                "Score practicality relative to the requested elevation style and available equipment; do not penalize ingredients already in the original recipe or standard supermarket staples.\n"
                 "Do not inflate scores; reserve 5 for standout upgrades. "
                 "Return ONLY valid JSON: "
                 '{"upgrade_impact": 1-5, "soul_preservation": 1-5, "practicality": 1-5, '
@@ -535,7 +536,7 @@ def main() -> int:
     parser.add_argument("--project", default=os.getenv("OPIK_PROJECT_NAME", os.getenv("OPIK_PROJECT", "recipe-generation")))
     parser.add_argument("--task", choices=("generate", "elevate"), default="generate", help="Evaluate/optimize recipe generation or base-vs-elevated recipes")
     parser.add_argument("--with-judge", action="store_true", help="Enable LLM-as-a-judge culinary appeal / pairwise elevation scoring")
-    parser.add_argument("--judge-model", default=os.getenv("OPIK_JUDGE_MODEL", ""), help="LiteLLM judge model (defaults to --model when --with-judge is set)")
+    parser.add_argument("--judge-model", default=os.getenv("OPIK_JUDGE_MODEL", "openrouter/openai/gpt-4o-mini"), help="LiteLLM judge model when --with-judge is set (defaults to openrouter/openai/gpt-4o-mini; set to --model for self-judging)")
     parser.add_argument("--model", default=os.getenv("OPIK_RECIPE_MODEL", "openrouter/meta-llama/llama-3.3-70b-instruct"))
     parser.add_argument("--reasoning-model", default=os.getenv("OPIK_META_REASONING_MODEL", ""))
     parser.add_argument(

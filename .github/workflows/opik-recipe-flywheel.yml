@@ -24,6 +24,10 @@ on:
         description: 'compare mode only: LiteLLM model to test against the current one (e.g. openrouter/openai/gpt-oss-120b)'
         required: false
         default: ''
+      judge_model:
+        description: 'LLM judge model for eval/optimize modes (default: openrouter/openai/gpt-4o-mini)'
+        required: false
+        default: 'openrouter/openai/gpt-4o-mini'
       dry_run:
         description: 'Dry run (do not push datasets/prompts to Opik)'
         required: false
@@ -93,9 +97,16 @@ jobs:
           OPIK_TRACK_DISABLE: "true"
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           COMPARE_MODEL: ${{ github.event.inputs.compare_model }}
+          JUDGE_MODEL: ${{ github.event.inputs.judge_model || 'openrouter/openai/gpt-4o-mini' }}
         run: |
           MODE="${{ github.event.inputs.mode || 'eval' }}"
           EXTRA=""
+          if [ "${MODE}" != "compare" ] && [ -n "${JUDGE_MODEL}" ]; then
+            if ! [[ "${JUDGE_MODEL}" =~ ^[A-Za-z0-9._:/-]+$ ]]; then
+              echo "::error::judge_model has unexpected characters"
+              exit 1
+            fi
+          fi
           if [ "${MODE}" = "compare" ]; then
             if [ -z "${COMPARE_MODEL}" ]; then
               echo "::error::compare mode needs the compare_model input"
@@ -107,19 +118,19 @@ jobs:
             fi
             EXTRA="--compare-model ${COMPARE_MODEL}"
           elif [ "${MODE}" = "optimize" ]; then
-            EXTRA="--with-judge --meta-optimize --write-candidate candidate_prompt.txt"
+            EXTRA="--with-judge --judge-model ${JUDGE_MODEL} --meta-optimize --write-candidate candidate_prompt.txt"
             if [ "${{ github.event.inputs.dry_run }}" != "true" ]; then
               EXTRA="${EXTRA} --push-prompt-to-opik"
             fi
           elif [ "${MODE}" = "elevate_eval" ]; then
-            EXTRA="--task elevate --with-judge"
+            EXTRA="--task elevate --with-judge --judge-model ${JUDGE_MODEL}"
           elif [ "${MODE}" = "elevate_optimize" ]; then
-            EXTRA="--task elevate --with-judge --meta-optimize --write-candidate candidate_prompt.txt"
+            EXTRA="--task elevate --with-judge --judge-model ${JUDGE_MODEL} --meta-optimize --write-candidate candidate_prompt.txt"
             if [ "${{ github.event.inputs.dry_run }}" != "true" ]; then
               EXTRA="${EXTRA} --push-prompt-to-opik"
             fi
           else
-            EXTRA="--with-judge"
+            EXTRA="--with-judge --judge-model ${JUDGE_MODEL}"
           fi
           python3 optimize_recipe.py \
             --dataset-json harvested_dataset.json \
