@@ -9,7 +9,7 @@ It is a thin, stateless layer. It holds no data: every tool call becomes request
 to the existing workers over service bindings.
 
 ```
-agent ──Streamable HTTP──▶ seasoned-mcp-worker ──AUTH_WORKER─▶ auth-worker-production  (OTP login + 5-min scoped JWT)
+agent ──Streamable HTTP──▶ seasoned-mcp-worker ──AUTH_WORKER─▶ auth-worker  (OTP login + 5-min scoped JWT; Workers Builds script)
                                                ──USER_MGMT──▶ user-management-worker   (pantry, ledger, plan, grocery, notes)
                                                ──RECIPE_SAVE─▶ recipe-save-worker      (recipe details)
                                                ──SEARCH_DB───▶ recipe-search-db        (catalog search)
@@ -149,6 +149,11 @@ connect to `http://localhost:8787/mcp` with a bearer token.
 (e.g. `profile:read`). auth-worker silently drops scopes it doesn't know, so a
 grant that includes the new scope gets a token without it. Generation tools
 would then refuse, because they can't read the saved allergies.
+
+Live `AUTH_WORKER` must bind the top-level Workers Builds script `auth-worker`,
+not `auth-worker-production` (the custom-domain env for `auth.seasonedapp.com`).
+Those are different Cloudflare scripts; updating only one leaves the other
+stale.
 
 Each environment pairs with the user-management-worker of the same
 environment (see `wrangler.toml`). The deployed app talks to the **top-level**

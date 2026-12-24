@@ -1,3 +1,9 @@
+# Top-level script name is what Cloudflare Workers Builds deploys
+# (GitHub check "Workers Builds: auth-worker"). seasoned-mcp-worker and
+# recipe-save-worker bind AUTH_WORKER to this script for live traffic.
+# Do not rename without updating those service bindings and the Workers Builds
+# project together. auth.seasonedapp.com is still on [env.production] below
+# (script auth-worker-production) until that custom domain is moved here.
 name = "auth-worker"
 main = "src/index.ts"
 compatibility_date = "2024-01-01"
@@ -26,6 +32,12 @@ WEBAUTHN_ORIGIN = "https://seasonedapp.com"
 
 [[send_email]]
 name = "send_email"
+
+# workers.dev → workers.dev fetches are blocked (error 1042). MCP reaches this
+# top-level script over a service binding, so OTP/user lookup needs USER_MGMT.
+[[services]]
+binding = "USER_MGMT"
+service = "user-management-worker"
 
 # JWT_SECRET and PASSKEY_SERVICE_TOKEN are secrets, not vars. Configure both
 # on auth-worker and user-management-worker for each deployed environment:
@@ -86,6 +98,10 @@ service = "user-management-worker-preview"
 [env.preview.observability]
 enabled = true
 
+# Custom-domain script for https://auth.seasonedapp.com (web app login).
+# Historically distinct from the Workers Builds top-level script above; keep
+# deploying it (GHA deploy-auth-worker.yml) until the domain is moved onto
+# auth-worker and consumers no longer need this env.
 [env.production]
 name = "auth-worker-production"
 routes = [
@@ -121,6 +137,12 @@ id = "1fdebf1b59e249a691746f85a9eb5e62"
 [[env.production.durable_objects.bindings]]
 name = "PASSKEY_CHALLENGE_DO"
 class_name = "PasskeyChallengeObject"
+
+# Service-binding callers (if any) need this; the custom domain can still use
+# USER_MANAGEMENT_WORKER_URL over HTTPS.
+[[env.production.services]]
+binding = "USER_MGMT"
+service = "user-management-worker"
 
 [env.production.observability]
 enabled = true

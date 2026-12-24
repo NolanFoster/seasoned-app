@@ -118,7 +118,16 @@ export class JWTService {
     actorSub: string,
     expiresInSeconds: number = MAX_AGENT_TOKEN_TTL_SECONDS,
   ): Promise<JWTResult> {
-    const validScopes = [...new Set(scopes.filter((s) => AGENT_SCOPE_SET.has(s)))];
+    const uniqueRequested = [...new Set(scopes)];
+    const validScopes = uniqueRequested.filter((s) => AGENT_SCOPE_SET.has(s));
+    const droppedScopes = uniqueRequested.filter((s) => !AGENT_SCOPE_SET.has(s));
+    // Unknown scopes are dropped (not rejected) so older auth-workers stay
+    // forward-compatible — but a stale deploy that omits a real AGENT_SCOPE
+    // (e.g. profile:read) then mints tokens that fail user-management checks.
+    // Log the names only so operators can spot the mismatch in wrangler tail.
+    if (droppedScopes.length > 0) {
+      console.warn(`createAgentToken dropped unknown scope(s): ${droppedScopes.join(', ')}`);
+    }
     if (validScopes.length === 0) {
       return { success: false, error: 'At least one valid agent scope is required' };
     }
