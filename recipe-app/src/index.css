@@ -4708,6 +4708,11 @@ textarea:focus-visible {
   color: var(--color-on-surface-variant);
   font-size: var(--fs-xs);
 }
+
+.mcp-setup-expiry--expired {
+  color: #f4a4a4;
+  font-weight: 600;
+}
 .mcp-setup-field-row {
   display: flex;
   flex-wrap: wrap;

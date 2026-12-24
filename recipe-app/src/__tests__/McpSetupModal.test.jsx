@@ -126,4 +126,56 @@ describe('McpSetupModal', () => {
     render(<McpSetupModal open token={expiredToken} onClose={jest.fn()} />)
     expect(screen.getByTestId('mcp-token-expiry').textContent).toMatch(/^Expired on /)
   })
+
+  test('disables expired token copy/embed actions, offers Sign in again, and announces copies', async () => {
+    const expiredToken = makeTestJwt(Math.floor(Date.now() / 1000) - 60)
+    const onSignInAgain = jest.fn()
+    render(
+      <McpSetupModal
+        open
+        token={expiredToken}
+        onClose={jest.fn()}
+        onSignInAgain={onSignInAgain}
+      />,
+    )
+
+    expect(screen.getByTestId('mcp-token-expiry')).toHaveClass('mcp-setup-expiry--expired')
+    expect(screen.getByRole('button', { name: 'Copy token' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Copy Bearer value' })).toBeDisabled()
+    expect(screen.getByRole('checkbox', { name: /include token in snippet/i })).toBeDisabled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in again' }))
+    expect(onSignInAgain).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Copy URL' }))
+    await waitFor(() => {
+      expect(screen.getByRole('status')).toHaveTextContent('Copied MCP server URL to clipboard')
+    })
+  })
+
+  test('supports WAI-ARIA roving tabIndex and arrow/Home/End keyboard navigation on tabs and shows 30 tools', () => {
+    render(<McpSetupModal open token={sampleToken} onClose={jest.fn()} />)
+
+    const claudeTab = screen.getByRole('tab', { name: 'Claude Code' })
+    const jsonTab = screen.getByRole('tab', { name: 'JSON config' })
+    const inspectorTab = screen.getByRole('tab', { name: 'MCP Inspector' })
+
+    expect(claudeTab).toHaveAttribute('tabindex', '0')
+    expect(jsonTab).toHaveAttribute('tabindex', '-1')
+
+    fireEvent.keyDown(claudeTab, { key: 'ArrowRight' })
+    expect(jsonTab).toHaveAttribute('aria-selected', 'true')
+    expect(jsonTab).toHaveAttribute('tabindex', '0')
+
+    fireEvent.keyDown(jsonTab, { key: 'End' })
+    expect(inspectorTab).toHaveAttribute('aria-selected', 'true')
+
+    fireEvent.keyDown(inspectorTab, { key: 'Home' })
+    expect(claudeTab).toHaveAttribute('aria-selected', 'true')
+
+    fireEvent.keyDown(claudeTab, { key: 'ArrowLeft' })
+    expect(inspectorTab).toHaveAttribute('aria-selected', 'true')
+
+    expect(screen.getByText(/What your agent can do \(30 tools\)/)).toBeInTheDocument()
+  })
 })

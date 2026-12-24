@@ -62,7 +62,16 @@ async function copyText(text) {
   return true
 }
 
-export default function McpSetupModal({ open, token, userEmail, onClose, serverUrl }) {
+const COPY_ANNOUNCEMENTS = {
+  url: 'Copied MCP server URL to clipboard',
+  token: 'Copied MCP token to clipboard',
+  bearer: 'Copied Bearer authorization value to clipboard',
+  'claude-code': 'Copied Claude Code command to clipboard',
+  json: 'Copied JSON configuration to clipboard',
+  inspector: 'Copied MCP Inspector command to clipboard',
+}
+
+export default function McpSetupModal({ open, token, userEmail, onClose, onSignInAgain, serverUrl }) {
   const [revealed, setRevealed] = useState(false)
   const [includeTokenInSnippets, setIncludeTokenInSnippets] = useState(false)
   const [activeClient, setActiveClient] = useState('claude-code')
@@ -119,8 +128,13 @@ export default function McpSetupModal({ open, token, userEmail, onClose, serverU
     }
   }, [open])
 
+  const tabRefs = useRef({})
   const mcpUrl = serverUrl || getMcpServerUrl()
   const expiresAt = useMemo(() => parseJwtExpiration(token), [token])
+  const isExpired = useMemo(
+    () => Boolean(expiresAt && expiresAt.getTime() <= Date.now()),
+    [expiresAt],
+  )
   const expiresLabel = useMemo(() => {
     if (!expiresAt) return 'Expires with your current session (up to 7 days)'
     const formatted = expiresAt.toLocaleString(undefined, {
@@ -130,12 +144,12 @@ export default function McpSetupModal({ open, token, userEmail, onClose, serverU
       hour: 'numeric',
       minute: '2-digit',
     })
-    return expiresAt.getTime() <= Date.now()
+    return isExpired
       ? `Expired on ${formatted} — sign in again for a fresh token`
       : `Expires ${formatted}`
-  }, [expiresAt])
+  }, [expiresAt, isExpired])
 
-  const snippetToken = includeTokenInSnippets && token ? token : TOKEN_PLACEHOLDER
+  const snippetToken = includeTokenInSnippets && token && !isExpired ? token : TOKEN_PLACEHOLDER
 
   const claudeCodeCommand = [
     'claude mcp add --transport http seasoned \\',
@@ -231,7 +245,12 @@ export default function McpSetupModal({ open, token, userEmail, onClose, serverU
         <div className="mcp-setup-section">
           <div className="mcp-setup-label-row">
             <span className="mcp-setup-label">Manual Bearer token (fallback)</span>
-            <span className="mcp-setup-expiry" data-testid="mcp-token-expiry">{expiresLabel}</span>
+            <span
+              className={`mcp-setup-expiry ${isExpired ? 'mcp-setup-expiry--expired' : ''}`}
+              data-testid="mcp-token-expiry"
+            >
+              {expiresLabel}
+            </span>
           </div>
 
           {token ? (
@@ -251,6 +270,7 @@ export default function McpSetupModal({ open, token, userEmail, onClose, serverU
                   <button
                     type="button"
                     className="mcp-setup-btn"
+                    disabled={isExpired}
                     onClick={() => handleCopy('token', token)}
                   >
                     {copiedKey === 'token' ? 'Copied!' : 'Copy token'}
@@ -258,10 +278,20 @@ export default function McpSetupModal({ open, token, userEmail, onClose, serverU
                   <button
                     type="button"
                     className="mcp-setup-btn"
+                    disabled={isExpired}
                     onClick={() => handleCopy('bearer', `Bearer ${token}`)}
                   >
                     {copiedKey === 'bearer' ? 'Copied!' : 'Copy Bearer value'}
                   </button>
+                  {isExpired && (
+                    <button
+                      type="button"
+                      className="mcp-setup-btn mcp-setup-btn--primary"
+                      onClick={() => (onSignInAgain ? onSignInAgain() : onClose?.())}
+                    >
+                      Sign in again
+                    </button>
+                  )}
                 </div>
               </div>
               <p className="mcp-setup-footnote">
@@ -284,7 +314,8 @@ export default function McpSetupModal({ open, token, userEmail, onClose, serverU
               <label className="mcp-setup-toggle">
                 <input
                   type="checkbox"
-                  checked={includeTokenInSnippets}
+                  disabled={isExpired}
+                  checked={includeTokenInSnippets && !isExpired}
                   onChange={(event) => {
                     setIncludeTokenInSnippets(event.target.checked)
                     setCopiedKey('')
@@ -295,13 +326,33 @@ export default function McpSetupModal({ open, token, userEmail, onClose, serverU
             )}
           </div>
 
-          <div className="mcp-setup-tabs" role="tablist" aria-label="MCP client setup">
+          <div
+            className="mcp-setup-tabs"
+            role="tablist"
+            aria-label="MCP client setup"
+            onKeyDown={(event) => {
+              const currentIndex = CLIENT_TABS.findIndex((t) => t.id === activeClient)
+              if (currentIndex === -1) return
+              let nextIndex = null
+              if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % CLIENT_TABS.length
+              else if (event.key === 'ArrowLeft') nextIndex = (currentIndex - 1 + CLIENT_TABS.length) % CLIENT_TABS.length
+              else if (event.key === 'Home') nextIndex = 0
+              else if (event.key === 'End') nextIndex = CLIENT_TABS.length - 1
+              if (nextIndex === null) return
+              event.preventDefault()
+              const nextTab = CLIENT_TABS[nextIndex]
+              setActiveClient(nextTab.id)
+              tabRefs.current[nextTab.id]?.focus()
+            }}
+          >
             {CLIENT_TABS.map((tab) => (
               <button
                 key={tab.id}
+                ref={(el) => { tabRefs.current[tab.id] = el }}
                 type="button"
                 role="tab"
                 id={`mcp-tab-${tab.id}`}
+                tabIndex={activeClient === tab.id ? 0 : -1}
                 aria-selected={activeClient === tab.id}
                 aria-controls={`mcp-panel-${tab.id}`}
                 className={`mcp-setup-tab ${activeClient === tab.id ? 'is-active' : ''}`}
@@ -371,18 +422,22 @@ export default function McpSetupModal({ open, token, userEmail, onClose, serverU
             </div>
           )}
 
+          <div className="sr-only" role="status" aria-live="polite">
+            {copiedKey ? COPY_ANNOUNCEMENTS[copiedKey] || 'Copied to clipboard' : ''}
+          </div>
           {copyError && (
             <p className="mcp-setup-error" role="alert">{copyError}</p>
           )}
         </div>
 
         <div className="mcp-setup-section mcp-setup-capabilities">
-          <span className="mcp-setup-label">What your agent can do (23 tools)</span>
+          <span className="mcp-setup-label">What your agent can do (30 tools)</span>
           <ul className="mcp-setup-list">
             <li><strong>Pantry:</strong> list items, check expiring food, add, edit, or delete mistakes, and confirm cook/waste debits in two steps.</li>
             <li><strong>Grocery list:</strong> view with live pantry coverage, add, build from your meal plan, edit, check off, and mark purchases to restock your pantry.</li>
-            <li><strong>Meal plan:</strong> read upcoming days and add, move, or remove planned meals.</li>
-            <li><strong>Recipes:</strong> search or browse the catalog, inspect full recipes, and create, edit, or delete your private recipe notes.</li>
+            <li><strong>Meal plan:</strong> read upcoming days, auto-fill empty slots, and add, move, or remove planned meals.</li>
+            <li><strong>Recipes &amp; AI:</strong> search or browse the catalog, find cookable-from-pantry recipes, generate custom recipes, adapt or chef-elevate dishes, suggest side pairings, save generated recipes, and manage private recipe notes.</li>
+            <li><strong>Allergy &amp; profile safety:</strong> <code>profile:read</code> applies your saved allergies, diet, and kitchen preferences when generating or adapting recipes.</li>
           </ul>
           <p className="mcp-setup-footnote">
             When your token expires, sign in to Seasoned again and return here to copy a fresh one.
