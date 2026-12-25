@@ -1,3 +1,4 @@
+import userEvent from '@testing-library/user-event'
 import React from 'react'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import PantryBarcodeScan, { normalizeBarcodeInput } from '../PantryBarcodeScan.jsx'
@@ -137,5 +138,105 @@ describe('PantryBarcodeScan', () => {
 
     playSpy.mockRestore()
     jest.useRealTimers()
+  })
+})
+
+describe('PantryBarcodeScan #718 regressions', () => {
+  test('does not overwrite an open draft when another barcode is detected, and hides broken thumbnails', async () => {
+    const user = userEvent.setup()
+    const onLookup = jest.fn()
+      .mockResolvedValueOnce({
+        barcode: '0076808280098',
+        name: 'Penne pasta',
+        brand: 'Barilla',
+        quantity: 16,
+        unit: 'oz',
+        location: 'pantry',
+        imageUrl: 'https://example.com/broken.jpg',
+      })
+      .mockResolvedValueOnce({
+        barcode: '0011111111111',
+        name: 'Other item',
+        brand: 'Other',
+        quantity: 1,
+        unit: 'can',
+        location: 'pantry',
+        imageUrl: '',
+      })
+
+    let detectCall = 0
+    const origDetector = window.BarcodeDetector
+    const origMedia = navigator.mediaDevices
+    window.BarcodeDetector = class {
+      async detect() {
+        detectCall += 1
+        if (detectCall === 1) return [{ rawValue: '0076808280098' }]
+        return [{ rawValue: '0011111111111' }]
+      }
+    }
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: jest.fn().mockResolvedValue({
+          getTracks: () => [{ stop: jest.fn() }],
+        }),
+      },
+    })
+
+    try {
+      render(<PantryBarcodeScan open onLookup={onLookup} onAdd={jest.fn()} onClose={jest.fn()} />)
+      await user.click(screen.getByRole('button', { name: /start camera scanner/i }))
+
+      const video = document.querySelector('video')
+      Object.defineProperty(video, 'readyState', { configurable: true, value: 4 })
+      video.play = jest.fn().mockResolvedValue()
+
+      await waitFor(() => expect(screen.getByDisplayValue('Penne pasta')).toBeInTheDocument(), { timeout: 2000 })
+
+      // Broken thumbnail hides on error
+      const img = screen.getByRole('img', { name: 'Penne pasta' })
+      fireEvent.error(img)
+      expect(screen.queryByRole('img', { name: 'Penne pasta' })).not.toBeInTheDocument()
+
+      // Wait another tick to ensure second barcode is not looked up while draft is open
+      await new Promise((r) => setTimeout(r, 350))
+      expect(onLookup).toHaveBeenCalledTimes(1)
+      expect(screen.getByDisplayValue('Penne pasta')).toBeInTheDocument()
+    } finally {
+      window.BarcodeDetector = origDetector
+      Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: origMedia })
+    }
+  })
+
+  test('surfaces status feedback when a non-UPC/EAN barcode is detected', async () => {
+    const user = userEvent.setup()
+    const origDetector = window.BarcodeDetector
+    const origMedia = navigator.mediaDevices
+    window.BarcodeDetector = class {
+      async detect() {
+        return [{ rawValue: 'LOT-ABC-123456789' }]
+      }
+    }
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: jest.fn().mockResolvedValue({
+          getTracks: () => [{ stop: jest.fn() }],
+        }),
+      },
+    })
+
+    try {
+      render(<PantryBarcodeScan open onLookup={jest.fn()} onAdd={jest.fn()} onClose={jest.fn()} />)
+      await user.click(screen.getByRole('button', { name: /start camera scanner/i }))
+      const video = document.querySelector('video')
+      Object.defineProperty(video, 'readyState', { configurable: true, value: 4 })
+      video.play = jest.fn().mockResolvedValue()
+
+      await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/non-UPC\/EAN/i), { timeout: 2000 })
+    } finally {
+      window.BarcodeDetector = origDetector
+      Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: origMedia })
+    }
   })
 })

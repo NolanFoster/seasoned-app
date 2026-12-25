@@ -1,3 +1,4 @@
+import userEvent from '@testing-library/user-event'
 import React from 'react'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import PantryModal, { parsePantryIngredient } from '../PantryModal.jsx'
@@ -329,5 +330,72 @@ describe('PantryModal duplicate hint', () => {
     render(<PantryModal {...props} />)
     fireEvent.click(screen.getByRole('button', { name: 'Edit Mayonnaise' }))
     expect(screen.queryByText(/You already have/)).not.toBeInTheDocument()
+  })
+})
+
+describe('PantryModal #718 focus and unsaved scanner guard', () => {
+  test('does not autoFocus manual input on open, and focuses it when clicking Edit', async () => {
+    const user = userEvent.setup()
+    render(
+      <PantryModal
+        open
+        items={[{ id: 1, name: 'chickpeas', quantity: 2, unit: 'cans', location: 'pantry', tags: [] }]}
+        onAdd={jest.fn()}
+        onUpdate={jest.fn()}
+        onRemove={jest.fn()}
+        onClose={jest.fn()}
+      />
+    )
+    const input = screen.getByPlaceholderText('e.g. chickpeas')
+    expect(input).not.toHaveFocus()
+
+    await user.click(screen.getByRole('button', { name: 'Edit chickpeas' }))
+    expect(input).toHaveFocus()
+  })
+
+  test('prompts before discarding an active barcode draft on close or scanner switch', async () => {
+    const user = userEvent.setup()
+    const onClose = jest.fn()
+    const onLookupBarcode = jest.fn().mockResolvedValue({
+      barcode: '0076808280098',
+      name: 'Penne pasta',
+      brand: 'Barilla',
+      quantity: 16,
+      unit: 'oz',
+      location: 'pantry',
+    })
+
+    render(
+      <PantryModal
+        open
+        items={[]}
+        scannerEnabled
+        onScan={jest.fn()}
+        onLookupBarcode={onLookupBarcode}
+        onAdd={jest.fn()}
+        onUpdate={jest.fn()}
+        onRemove={jest.fn()}
+        onClose={onClose}
+      />
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Scan barcode' }))
+    await user.type(screen.getByPlaceholderText('e.g. 0076808280098'), '0076808280098')
+    await user.click(screen.getByRole('button', { name: 'Look up' }))
+    expect(await screen.findByDisplayValue('Penne pasta')).toBeInTheDocument()
+
+    // Try closing -> should prompt, not close immediately
+    await user.click(screen.getByRole('button', { name: 'Close pantry' }))
+    expect(onClose).not.toHaveBeenCalled()
+    expect(screen.getByRole('alert')).toHaveTextContent(/unsaved scanned items/i)
+
+    // Keep editing -> stays open
+    await user.click(screen.getByRole('button', { name: 'Keep editing' }))
+    expect(screen.getByDisplayValue('Penne pasta')).toBeInTheDocument()
+
+    // Close and confirm Discard -> closes
+    await user.click(screen.getByRole('button', { name: 'Close pantry' }))
+    await user.click(screen.getByRole('button', { name: 'Discard' }))
+    expect(onClose).toHaveBeenCalledTimes(1)
   })
 })
