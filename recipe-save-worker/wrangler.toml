@@ -5,8 +5,9 @@ compatibility_date = "2024-01-01"
 # Worker configuration
 workers_dev = true
 
+# Bind the Workers Builds auth-worker script (same as seasoned-mcp-worker).
 services = [
-  { binding = "AUTH_WORKER", service = "auth-worker-production" }
+  { binding = "AUTH_WORKER", service = "auth-worker" }
 ]
 
 # Environment variables
@@ -73,7 +74,7 @@ class_name = "RecipeSaver"
 [env.production]
 name = "recipe-save-worker"
 services = [
-  { binding = "AUTH_WORKER", service = "auth-worker-production" }
+  { binding = "AUTH_WORKER", service = "auth-worker" }
 ]
 [env.production.ai]
 binding = "AI"

@@ -250,5 +250,24 @@ describe('JWTService', () => {
       expect(result.success).toBe(true);
       expect(result.payload?.scope).toBe('recipes:write profile:read');
     });
+
+    it('warns when dropping unknown scopes (stale AGENT_SCOPES would drop profile:read the same way)', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const result = await jwtService.createAgentToken(
+          'u1',
+          'a@b.com',
+          ['recipes:write', 'profile:read', 'not:a-real-scope'],
+          'mcp:c1',
+        );
+        expect(result.success).toBe(true);
+        expect(result.payload?.scope).toBe('recipes:write profile:read');
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(String(warn.mock.calls[0][0])).toContain('not:a-real-scope');
+        expect(String(warn.mock.calls[0][0])).not.toContain('profile:read');
+      } finally {
+        warn.mockRestore();
+      }
+    });
   });
 });

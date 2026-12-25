@@ -71,14 +71,34 @@ jobs:
         working-directory: ./auth-worker
         run: npm ci
 
-      - name: Deploy to Cloudflare Workers
+      # Workers Builds already deploys the top-level `auth-worker` script. This
+      # workflow must still reach `auth-worker-production` (auth.seasonedapp.com)
+      # and can also refresh top-level when Builds is delayed. Without the secret,
+      # both stay stale: createAgentToken drops profile:read and recipe_generate fails.
+      - name: Require CLOUDFLARE_API_TOKEN
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo '::error::Repository secret CLOUDFLARE_API_TOKEN is not set. Add a Cloudflare API token with Workers edit permission, then re-run this workflow. Until auth-worker-production (and/or top-level auth-worker) is redeployed with profile:read in AGENT_SCOPES, recipe_generate fails closed on saved allergies.'
+            exit 1
+          fi
+
+      - name: Deploy top-level auth-worker (Workers Builds / MCP AUTH_WORKER)
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          workingDirectory: './auth-worker'
+          command: deploy
+
+      - name: Deploy auth-worker-production (auth.seasonedapp.com)
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           workingDirectory: './auth-worker'
           command: deploy --env production
 
-      - name: Verify deployment
+      - name: Verify custom-domain deployment
         run: |
           echo "Waiting for deployment to propagate..."
           sleep 10
