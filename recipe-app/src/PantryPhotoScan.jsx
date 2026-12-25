@@ -31,13 +31,14 @@ function normalizedCandidate(item, index) {
   }
 }
 
-export default function PantryPhotoScan({ open, onScan, onAdd, onClose }) {
+export default function PantryPhotoScan({ open, onScan, onAdd, onClose, onDirtyChange }) {
   const [mode, setMode] = useState('photo')
   const [file, setFile] = useState(null)
   const [previewUrl, setPreviewUrl] = useState('')
   const [candidates, setCandidates] = useState([])
   const [status, setStatus] = useState('')
   const [working, setWorking] = useState(false)
+  const [pendingModeSwitch, setPendingModeSwitch] = useState(null)
 
   useEffect(() => {
     if (!open) {
@@ -47,8 +48,13 @@ export default function PantryPhotoScan({ open, onScan, onAdd, onClose }) {
       setStatus('')
       setWorking(false)
       setPreviewUrl('')
+      setPendingModeSwitch(null)
     }
   }, [open])
+
+  useEffect(() => {
+    onDirtyChange?.(candidates.length > 0)
+  }, [candidates.length, onDirtyChange])
 
   useEffect(() => () => {
     if (previewUrl && typeof URL !== 'undefined' && URL.revokeObjectURL) URL.revokeObjectURL(previewUrl)
@@ -121,7 +127,7 @@ export default function PantryPhotoScan({ open, onScan, onAdd, onClose }) {
             quantity: item.quantity === '' ? null : Number(item.quantity),
             unit: item.unit.trim() || null,
             location: item.location,
-            expiresOn: null,
+            expiresOn: item.expiresOn || null,
             tags: [],
           })
           succeededIndices.add(index)
@@ -147,6 +153,37 @@ export default function PantryPhotoScan({ open, onScan, onAdd, onClose }) {
     }
   }
 
+  const selectedCount = candidates.filter((item) => item.selected && item.name.trim()).length
+  const allSelected = candidates.length > 0 && candidates.every((item) => item.selected)
+
+  function applyModeSwitch(nextMode) {
+    setMode(nextMode)
+    setFile(null)
+    setPreviewUrl('')
+    setCandidates([])
+    setStatus('')
+    setPendingModeSwitch(null)
+  }
+
+  function requestModeSwitch(nextMode) {
+    if (nextMode === mode) return
+    if (candidates.length > 0) {
+      setPendingModeSwitch(nextMode)
+      return
+    }
+    applyModeSwitch(nextMode)
+  }
+
+  function toggleSelectAll() {
+    const nextSelected = !allSelected
+    setCandidates((current) => current.map((item) => ({ ...item, selected: nextSelected })))
+  }
+
+  function setAllLocations(nextLocation) {
+    if (!nextLocation) return
+    setCandidates((current) => current.map((item) => ({ ...item, location: nextLocation })))
+  }
+
   return (
     <section className="pantry-scan" aria-labelledby="pantry-scan-title">
       <div className="pantry-scan-heading">
@@ -167,7 +204,7 @@ export default function PantryPhotoScan({ open, onScan, onAdd, onClose }) {
           className={`pantry-scan-mode${mode === 'photo' ? ' pantry-scan-mode--active' : ''}`}
           aria-pressed={mode === 'photo'}
           disabled={working}
-          onClick={() => { setMode('photo'); setStatus('') }}
+          onClick={() => requestModeSwitch('photo')}
         >
           Fridge / Pantry
         </button>
@@ -176,11 +213,25 @@ export default function PantryPhotoScan({ open, onScan, onAdd, onClose }) {
           className={`pantry-scan-mode${mode === 'receipt' ? ' pantry-scan-mode--active' : ''}`}
           aria-pressed={mode === 'receipt'}
           disabled={working}
-          onClick={() => { setMode('receipt'); setStatus('') }}
+          onClick={() => requestModeSwitch('receipt')}
         >
           Grocery Receipt
         </button>
       </div>
+
+      {pendingModeSwitch && (
+        <div className="pantry-scan-confirm" role="alert">
+          <span>Switch scan mode and discard {candidates.length} detected item{candidates.length === 1 ? '' : 's'}?</span>
+          <div className="pantry-scan-actions">
+            <button type="button" className="pantry-primary" onClick={() => applyModeSwitch(pendingModeSwitch)}>
+              Discard &amp; switch
+            </button>
+            <button type="button" className="pantry-form-cancel" onClick={() => setPendingModeSwitch(null)}>
+              Keep items
+            </button>
+          </div>
+        </div>
+      )}
 
       <label className="pantry-scan-upload">
         <span>{mode === 'receipt' ? 'Choose a grocery receipt photo' : 'Choose a fridge, freezer, or pantry photo'}</span>
@@ -194,12 +245,30 @@ export default function PantryPhotoScan({ open, onScan, onAdd, onClose }) {
         <button type="button" className="pantry-leftovers" onClick={scan} disabled={!file || working}>
           {working ? 'Working…' : mode === 'receipt' ? 'Scan receipt' : 'Scan photo'}
         </button>
-        {candidates.length > 0 && <button type="button" className="pantry-primary" onClick={addSelected} disabled={working}>Add selected items</button>}
+        {candidates.length > 0 && (
+          <button type="button" className="pantry-primary" onClick={addSelected} disabled={working || selectedCount === 0}>
+            Add {selectedCount} item{selectedCount === 1 ? '' : 's'}
+          </button>
+        )}
       </div>
 
       {candidates.length > 0 && (
         <div className="pantry-scan-results">
-          <h4>Review detected items</h4>
+          <div className="pantry-scan-results-header">
+            <h4>Review detected items</h4>
+            <div className="pantry-scan-bulk-controls">
+              <button type="button" className="pantry-form-cancel" onClick={toggleSelectAll} disabled={working}>
+                {allSelected ? 'Deselect all' : 'Select all'}
+              </button>
+              <label className="pantry-field pantry-scan-bulk-location">
+                Set all locations
+                <select defaultValue="" onChange={(event) => { setAllLocations(event.target.value); event.target.value = '' }} disabled={working}>
+                  <option value="" disabled>Choose…</option>
+                  {LOCATIONS.map((location) => <option key={location} value={location}>{LOCATION_LABELS[location]}</option>)}
+                </select>
+              </label>
+            </div>
+          </div>
           <p className="pantry-help">Every result is an estimate. Confirm names, quantities, and locations before saving.</p>
           <ul>
             {candidates.map((item, index) => (
@@ -222,6 +291,9 @@ export default function PantryPhotoScan({ open, onScan, onAdd, onClose }) {
                     <select value={item.location} onChange={(event) => updateCandidate(index, 'location', event.target.value)}>
                       {LOCATIONS.map((location) => <option key={location} value={location}>{LOCATION_LABELS[location]}</option>)}
                     </select>
+                  </label>
+                  <label className="pantry-field">Use by
+                    <input type="date" value={item.expiresOn} onChange={(event) => updateCandidate(index, 'expiresOn', event.target.value)} />
                   </label>
                 </div>
                 <span className="pantry-scan-confidence">Estimate confidence: {Math.round(Math.max(0, Math.min(1, item.confidence)) * 100)}%</span>

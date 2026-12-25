@@ -28,13 +28,14 @@ function draftFromProduct(product, fallbackBarcode = '') {
   }
 }
 
-export default function PantryBarcodeScan({ open, onLookup, onAdd, onClose }) {
+export default function PantryBarcodeScan({ open, onLookup, onAdd, onClose, onDirtyChange }) {
   const [manualCode, setManualCode] = useState('')
   const [cameraActive, setCameraActive] = useState(false)
   const [lookingUp, setLookingUp] = useState(false)
   const [saving, setSaving] = useState(false)
   const [status, setStatus] = useState('')
   const [draft, setDraft] = useState(null)
+  const [imageError, setImageError] = useState(false)
   const [addedCount, setAddedCount] = useState(0)
 
   const videoRef = useRef(null)
@@ -42,7 +43,9 @@ export default function PantryBarcodeScan({ open, onLookup, onAdd, onClose }) {
   const intervalRef = useRef(null)
   const zxingControlsRef = useRef(null)
   const busyRef = useRef(false)
+  const draftRef = useRef(false)
   const lastScannedRef = useRef('')
+  const lastIgnoredRawRef = useRef('')
 
   const stopCamera = useCallback(() => {
     if (intervalRef.current) {
@@ -75,11 +78,20 @@ export default function PantryBarcodeScan({ open, onLookup, onAdd, onClose }) {
       setDraft(null)
       setAddedCount(0)
       busyRef.current = false
+      draftRef.current = false
       lastScannedRef.current = ''
+      lastIgnoredRawRef.current = ''
+      setImageError(false)
     }
   }, [open, stopCamera])
 
   useEffect(() => stopCamera, [stopCamera])
+
+  useEffect(() => {
+    draftRef.current = Boolean(draft)
+    setImageError(false)
+    onDirtyChange?.(Boolean(draft))
+  }, [draft, onDirtyChange])
 
   const performLookup = useCallback(async (rawCode) => {
     const code = normalizeBarcodeInput(rawCode)
@@ -110,8 +122,18 @@ export default function PantryBarcodeScan({ open, onLookup, onAdd, onClose }) {
   }, [onLookup])
 
   const handleDetectedCode = useCallback((rawValue) => {
-    const code = normalizeBarcodeInput(rawValue)
-    if (!code || busyRef.current || code === lastScannedRef.current) return
+    if (busyRef.current || draftRef.current) return
+    const raw = String(rawValue || '').trim()
+    const code = normalizeBarcodeInput(raw)
+    if (!code) {
+      if (raw && raw !== lastIgnoredRawRef.current) {
+        lastIgnoredRawRef.current = raw
+        setStatus('Detected a non-UPC/EAN barcode. Point at an 8 to 14 digit product barcode.')
+      }
+      return
+    }
+    if (code === lastScannedRef.current) return
+    lastIgnoredRawRef.current = ''
     if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
       try { navigator.vibrate(60) } catch { /* ignore vibration errors */ }
     }
@@ -155,7 +177,7 @@ export default function PantryBarcodeScan({ open, onLookup, onAdd, onClose }) {
     if (typeof window !== 'undefined' && typeof window.BarcodeDetector === 'function') {
       const detector = new window.BarcodeDetector({ formats: BARCODE_FORMATS })
       intervalRef.current = setInterval(async () => {
-        if (cancelled || !videoRef.current || videoRef.current.readyState < 2 || busyRef.current) return
+        if (cancelled || !videoRef.current || videoRef.current.readyState < 2 || busyRef.current || draftRef.current) return
         try {
           const barcodes = await detector.detect(videoRef.current)
           if (Array.isArray(barcodes) && barcodes.length > 0 && barcodes[0]?.rawValue) {
@@ -308,8 +330,13 @@ export default function PantryBarcodeScan({ open, onLookup, onAdd, onClose }) {
       {draft && (
         <form className="pantry-barcode-card" onSubmit={handleAddDraft}>
           <div className="pantry-barcode-product">
-            {draft.imageUrl && (
-              <img className="pantry-barcode-thumb" src={draft.imageUrl} alt={draft.name || 'Scanned product'} />
+            {draft.imageUrl && !imageError && (
+              <img
+                className="pantry-barcode-thumb"
+                src={draft.imageUrl}
+                alt={draft.name || 'Scanned product'}
+                onError={() => setImageError(true)}
+              />
             )}
             <div className="pantry-barcode-meta">
               <strong>{draft.found ? 'Matched product' : 'Manual entry'}</strong>

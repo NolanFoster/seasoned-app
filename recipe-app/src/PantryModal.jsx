@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { PANTRY_LOCATIONS } from './usePantry.js'
 import PantryPhotoScan from './PantryPhotoScan.jsx'
 import PantryBarcodeScan from './PantryBarcodeScan.jsx'
@@ -160,6 +160,10 @@ export default function PantryModal({
   const [message, setMessage] = useState('')
   const [working, setWorking] = useState(false)
   const [activeScanner, setActiveScanner] = useState(null)
+  const [scannerDirty, setScannerDirty] = useState(false)
+  const [pendingDiscard, setPendingDiscard] = useState(null)
+  const formRef = useRef(null)
+  const nameInputRef = useRef(null)
   const hint = editingId === null ? expiryHint(form) : ''
 
   useEffect(() => {
@@ -168,6 +172,8 @@ export default function PantryModal({
       setForm(EMPTY_FORM)
       setMessage('')
       setActiveScanner(null)
+      setScannerDirty(false)
+      setPendingDiscard(null)
     }
   }, [open])
 
@@ -193,6 +199,37 @@ export default function PantryModal({
     setEditingId(item.id)
     setForm(formFromItem(item))
     setMessage('')
+    formRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' })
+    nameInputRef.current?.focus?.()
+  }
+
+  function requestClose() {
+    if (scannerDirty) {
+      setPendingDiscard({ type: 'close' })
+      return
+    }
+    onClose()
+  }
+
+  function requestSwitchScanner(nextScanner) {
+    if (nextScanner === activeScanner) return
+    if (scannerDirty) {
+      setPendingDiscard({ type: 'switch', nextScanner })
+      return
+    }
+    setActiveScanner(nextScanner)
+  }
+
+  function confirmDiscard() {
+    const action = pendingDiscard
+    setPendingDiscard(null)
+    setScannerDirty(false)
+    if (!action) return
+    if (action.type === 'close') {
+      onClose()
+    } else if (action.type === 'switch') {
+      setActiveScanner(action.nextScanner)
+    }
   }
 
   function cancelEdit() {
@@ -286,7 +323,7 @@ export default function PantryModal({
 
   return (
     <div className="pantry-backdrop" role="presentation" onMouseDown={(event) => {
-      if (event.target === event.currentTarget) onClose()
+      if (event.target === event.currentTarget) requestClose()
     }}>
       <section className="pantry-sheet" role="dialog" aria-modal="true" aria-labelledby="pantry-title">
         <div className="pantry-header">
@@ -294,7 +331,7 @@ export default function PantryModal({
             <h2 id="pantry-title">My pantry</h2>
             <p>Keep track of what you have so future planning can start with your kitchen.</p>
           </div>
-          <button type="button" className="pantry-close" aria-label="Close pantry" onClick={onClose}>×</button>
+          <button type="button" className="pantry-close" aria-label="Close pantry" onClick={requestClose}>×</button>
         </div>
 
         {syncError && (
@@ -319,7 +356,7 @@ export default function PantryModal({
                 type="button"
                 className={`pantry-scan-trigger${activeScanner === 'photo' ? ' pantry-scan-trigger--active' : ''}`}
                 aria-expanded={activeScanner === 'photo'}
-                onClick={() => setActiveScanner((current) => (current === 'photo' ? null : 'photo'))}
+                onClick={() => requestSwitchScanner(activeScanner === 'photo' ? null : 'photo')}
                 disabled={working}
               >
                 {activeScanner === 'photo' ? 'Hide photo / receipt scan' : 'Scan photo or receipt'}
@@ -330,7 +367,7 @@ export default function PantryModal({
                 type="button"
                 className={`pantry-scan-trigger${activeScanner === 'barcode' ? ' pantry-scan-trigger--active' : ''}`}
                 aria-expanded={activeScanner === 'barcode'}
-                onClick={() => setActiveScanner((current) => (current === 'barcode' ? null : 'barcode'))}
+                onClick={() => requestSwitchScanner(activeScanner === 'barcode' ? null : 'barcode')}
                 disabled={working}
               >
                 {activeScanner === 'barcode' ? 'Hide barcode scanner' : 'Scan barcode'}
@@ -339,12 +376,27 @@ export default function PantryModal({
           </div>
         )}
 
+        {pendingDiscard && (
+          <div className="pantry-scan-confirm" role="alert">
+            <span>You have unsaved scanned items. Discard them?</span>
+            <div className="pantry-scan-actions">
+              <button type="button" className="pantry-primary" onClick={confirmDiscard}>
+                Discard
+              </button>
+              <button type="button" className="pantry-form-cancel" onClick={() => setPendingDiscard(null)}>
+                Keep editing
+              </button>
+            </div>
+          </div>
+        )}
+
         {scannerEnabled && onScan && activeScanner === 'photo' && (
           <PantryPhotoScan
             open={activeScanner === 'photo'}
             onScan={onScan}
             onAdd={onAdd}
-            onClose={() => setActiveScanner(null)}
+            onClose={() => requestSwitchScanner(null)}
+            onDirtyChange={setScannerDirty}
           />
         )}
 
@@ -353,17 +405,18 @@ export default function PantryModal({
             open={activeScanner === 'barcode'}
             onLookup={onLookupBarcode}
             onAdd={onAdd}
-            onClose={() => setActiveScanner(null)}
+            onClose={() => requestSwitchScanner(null)}
+            onDirtyChange={setScannerDirty}
           />
         )}
 
-        <form className="pantry-form" onSubmit={handleSubmit}>
+        <form ref={formRef} className="pantry-form" onSubmit={handleSubmit}>
           <div className="pantry-form-heading">
             <h3>{editingId === null ? 'Add an item' : 'Edit item'}</h3>
             {editingId !== null && <button type="button" className="pantry-form-cancel" onClick={cancelEdit}>Cancel edit</button>}
           </div>
           <label className="pantry-field pantry-field--wide">Ingredient
-            <input autoFocus={editingId === null} type="text" value={form.name} aria-describedby={duplicates.length > 0 ? 'pantry-duplicate-hint' : undefined} onChange={(event) => updateField('name', event.target.value)} placeholder="e.g. chickpeas" maxLength={200} />
+            <input ref={nameInputRef} type="text" value={form.name} aria-describedby={duplicates.length > 0 ? 'pantry-duplicate-hint' : undefined} onChange={(event) => updateField('name', event.target.value)} placeholder="e.g. chickpeas" maxLength={200} />
           </label>
           {duplicates.length > 0 && (
             <p id="pantry-duplicate-hint" className="pantry-help pantry-help--warning" role="status">{duplicateHint(duplicates)}</p>
