@@ -132,3 +132,77 @@ describe('PantryPhotoScan #718 bulk review and mode-switch guard', () => {
     expect(screen.getByRole('heading', { name: 'Scan a grocery receipt' })).toBeInTheDocument()
   })
 })
+
+describe('PantryPhotoScan coverage for #777 diff', () => {
+  test('bulk location, Use by edits, and keep-items mode-switch guard', async () => {
+    const user = userEvent.setup()
+    const onScan = jest.fn().mockResolvedValue([
+      { name: 'milk', quantity: 1, unit: 'gallon', location: 'fridge', confidence: 0.9 },
+      { name: 'pasta', quantity: 2, unit: 'boxes', location: 'pantry', confidence: 0.85 },
+    ])
+    const onAdd = jest.fn().mockResolvedValue({})
+    render(<PantryPhotoScan open onScan={onScan} onAdd={onAdd} onClose={jest.fn()} />)
+
+    await user.upload(document.querySelector('input[type="file"]'), new File(['img'], 'fridge.jpg', { type: 'image/jpeg' }))
+    await user.click(screen.getByRole('button', { name: /scan photo/i }))
+    await screen.findByRole('button', { name: 'Add 2 items' })
+
+    // Bulk "Set all locations" moves every candidate; an empty choice is ignored.
+    await user.selectOptions(screen.getByLabelText('Set all locations'), 'freezer')
+    const locationSelects = screen.getAllByLabelText('Location')
+    expect(locationSelects.every((select) => select.value === 'freezer')).toBe(true)
+
+    // Per-row Use by date flows into onAdd.
+    const useByInputs = screen.getAllByLabelText('Use by')
+    fireEvent.change(useByInputs[0], { target: { value: '2030-01-02' } })
+    await user.click(screen.getByRole('button', { name: 'Add 2 items' }))
+    await waitFor(() => expect(onAdd).toHaveBeenCalledWith(expect.objectContaining({ name: 'milk', expiresOn: '2030-01-02' })))
+  })
+
+  test('Keep items cancels a pending mode switch and keeps candidates', async () => {
+    const user = userEvent.setup()
+    const onScan = jest.fn().mockResolvedValue([
+      { name: 'eggs', quantity: 12, unit: 'count', location: 'fridge', confidence: 0.9 },
+    ])
+    render(<PantryPhotoScan open onScan={onScan} onAdd={jest.fn()} onClose={jest.fn()} />)
+    await user.upload(document.querySelector('input[type="file"]'), new File(['img'], 'fridge.jpg', { type: 'image/jpeg' }))
+    await user.click(screen.getByRole('button', { name: /scan photo/i }))
+    await screen.findByDisplayValue('eggs')
+
+    await user.click(screen.getByRole('button', { name: 'Grocery Receipt' }))
+    expect(screen.getByRole('alert')).toHaveTextContent(/discard 1 detected item\b/i)
+    await user.click(screen.getByRole('button', { name: 'Keep items' }))
+
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByDisplayValue('eggs')).toBeInTheDocument()
+    expect(screen.getByText('Scan a pantry photo')).toBeInTheDocument()
+  })
+
+  test('switching back to Fridge / Pantry with no candidates switches immediately', async () => {
+    const user = userEvent.setup()
+    render(<PantryPhotoScan open onScan={jest.fn()} onAdd={jest.fn()} onClose={jest.fn()} />)
+    await user.click(screen.getByRole('button', { name: 'Grocery Receipt' }))
+    expect(screen.getByRole('heading', { name: 'Scan a grocery receipt' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Fridge / Pantry' }))
+    expect(screen.getByRole('heading', { name: 'Scan a pantry photo' })).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+})
+
+describe('PantryPhotoScan reset on close', () => {
+  test('clears unsaved results when the scanner is closed and reopened', async () => {
+    const onScan = jest.fn().mockResolvedValue([
+      { name: 'butter', quantity: 1, unit: 'stick', location: 'fridge', confidence: 0.9 },
+    ])
+    const { rerender } = render(<PantryPhotoScan open onScan={onScan} onAdd={jest.fn()} onClose={jest.fn()} />)
+    fireEvent.change(screen.getByLabelText('Choose a fridge, freezer, or pantry photo'), {
+      target: { files: [new File(['img'], 'fridge.jpg', { type: 'image/jpeg' })] },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Scan photo' }))
+    await screen.findByDisplayValue('butter')
+
+    rerender(<PantryPhotoScan open={false} onScan={onScan} onAdd={jest.fn()} onClose={jest.fn()} />)
+    rerender(<PantryPhotoScan open onScan={onScan} onAdd={jest.fn()} onClose={jest.fn()} />)
+    expect(screen.queryByDisplayValue('butter')).not.toBeInTheDocument()
+  })
+})

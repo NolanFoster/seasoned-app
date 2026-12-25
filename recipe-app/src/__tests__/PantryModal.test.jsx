@@ -399,3 +399,109 @@ describe('PantryModal #718 focus and unsaved scanner guard', () => {
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('PantryModal #777 scanner switch guard coverage', () => {
+  test('prompts before leaving an unsaved photo scan, then switches on Discard', async () => {
+    const user = userEvent.setup()
+    const onScan = jest.fn().mockResolvedValue([
+      { name: 'spinach', quantity: 1, unit: 'bag', location: 'fridge', confidence: 0.9 },
+    ])
+    render(
+      <PantryModal
+        open
+        items={[]}
+        scannerEnabled
+        onScan={onScan}
+        onLookupBarcode={jest.fn()}
+        onAdd={jest.fn()}
+        onUpdate={jest.fn()}
+        onRemove={jest.fn()}
+        onClose={jest.fn()}
+      />
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Scan photo or receipt' }))
+    await user.upload(document.querySelector('input[type="file"]'), new File(['img'], 'fridge.jpg', { type: 'image/jpeg' }))
+    await user.click(screen.getByRole('button', { name: /scan photo/i }))
+    await screen.findByDisplayValue('spinach')
+
+    await user.click(screen.getByRole('button', { name: 'Scan barcode' }))
+    expect(screen.getByRole('alert')).toHaveTextContent(/unsaved scanned items/i)
+    expect(screen.getByText('Scan a pantry photo')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Discard' }))
+    expect(screen.queryByText('Scan a pantry photo')).not.toBeInTheDocument()
+    expect(screen.getByText('Scan a barcode')).toBeInTheDocument()
+  })
+
+  test('closing the photo scanner with unsaved results asks first, and Discard closes the scanner panel', async () => {
+    const user = userEvent.setup()
+    const onScan = jest.fn().mockResolvedValue([
+      { name: 'rice', quantity: 1, unit: 'bag', location: 'pantry', confidence: 0.9 },
+    ])
+    render(
+      <PantryModal
+        open
+        items={[]}
+        scannerEnabled
+        onScan={onScan}
+        onLookupBarcode={jest.fn()}
+        onAdd={jest.fn()}
+        onUpdate={jest.fn()}
+        onRemove={jest.fn()}
+        onClose={jest.fn()}
+      />
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Scan photo or receipt' }))
+    await user.upload(document.querySelector('input[type="file"]'), new File(['img'], 'pantry.jpg', { type: 'image/jpeg' }))
+    await user.click(screen.getByRole('button', { name: /scan photo/i }))
+    await screen.findByDisplayValue('rice')
+
+    await user.click(screen.getByRole('button', { name: 'Close scan' }))
+    expect(screen.getByRole('alert')).toHaveTextContent(/unsaved scanned items/i)
+    await user.click(screen.getByRole('button', { name: 'Discard' }))
+
+    expect(screen.queryByText('Scan a pantry photo')).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+})
+
+describe('PantryModal #777 barcode close guard', () => {
+  test('Close barcode with an unsaved draft asks first and Discard closes the barcode panel', async () => {
+    const user = userEvent.setup()
+    const onLookupBarcode = jest.fn().mockResolvedValue({
+      barcode: '0076808280098',
+      name: 'Penne pasta',
+      brand: 'Barilla',
+      quantity: 16,
+      unit: 'oz',
+      location: 'pantry',
+    })
+    render(
+      <PantryModal
+        open
+        items={[]}
+        scannerEnabled
+        onScan={jest.fn()}
+        onLookupBarcode={onLookupBarcode}
+        onAdd={jest.fn()}
+        onUpdate={jest.fn()}
+        onRemove={jest.fn()}
+        onClose={jest.fn()}
+      />
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Scan barcode' }))
+    await user.type(screen.getByPlaceholderText('e.g. 0076808280098'), '0076808280098')
+    await user.click(screen.getByRole('button', { name: 'Look up' }))
+    expect(await screen.findByDisplayValue('Penne pasta')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Close barcode' }))
+    expect(screen.getByRole('alert')).toHaveTextContent(/unsaved scanned items/i)
+    await user.click(screen.getByRole('button', { name: 'Discard' }))
+
+    expect(screen.queryByText('Scan a barcode')).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+})

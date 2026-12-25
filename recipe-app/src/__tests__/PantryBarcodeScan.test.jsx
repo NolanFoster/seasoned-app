@@ -240,3 +240,34 @@ describe('PantryBarcodeScan #718 regressions', () => {
     }
   })
 })
+
+describe('PantryBarcodeScan coverage for #777 diff', () => {
+  test('hides a broken product thumbnail and resets state when closed', async () => {
+    const onLookup = jest.fn().mockResolvedValue({
+      barcode: '0076808280098',
+      name: 'Penne Rigate',
+      brand: 'Barilla',
+      quantity: 454,
+      unit: 'g',
+      location: 'pantry',
+      imageUrl: 'https://images.openfoodfacts.org/broken.jpg',
+    })
+    const { container, rerender } = render(
+      <PantryBarcodeScan open onLookup={onLookup} onAdd={jest.fn()} onClose={jest.fn()} />
+    )
+
+    fireEvent.change(screen.getByLabelText('Barcode number'), { target: { value: '0076808280098' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Look up' }))
+    await screen.findByDisplayValue('Penne Rigate')
+
+    const thumb = container.querySelector('img.pantry-barcode-thumb')
+    expect(thumb).toBeInTheDocument()
+    fireEvent.error(thumb)
+    expect(container.querySelector('img.pantry-barcode-thumb')).not.toBeInTheDocument()
+
+    // Closing the scanner clears the draft and its refs/flags.
+    rerender(<PantryBarcodeScan open={false} onLookup={onLookup} onAdd={jest.fn()} onClose={jest.fn()} />)
+    rerender(<PantryBarcodeScan open onLookup={onLookup} onAdd={jest.fn()} onClose={jest.fn()} />)
+    expect(screen.queryByDisplayValue('Penne Rigate')).not.toBeInTheDocument()
+  })
+})
