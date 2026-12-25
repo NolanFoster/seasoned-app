@@ -28,7 +28,8 @@
     "./plan-interchange": "./plan-interchange.js",
     "./flavour-reward-map": "./flavour-reward-map.js",
     "./ingredient-entity": "./ingredient-entity.js",
-    "./cook-program": "./cook-program.js"
+    "./cook-program": "./cook-program.js",
+    "./alcohol-composition-v1": "./alcohol-composition-v1.js"
   },
   "scripts": {
     "test": "node test-simple.js",
