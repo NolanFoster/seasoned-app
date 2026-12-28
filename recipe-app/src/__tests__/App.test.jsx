@@ -187,14 +187,16 @@ describe('Generation request builder', () => {
   })
 
   test('includes a bounded pantry ingredient snapshot only when requested', () => {
+    // Expiry is relative to today: a fixed past date is filtered out as expired and would fail later.
+    const expiresOn = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
     expect(buildGenerationRequest({
       dishName: 'Chickpea bowl',
       overrides: { usePantry: true },
       pantryPlannerEnabled: true,
-      pantryItems: [{ id: 1, name: 'chickpeas', quantity: 2, unit: 'cans', expiresOn: '2026-12-01', tags: ['staple'] }],
+      pantryItems: [{ id: 1, name: 'chickpeas', quantity: 2, unit: 'cans', expiresOn, tags: ['staple'] }],
     })).toMatchObject({
       usePantry: true,
-      pantryIngredients: [{ name: 'chickpeas', quantity: 2, unit: 'cans', expiresOn: '2026-12-01' }],
+      pantryIngredients: [{ name: 'chickpeas', quantity: 2, unit: 'cans', expiresOn }],
     })
   })
 })
