@@ -176,3 +176,69 @@ describe('renderRecipeCard uncertainty disclosure', () => {
     expect(html).not.toContain('recipe-uncertainty-banner')
   })
 })
+
+describe('renderRecipeCard ingredient sub-sections (#642)', () => {
+  it('renders grouped sub-sections with h4 headings and separate semantic ul lists', () => {
+    const html = renderRecipeCard({
+      name: 'Layer Cake',
+      ingredients: [
+        'Cooking spray',
+        'For the cake:',
+        '2 cups flour',
+        '### For the frosting:',
+        '**Glaze:**',
+        '1 cup sugar',
+        'For the topping',
+        '1 cup berries',
+        { type: 'header', name: 'Garnish' },
+        '1 sprig parsley',
+        { name: 'mint leaves', section: 'Finishing' },
+        { name: 'lemon zest', group: 'Finishing' },
+      ],
+    });
+
+    expect(html).toContain('<ul><li>Cooking spray</li></ul>');
+    expect(html).toContain('<div class="recipe-ingredient-group"><h4 class="recipe-ingredient-subheading">For the cake</h4><ul><li>2 cups flour</li></ul></div>');
+    expect(html).toContain('<h4 class="recipe-ingredient-subheading">Glaze</h4>');
+    expect(html).toContain('<h4 class="recipe-ingredient-subheading">For the topping</h4>');
+    expect(html).toContain('<h4 class="recipe-ingredient-subheading">Garnish</h4>');
+    expect(html).toContain('<h4 class="recipe-ingredient-subheading">Finishing</h4>');
+    expect(html).not.toContain('For the frosting</h4>');
+  });
+
+  it('escapes HTML in ingredient sub-section headings', () => {
+    const html = renderRecipeCard({
+      name: 'Escaped',
+      ingredients: ['<script>bad</script>:', '1 cup rice'],
+    });
+    expect(html).not.toContain('<script>bad</script>');
+    expect(html).toContain('&lt;script&gt;bad&lt;/script&gt;');
+  });
+
+  it('renders quantity, unit, and name for structured ingredient objects and respects header flags', () => {
+    const html = renderRecipeCard({
+      name: 'Structured Stir Fry',
+      ingredients: [
+        { text: 'For the sauce:' },
+        { quantity: 2, unit: 'tbsp', name: 'soy sauce' },
+        { amount: 1, measure: 'cup', ingredient: 'broth' },
+        { raw: '1 tsp sesame oil' },
+        { isHeader: false, name: 'kosher salt' },
+        { quantity: 2, unit: 'cups', name: '2 cups water' },
+        { quantity: 1, unit: 'cup', name: '2% milk' },
+        { quantity: 2, name: '2 eggs' },
+        42,
+      ],
+    });
+
+    expect(html).toContain('<h4 class="recipe-ingredient-subheading">For the sauce</h4>');
+    expect(html).toContain('<li>2 tbsp soy sauce</li>');
+    expect(html).toContain('<li>1 cup broth</li>');
+    expect(html).toContain('<li>1 tsp sesame oil</li>');
+    expect(html).toContain('<li>kosher salt</li>');
+    expect(html).toContain('<li>2 cups water</li>');
+    expect(html).toContain('<li>1 cup 2% milk</li>');
+    expect(html).toContain('<li>2 eggs</li>');
+    expect(html).toContain('<li>42</li>');
+  });
+});

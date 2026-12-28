@@ -107,6 +107,32 @@ is the only key — a caller cannot read or write another person's plan.
 | `PUT` | `/me/meal-plan` | Replace the plan and the Up Next staging list |
 | `GET` | `/me/grocery-list` | Read the authenticated user's grocery list |
 | `PUT` | `/me/grocery-list` | Replace the grocery list and its last-generated timestamp |
+| `PATCH` | `/me/meal-plan` | Apply item-level ops (`add`, `remove`, `move`) to the stored plan |
+| `PATCH` | `/me/grocery-list` | Apply item-level ops (`add`, `update`, `set_completed`, `remove`, `remove_completed`) |
+
+Every stored document carries a server-assigned `revision` that increments on each write.
+A `PUT` may send `expectedRevision` to be refused with `409` if the document moved since it
+was read.
+
+`PATCH` is for writers that should not replace the whole document, such as agents. It names
+only what changes, and the worker applies the ops to the current stored document with
+compare-and-swap on `revision`. Without `expectedRevision`, a patch that loses a race is
+re-applied to the newer document. With it, the patch is refused with `409` and the current
+document. Each op is safe to retry: unknown ids come back as `notFound` in `results` rather
+than failing the patch. `add` merges into an unchecked item with the same name and unit
+unless `mergeDuplicates` is `false`. `source` (`user-added` or `agent`) is recorded on new
+items and entries.
+
+```json
+{
+  "ops": [
+    { "op": "add", "item": { "name": "Eggs", "quantity": "12" } },
+    { "op": "set_completed", "ids": ["k3x9..."], "completed": true }
+  ],
+  "expectedRevision": 7,
+  "source": "agent"
+}
+```
 
 Both `PUT`s take `clientUpdatedAt`, the epoch-millisecond time of the edit as the client saw
 it. A save whose timestamp predates the stored one is refused with `409` and the newer stored
@@ -184,8 +210,8 @@ wrangler d1 create user-db
 # Apply the schema
 wrangler d1 execute user-db --file=./schema.sql
 
-# Existing environments: apply additive migrations in order
-npm run migrate:profile:preview
+# Existing environments: apply pending migrations (see "Database migrations")
+npm run migrate:live
 ```
 
 ### 3. Update Configuration
@@ -427,34 +453,39 @@ SELECT * FROM user_login_history ORDER BY login_timestamp DESC LIMIT 10;
 
 This project follows the same license as the main recipe-app repository.
 
-### Passkey database migration
+### Database migrations
 
-Passkey credential and audit storage is added by `migrations/001_add_passkey_credentials.sql`.
-Apply it once to each existing D1 environment **before** deploying the updated workers:
+Schema changes live in `migrations/NNN_*.sql` and are applied with
+`wrangler d1 migrations apply`. It runs every migration a database has not
+recorded yet, in order, and records each in that database's `d1_migrations`
+table. One command brings any environment up to date:
 
-```sh
-cd user-management-worker
-npm run migrate:preview   # or migrate:staging / migrate:production
-```
+| Script | Worker | D1 database |
+|---|---|---|
+| `npm run migrate:live` | `user-management-worker` (top level). The deployed app calls this one, and Workers Builds deploys it from `main` | `user-db-preview` (`863a849b…`) |
+| `npm run migrate:preview` | `user-management-worker-preview` | `user-db-preview`, the same database as `live` |
+| `npm run migrate:staging` | `user-management-worker-staging` | `user-db-staging` |
+| `npm run migrate:production` | `user-management-worker-production` | `user-db-production` |
 
-The migration is additive. Do not run `schema.sql` against a populated database because the
-legacy setup script contains destructive `DROP TABLE` statements. Configure the same
-`PASSKEY_SERVICE_TOKEN` secret on the auth and user-management workers for each deployed
-environment.
+`npm run migrate:status:<env>` lists what is applied and what is pending.
 
-### Meal plan database migration
+**Migrate before deploying.** Workers Builds deploys the top-level worker on
+every push to `main` that touches this folder. If a release needs a new
+migration, run `npm run migrate:live` first. Otherwise routes that use the new
+tables or columns answer 500 until you do.
 
-Per-user meal plan and grocery list storage is added by `migrations/005_add_meal_plan_sync.sql`.
-Apply it to each D1 environment **before** deploying the updated worker, otherwise the sync
-routes answer 500 while the app keeps working from its local copy:
+Writing migrations:
 
-```sh
-cd user-management-worker
-npm run migrate:mealplan:preview   # or :staging / :production
-```
+- Add a new numbered file; never edit one that has shipped.
+- Make it safe to re-run where SQLite allows (`CREATE ... IF NOT EXISTS`).
+  `ALTER TABLE ... ADD COLUMN` cannot be, so it relies on the `d1_migrations`
+  record to run once.
+- Never run `schema.sql` against a populated database. It is for new databases
+  only, and the legacy setup script contains destructive `DROP TABLE`
+  statements.
 
-The migration is additive: it creates `meal_plans` and `grocery_lists` and touches no existing
-table.
+Configure the same `PASSKEY_SERVICE_TOKEN` secret on the auth and
+user-management workers for each deployed environment.
 
 ### Passkey storage and internal access
 

@@ -7,6 +7,7 @@ import { useMealPlan } from './MealPlanContext.jsx'
 import { DragProvider } from './DragContext.jsx'
 import { useDragContext } from './useDragContext.js'
 import { createEmptyDay } from './utils/mealPlanMigration.js'
+import { toLocalDateString } from './utils/localDate.js'
 import './MealPlanner.css'
 
 // --- Inline SVG Icons ---
@@ -83,7 +84,7 @@ function buildWeekDays() {
     return {
       day: dayNames[date.getDay()],
       date: `${months[date.getMonth()]} ${date.getDate()}`,
-      dateString: date.toISOString().split('T')[0],
+      dateString: toLocalDateString(date),
     }
   })
 }
@@ -174,7 +175,10 @@ function MealPlannerContent({
     return () => window.removeEventListener('scroll', handleScroll)
   }, [])
 
-  const resolvedOpacity = isOpen ? 1 : opacity
+  // While the drawer is open the toggle would float over the drawer's own
+  // header buttons (it sat right on top of "Move week"), so it steps aside and
+  // the drawer's X button closes the planner instead.
+  const resolvedOpacity = isOpen ? 0 : opacity
   const hidden = resolvedOpacity === 0
 
   const handleDragStart = (start) => {
@@ -206,7 +210,12 @@ function MealPlannerContent({
         aria-label={isOpen ? 'Close meal planner' : 'Open meal planner'}
         aria-expanded={isOpen}
         data-testid="open-meal-planner-btn"
-        style={{ opacity: resolvedOpacity, pointerEvents: hidden ? 'none' : undefined }}
+        style={{
+          opacity: resolvedOpacity,
+          pointerEvents: hidden ? 'none' : undefined,
+          visibility: isOpen ? 'hidden' : undefined,
+        }}
+        tabIndex={isOpen ? -1 : undefined}
       >
         <CalendarIcon size={20} />
       </button>

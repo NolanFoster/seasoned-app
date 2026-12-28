@@ -8,6 +8,7 @@ import { EmailService } from './services/email-service';
 import { JWTService } from './services/jwt-service';
 import { PasskeyService, isAuthenticationResponse, isRegistrationResponse } from './services/passkey-service';
 import { encryptEmail } from './utils/crypto';
+import { fetchUserManagement } from './utils/user-management';
 
 const app = new Hono<{ Bindings: Env }>();
 type AuthContext = Context<{ Bindings: Env }>;
@@ -25,8 +26,17 @@ function hasInternalAuth(c: AuthContext): boolean {
   return typeof token === 'string' && token.length > 0 && c.req.header('X-Internal-Auth') === token;
 }
 
+function hasAgentInternalAuth(c: AuthContext): boolean {
+  if (c.env.ENVIRONMENT === 'development') return true;
+  const header = c.req.header('X-Internal-Auth');
+  if (!header) return false;
+  if (c.env.MCP_INTERNAL_TOKEN && header === c.env.MCP_INTERNAL_TOKEN) return true;
+  if (c.env.PASSKEY_SERVICE_TOKEN && header === c.env.PASSKEY_SERVICE_TOKEN) return true;
+  return false;
+}
+
 async function getActiveUser(env: Env, userId: string): Promise<boolean> {
-  const response = await fetch(`${env.USER_MANAGEMENT_WORKER_URL}/users/${encodeURIComponent(userId)}`, {
+  const response = await fetchUserManagement(env, `/users/${encodeURIComponent(userId)}`, {
     headers: userManagementHeaders(env),
   });
   if (!response.ok) return false;
@@ -41,7 +51,7 @@ async function getActiveUser(env: Env, userId: string): Promise<boolean> {
 async function rememberEmailForPasskeys(env: Env, userId: string, email: string): Promise<void> {
   if (!env.EMAIL_ENCRYPTION_KEY) return;
   try {
-    const response = await fetch(`${env.USER_MANAGEMENT_WORKER_URL}/users/${encodeURIComponent(userId)}`, {
+    const response = await fetchUserManagement(env, `/users/${encodeURIComponent(userId)}`, {
       method: 'PUT',
       headers: userManagementHeaders(env, true),
       body: JSON.stringify({ email_encrypted: await encryptEmail(email, env.EMAIL_ENCRYPTION_KEY) }),
@@ -53,11 +63,11 @@ async function rememberEmailForPasskeys(env: Env, userId: string, email: string)
 }
 
 async function ensureUserForOTP(env: Env, userId: string): Promise<boolean> {
-  const response = await fetch(`${env.USER_MANAGEMENT_WORKER_URL}/users/${encodeURIComponent(userId)}`, {
+  const response = await fetchUserManagement(env, `/users/${encodeURIComponent(userId)}`, {
     headers: userManagementHeaders(env),
   });
   if (response.status === 404) {
-    const createResponse = await fetch(`${env.USER_MANAGEMENT_WORKER_URL}/users`, {
+    const createResponse = await fetchUserManagement(env, `/users`, {
       method: 'POST',
       headers: userManagementHeaders(env, true),
       body: JSON.stringify({ email_hash: userId, account_type: 'FREE' }),
@@ -117,7 +127,7 @@ app.get('/health', async (c) => {
 
   try {
     // Test User Management Worker connectivity
-    const response = await fetch(`${env.USER_MANAGEMENT_WORKER_URL}/health`);
+    const response = await fetchUserManagement(env, `/health`);
     if (response.ok) {
       health.services.user_management = 'healthy';
     } else {
@@ -286,7 +296,7 @@ app.post('/otp/verify', async (c) => {
 
       // Record successful login (best effort after account status is confirmed).
       try {
-        const loginResponse = await fetch(`${c.env.USER_MANAGEMENT_WORKER_URL}/login-history`, {
+        const loginResponse = await fetchUserManagement(c.env, `/login-history`, {
           method: 'POST',
           headers: userManagementHeaders(c.env, true),
           body: JSON.stringify({
@@ -782,6 +792,50 @@ app.get('/', (c) => {
       }
     ]
   });
+});
+
+// Internal: mint a short-lived (<= 5 min), scoped downstream JWT for seasoned-mcp-worker
+app.post('/internal/agent-token', async (c) => {
+  if (!hasAgentInternalAuth(c)) {
+    return c.json({ success: false, message: 'Forbidden' }, 403);
+  }
+  let body: Record<string, unknown>;
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ success: false, message: 'Invalid JSON body' }, 400);
+  }
+  const userId = typeof body.userId === 'string' ? body.userId.trim() : '';
+  const email = typeof body.email === 'string' ? body.email.trim() : '';
+  const clientId = typeof body.clientId === 'string' ? body.clientId.trim() : '';
+  const scopes = Array.isArray(body.scopes)
+    ? body.scopes.filter((s): s is string => typeof s === 'string')
+    : typeof body.scope === 'string'
+      ? body.scope.split(/\s+/).filter(Boolean)
+      : [];
+  const expiresIn = typeof body.expiresIn === 'number' ? body.expiresIn : undefined;
+
+  if (!userId || !email || !clientId) {
+    return c.json({ success: false, message: 'userId, email, and clientId are required' }, 400);
+  }
+
+  try {
+    const jwtService = new JWTService(c.env);
+    const result = await jwtService.createAgentToken(userId, email, scopes, `mcp:${clientId}`, expiresIn);
+    if (!result.success || !result.token || !result.payload) {
+      return c.json({ success: false, message: result.error || 'Invalid agent token request' }, 400);
+    }
+    return c.json({
+      success: true,
+      token: result.token,
+      expiresAt: result.payload.exp,
+      scope: result.payload.scope,
+      act: result.payload.act,
+    });
+  } catch (error) {
+    console.error('Error minting agent token:', error);
+    return c.json({ success: false, message: 'Authentication is not configured on this deployment' }, 503);
+  }
 });
 
 // 404 handler

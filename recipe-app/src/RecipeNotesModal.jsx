@@ -105,7 +105,9 @@ export default function RecipeNotesModal({
 
         {syncError && (
           <p className="recipe-notes-status recipe-notes-status--offline" role="status">
-            Working offline: {syncError}
+            {!/^Working offline:/i.test(syncError) && /offline|unavailable|network|failed to fetch/i.test(syncError)
+              ? `Working offline: ${syncError}`
+              : syncError}
           </p>
         )}
         {message && <p className="recipe-notes-status" role="status">{message}</p>}

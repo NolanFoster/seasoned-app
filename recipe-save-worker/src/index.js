@@ -3,6 +3,8 @@
 
 import { compressData, generateRecipeId, decompressData } from '../../shared/kv-storage.js';
 import { calculateNutritionalFacts, extractServingsFromYield } from '../../shared/nutrition-calculator.js';
+import { getHouseholdMeasureGramsMode } from '../../shared/household-measure-v1.js';
+import { refreshUncertaintyNutrition } from '../../shared/uncertainty.js';
 import {
   getIngredientEntityMode,
   prepareGroundingIngredients,
@@ -13,6 +15,16 @@ import {
   normalizeCompositionGapFillCacheKey
 } from '../../shared/composition-gap-fill.js';
 import { log as baseLog, generateRequestId } from '../../shared/utility-functions.js';
+import { authorizeWriteRequest } from './auth.js';
+
+function redactHeaders(headers) {
+  const out = {};
+  for (const [key, value] of headers.entries()) {
+    const lower = key.toLowerCase();
+    out[key] = (lower === 'authorization' || lower === 'x-internal-auth') ? '[REDACTED]' : value;
+  }
+  return out;
+}
 
 // Wrapper to automatically add worker context
 function log(level, message, data = {}, context = {}) {
@@ -207,6 +219,108 @@ export function parseIngredientsForNutrition(ingredients) {
   }).filter(ing => ing.name && ing.quantity > 0); // Filter out invalid ingredients
 }
 
+// The client stores the uncertainty summary it was shown, which was built
+// before nutrition was calculated here. Re-assess its nutrition dimension so
+// the stored record does not keep reporting "nutrition not calculated".
+function withFreshNutritionUncertainty(recipe) {
+  if (!recipe?.uncertaintySummary || !recipe.nutrition) return recipe;
+  try {
+    return {
+      ...recipe,
+      uncertaintySummary: refreshUncertaintyNutrition(recipe.uncertaintySummary, recipe)
+    };
+  } catch {
+    return recipe;
+  }
+}
+
+// --- Ownership and archive -------------------------------------------------
+// The catalog is shared, so a recipe a user saved stays theirs to change. The
+// worker verifies the caller and hands the Durable Object its identity in these
+// headers (always overwritten, never taken from the client).
+export const CALLER_USER_HEADER = 'X-Seasoned-User';
+export const CALLER_MODE_HEADER = 'X-Seasoned-Auth-Mode';
+
+/** Fields only the worker sets; an edit can never write them. */
+const PROTECTED_RECIPE_FIELDS = ['id', 'ownerId', 'createdAt', 'updatedAt', 'version', 'archivedAt', 'archivedBy'];
+/** Fields that are internal bookkeeping and not returned to readers. */
+const PRIVATE_RECIPE_FIELDS = ['ownerId', 'archivedBy'];
+const MAX_TITLE_LENGTH = 300;
+
+/** Copies a request with the verified caller's identity (and nothing client-supplied). */
+export function withCallerIdentity(request, auth) {
+  const headers = new Headers(request.headers);
+  headers.delete(CALLER_USER_HEADER);
+  headers.delete(CALLER_MODE_HEADER);
+  if (auth?.ok) {
+    headers.set(CALLER_MODE_HEADER, auth.mode || 'unknown');
+    if (auth.userId) headers.set(CALLER_USER_HEADER, auth.userId);
+  }
+  return new Request(request, { headers });
+}
+
+function callerOf(request) {
+  return {
+    mode: request.headers.get(CALLER_MODE_HEADER) || null,
+    userId: request.headers.get(CALLER_USER_HEADER) || null
+  };
+}
+
+function jsonResponse(body, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' }
+  });
+}
+
+/**
+ * Null when `caller` may change `recipe`, otherwise the failure to return.
+ * Recipes saved before ownership was recorded have no owner and stay open to
+ * any authenticated writer, exactly as before; the internal service token
+ * (clipper) may always write.
+ */
+function ownershipFailure(recipe, caller) {
+  if (!recipe?.ownerId) return null;
+  if (caller.mode === 'internal') return null;
+  if (caller.userId && caller.userId === recipe.ownerId) return null;
+  return { success: false, status: 403, code: 'not_owner', error: 'Only the person who saved this recipe can change it' };
+}
+
+/** A DO result as a response: failures carry their own `status` (default 400). */
+function resultResponse(result) {
+  const { status, ...body } = result;
+  return jsonResponse(body, result.success ? 200 : (status ?? 400));
+}
+
+function withoutPrivateFields(recipe) {
+  if (!recipe || typeof recipe !== 'object') return recipe;
+  const copy = { ...recipe };
+  for (const field of PRIVATE_RECIPE_FIELDS) delete copy[field];
+  return copy;
+}
+
+/** Strips what an edit may not write, and checks the fields it may. */
+function cleanRecipeUpdates(updates) {
+  if (!updates || typeof updates !== 'object' || Array.isArray(updates)) {
+    return { error: 'Updates must be an object of recipe fields' };
+  }
+  const cleaned = { ...updates };
+  for (const field of PROTECTED_RECIPE_FIELDS) delete cleaned[field];
+  for (const [field, value] of Object.entries(cleaned)) {
+    if (value === undefined) delete cleaned[field];
+  }
+  if (Object.keys(cleaned).length === 0) return { error: 'No editable fields were provided' };
+  if ('title' in cleaned
+    && (typeof cleaned.title !== 'string' || !cleaned.title.trim() || cleaned.title.length > MAX_TITLE_LENGTH)) {
+    return { error: `Title must be 1-${MAX_TITLE_LENGTH} characters` };
+  }
+  for (const field of ['ingredients', 'instructions']) {
+    if (field in cleaned && !Array.isArray(cleaned[field])) return { error: `${field} must be a list` };
+  }
+  if ('title' in cleaned) cleaned.title = cleaned.title.trim();
+  return { updates: cleaned };
+}
+
 // Durable Object class for handling atomic recipe saves
 export class RecipeSaver {
   constructor(state, env) {
@@ -230,7 +344,7 @@ export class RecipeSaver {
       method,
       path,
       url: request.url,
-      headers: Object.fromEntries(request.headers.entries())
+      headers: redactHeaders(request.headers)
     });
 
     try {
@@ -242,6 +356,10 @@ export class RecipeSaver {
         response = await this.handleUpdate(request, requestId);
       } else if (path === '/delete' && method === 'DELETE') {
         response = await this.handleDelete(request, requestId);
+      } else if (path === '/archive' && method === 'POST') {
+        response = await this.handleArchive(request, requestId, true);
+      } else if (path === '/restore' && method === 'POST') {
+        response = await this.handleArchive(request, requestId, false);
       } else if (path === '/status' && method === 'GET') {
         response = await this.handleStatus(request, requestId);
       } else if (path === '/get' && method === 'GET') {
@@ -334,8 +452,13 @@ export class RecipeSaver {
             };
           }
 
+          let priorRecord = null;
           if (existing) {
             log('info', 'Overwriting existing recipe', { requestId, recipeId });
+            // An overwrite replaces the whole record, so it is a change like any other.
+            priorRecord = await decompressData(existing);
+            const denied = ownershipFailure(priorRecord, callerOf(request));
+            if (denied) return denied;
           }
 
           // Process and download images
@@ -344,12 +467,23 @@ export class RecipeSaver {
 
           // Calculate nutrition if missing
           log('info', 'Checking for nutrition information', { requestId, recipeId });
-          const recipeWithNutrition = await this.calculateAndAddNutrition(processedRecipe, requestId);
+          const recipeWithNutrition = withFreshNutritionUncertainty(
+            await this.calculateAndAddNutrition(processedRecipe, requestId)
+          );
 
           // Create recipe record with metadata
+          // Ownership and archive state come from the worker, never from the payload.
+          const {
+            ownerId: _clientOwner,
+            archivedAt: _clientArchivedAt,
+            archivedBy: _clientArchivedBy,
+            ...clientFields
+          } = recipeWithNutrition;
+          const ownerId = priorRecord?.ownerId || callerOf(request).userId || null;
           const recipeRecord = {
-            ...recipeWithNutrition,
+            ...clientFields,
             id: recipeId,
+            ...(ownerId ? { ownerId } : {}),
             createdAt: new Date().toISOString(),
             updatedAt: new Date().toISOString(),
             version: 1
@@ -418,7 +552,7 @@ export class RecipeSaver {
           return {
             success: true,
             id: recipeId,
-            recipe: recipeRecord
+            recipe: withoutPrivateFields(recipeRecord)
           };
         } catch (error) {
           const duration = Date.now() - startTime;
@@ -445,10 +579,7 @@ export class RecipeSaver {
         }
       });
 
-      return new Response(JSON.stringify(result), {
-        status: result.success ? 200 : 400,
-        headers: { 'Content-Type': 'application/json' }
-      });
+      return resultResponse(result);
     } catch (error) {
       const duration = Date.now() - startTime;
       log('error', 'Save operation failed', {
@@ -484,6 +615,13 @@ export class RecipeSaver {
         });
       }
 
+      const cleaned = cleanRecipeUpdates(updates);
+      if (cleaned.error) {
+        log('warn', 'Update request validation failed', { requestId, recipeId, error: cleaned.error });
+        return jsonResponse({ success: false, code: 'invalid', error: cleaned.error }, 400);
+      }
+      const safeUpdates = cleaned.updates;
+
       log('info', 'Processing update for recipe', { requestId, recipeId });
 
       const result = await this.state.blockConcurrencyWhile(async () => {
@@ -511,9 +649,35 @@ export class RecipeSaver {
             title: existingRecipe.title
           });
 
+          const denied = ownershipFailure(existingRecipe, callerOf(request));
+          if (denied) return denied;
+
+          // An archived recipe is out of the search index; an edit would put it back.
+          if (existingRecipe.archivedAt) {
+            return {
+              success: false,
+              status: 409,
+              code: 'archived',
+              error: 'This recipe is archived. Restore it before editing.'
+            };
+          }
+
+          // Optimistic concurrency for callers that edit from a copy they read earlier.
+          const expectedVersion = options.expectedVersion;
+          if (expectedVersion !== undefined && expectedVersion !== null
+            && Number(expectedVersion) !== (existingRecipe.version || 1)) {
+            return {
+              success: false,
+              status: 409,
+              code: 'version_conflict',
+              error: 'The recipe changed since it was read. Read it again and retry.',
+              currentVersion: existingRecipe.version || 1
+            };
+          }
+
           // Process images in updates if any
           log('info', 'Processing images in updates', { requestId, recipeId });
-          const processedUpdates = await this.processRecipeImages(updates, recipeId, existingRecipe, requestId);
+          const processedUpdates = await this.processRecipeImages(safeUpdates, recipeId, existingRecipe, requestId);
 
           // Apply updates
           let updatedRecipe = {
@@ -526,9 +690,11 @@ export class RecipeSaver {
 
           // Calculate nutrition if missing or ingredients changed
           if (!updatedRecipe.nutrition || 
-              (updates.ingredients && JSON.stringify(updates.ingredients) !== JSON.stringify(existingRecipe.ingredients))) {
+              (safeUpdates.ingredients && JSON.stringify(safeUpdates.ingredients) !== JSON.stringify(existingRecipe.ingredients))) {
             log('info', 'Recalculating nutrition due to missing data or ingredient changes', { requestId, recipeId });
-            updatedRecipe = await this.calculateAndAddNutrition(updatedRecipe, requestId);
+            updatedRecipe = withFreshNutritionUncertainty(
+              await this.calculateAndAddNutrition(updatedRecipe, requestId)
+            );
           } else {
             const feature = withIngredientEntityFeature(updatedRecipe, this.env, {
               requestedDietary: updatedRecipe.dietaryComparison?.requestedDietary ?? updatedRecipe.requestedDietary ?? null,
@@ -606,7 +772,7 @@ export class RecipeSaver {
           return {
             success: true,
             id: recipeId,
-            recipe: updatedRecipe
+            recipe: withoutPrivateFields(updatedRecipe)
           };
         } catch (error) {
           const duration = Date.now() - startTime;
@@ -631,10 +797,7 @@ export class RecipeSaver {
         }
       });
 
-      return new Response(JSON.stringify(result), {
-        status: result.success ? 200 : 400,
-        headers: { 'Content-Type': 'application/json' }
-      });
+      return resultResponse(result);
     } catch (error) {
       const duration = Date.now() - startTime;
       log('error', 'Update operation failed', {
@@ -688,6 +851,8 @@ export class RecipeSaver {
           // Decompress to get image URLs for cleanup
           log('debug', 'Decompressing recipe for image cleanup', { requestId, recipeId });
           const recipe = await decompressData(compressedData);
+          const denied = ownershipFailure(recipe, callerOf(request));
+          if (denied) return denied;
           log('debug', 'Recipe decompressed for deletion', { 
             requestId, 
             recipeId, 
@@ -754,10 +919,7 @@ export class RecipeSaver {
         }
       });
 
-      return new Response(JSON.stringify(result), {
-        status: result.success ? 200 : 400,
-        headers: { 'Content-Type': 'application/json' }
-      });
+      return resultResponse(result);
     } catch (error) {
       const duration = Date.now() - startTime;
       log('error', 'Delete operation failed', {
@@ -768,6 +930,76 @@ export class RecipeSaver {
       });
       throw error;
     }
+  }
+
+  /**
+   * Archive hides a recipe from search and browsing without destroying it: the
+   * record, its images and its id stay, so meal plans that reference it keep
+   * working and restore brings it straight back. Both directions are
+   * idempotent, and the search index is re-synced even when the state already
+   * matches so that a retry repairs an earlier partial failure.
+   */
+  async handleArchive(request, requestId, archive) {
+    const operation = archive ? 'archive' : 'restore';
+    const requestBody = await request.json().catch(() => ({}));
+    const recipeId = typeof requestBody?.recipeId === 'string' ? requestBody.recipeId.trim() : '';
+    if (!recipeId) {
+      return jsonResponse({ success: false, error: 'Recipe ID is required' }, 400);
+    }
+
+    const result = await this.state.blockConcurrencyWhile(async () => {
+      const compressed = await this.env.RECIPE_STORAGE.get(recipeId);
+      if (!compressed) return { success: false, status: 404, error: 'Recipe not found' };
+
+      const existing = await decompressData(compressed);
+      const caller = callerOf(request);
+      const denied = ownershipFailure(existing, caller);
+      if (denied) return denied;
+
+      const alreadyInState = archive ? Boolean(existing.archivedAt) : !existing.archivedAt;
+      let record = existing;
+      if (!alreadyInState) {
+        const now = new Date().toISOString();
+        record = { ...existing, updatedAt: now, version: (existing.version || 1) + 1 };
+        if (archive) {
+          record.archivedAt = now;
+          if (caller.userId) record.archivedBy = caller.userId;
+        } else {
+          delete record.archivedAt;
+          delete record.archivedBy;
+        }
+        await this.env.RECIPE_STORAGE.put(recipeId, await compressData(record));
+      }
+
+      const searchSynced = (await this.syncWithSearchDB(record, archive ? 'delete' : 'create', requestId)) !== false;
+      if (!archive && !alreadyInState) {
+        try {
+          await this.env.EMBEDDING_QUEUE.sendBatch([{ body: recipeId }]);
+        } catch (queueError) {
+          log('warn', 'Failed to queue restored recipe for embedding', { requestId, recipeId, error: queueError.message });
+        }
+      }
+
+      await this.state.storage.put(`operation:${recipeId}`, {
+        status: 'completed',
+        timestamp: new Date().toISOString(),
+        operation,
+        requestId
+      });
+      log('info', `Recipe ${operation}d`, { requestId, recipeId, alreadyInState, searchSynced });
+
+      return {
+        success: true,
+        id: recipeId,
+        archived: Boolean(record.archivedAt),
+        ...(record.archivedAt ? { archivedAt: record.archivedAt } : {}),
+        alreadyInState,
+        version: record.version || 1,
+        searchSynced
+      };
+    });
+
+    return resultResponse(result);
   }
 
   async handleStatus(request, requestId) {
@@ -869,7 +1101,7 @@ export class RecipeSaver {
         title: recipe.title
       });
 
-      return new Response(JSON.stringify(recipe), {
+      return new Response(JSON.stringify(withoutPrivateFields(recipe)), {
         headers: { 'Content-Type': 'application/json' }
       });
     } catch (error) {
@@ -1295,6 +1527,7 @@ export class RecipeSaver {
       // repeating work for an already-grounded record.
       const groundingEnabled = isNutritionGroundingEnabled(this.env);
       const compositionGapFillMode = getCompositionGapFillMode(this.env);
+      const householdMeasureMode = getHouseholdMeasureGramsMode(this.env);
       const hasNutrition = recipe.nutrition && Object.keys(recipe.nutrition).length > 0;
       const existingProvenance = recipe.nutritionProvenance;
       const alreadyGrounded = existingProvenance?.schemaVersion === 'NutritionGroundingV1'
@@ -1381,7 +1614,13 @@ export class RecipeSaver {
           servings,
           coverageThreshold: this.env.NUTRITION_DB_COVERAGE_THRESHOLD,
           compositionGapFillFlag: compositionGapFillMode,
-          compositionGapFill
+          compositionGapFill,
+          householdMeasureGramsFlag: householdMeasureMode,
+          measureLogger: (event) => log(
+            'info',
+            'Household measure shadow decision',
+            { requestId, recipeId: recipe.id, ...event }
+          )
         });
         if (nutritionResult.success && nutritionResult.nutrition) {
           recipe.nutrition = nutritionResult.nutrition;
@@ -1396,6 +1635,11 @@ export class RecipeSaver {
                 : {}
             }).recipe;
           }
+        } else if (householdMeasureMode === 'on') {
+          if (nutritionResult.nutritionProvenance) {
+            recipe.nutritionProvenance = nutritionResult.nutritionProvenance;
+          }
+          delete recipe.nutrition;
         }
       } else {
         nutritionResult = await calculateNutritionalFacts(
@@ -1483,11 +1727,13 @@ export class RecipeSaver {
           hasTags: !!nodeData.properties.tags.length
         });
 
+        const searchHeaders = {
+          'Content-Type': 'application/json',
+          ...(this.env.SEARCH_DB_INTERNAL_TOKEN ? { 'X-Internal-Auth': this.env.SEARCH_DB_INTERNAL_TOKEN } : {})
+        };
         const response = await fetch(`${searchDbUrl}/api/nodes`, {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json'
-          },
+          headers: searchHeaders,
           body: JSON.stringify(nodeData)
         });
 
@@ -1507,9 +1753,13 @@ export class RecipeSaver {
         // Delete node from search database
         log('debug', 'Deleting from search database', { requestId, recipeId: recipe.id });
         
-        const response = await fetch(`${searchDbUrl}/api/nodes/${recipe.id}`, {
-          method: 'DELETE'
-        });
+        const deleteInit = {
+          method: 'DELETE',
+          ...(this.env.SEARCH_DB_INTERNAL_TOKEN
+            ? { headers: { 'X-Internal-Auth': this.env.SEARCH_DB_INTERNAL_TOKEN } }
+            : {})
+        };
+        const response = await fetch(`${searchDbUrl}/api/nodes/${recipe.id}`, deleteInit);
 
         if (!response.ok && response.status !== 404) {
           const error = await response.text();
@@ -1523,6 +1773,7 @@ export class RecipeSaver {
           duration: `${duration}ms`
         });
       }
+      return true;
     } catch (error) {
       const duration = Date.now() - startTime;
       log('error', 'Search database sync error', {
@@ -1538,6 +1789,8 @@ export class RecipeSaver {
       if (this.env.SENTRY_DSN) {
         // Report to error tracking service if configured
       }
+
+      return false;
     }
   }
 }
@@ -1556,7 +1809,7 @@ export default {
       method,
       path,
       url: request.url,
-      headers: Object.fromEntries(request.headers.entries())
+      headers: redactHeaders(request.headers)
     });
 
     // CORS headers
@@ -1598,7 +1851,7 @@ export default {
         const doUrl = new URL(request.url);
         doUrl.pathname = '/get';
         doUrl.searchParams.set('id', recipeId);
-        const doResponse = await stub.fetch(new Request(doUrl, request));
+        const doResponse = await stub.fetch(new Request(doUrl, withCallerIdentity(request, null)));
         const newHeaders = new Headers(doResponse.headers);
         Object.entries(corsHeaders).forEach(([k, v]) => newHeaders.set(k, v));
         return new Response(doResponse.body, { status: doResponse.status, headers: newHeaders });
@@ -1606,6 +1859,20 @@ export default {
 
       // Route to Durable Object for all recipe operations
       if (path.startsWith('/recipe')) {
+        let auth = null;
+        if (method !== 'GET') {
+          auth = await authorizeWriteRequest(request, env);
+          if (!auth.ok) {
+            return new Response(JSON.stringify(auth.body), {
+              status: auth.status,
+              headers: {
+                ...corsHeaders,
+                'Content-Type': 'application/json',
+                ...(auth.status === 401 ? { 'WWW-Authenticate': 'Bearer realm="seasoned-recipes"' } : {}),
+              },
+            });
+          }
+        }
         log('info', 'Routing to Durable Object', { requestId, path });
         
         // Get or create Durable Object instance
@@ -1624,7 +1891,7 @@ export default {
           doUrl: doUrl.toString() 
         });
 
-        const response = await stub.fetch(new Request(doUrl, request));
+        const response = await stub.fetch(new Request(doUrl, withCallerIdentity(request, auth)));
         
         // Add CORS headers to response
         const newHeaders = new Headers(response.headers);
@@ -1649,8 +1916,19 @@ export default {
 
       // Batch operations endpoint
       if (path === '/batch' && method === 'POST') {
+        const auth = await authorizeWriteRequest(request, env);
+        if (!auth.ok) {
+          return new Response(JSON.stringify(auth.body), {
+            status: auth.status,
+            headers: {
+              ...corsHeaders,
+              'Content-Type': 'application/json',
+              ...(auth.status === 401 ? { 'WWW-Authenticate': 'Bearer realm="seasoned-recipes"' } : {}),
+            },
+          });
+        }
         log('info', 'Handling batch operations', { requestId });
-        const response = await handleBatchOperations(request, env, corsHeaders, requestId);
+        const response = await handleBatchOperations(request, env, corsHeaders, requestId, auth);
         
         const duration = Date.now() - startTime;
         log('info', 'Batch operations completed', { requestId, duration: `${duration}ms` });
@@ -1682,7 +1960,7 @@ export default {
 };
 
 // Handle batch operations
-async function handleBatchOperations(request, env, corsHeaders, requestId) {
+async function handleBatchOperations(request, env, corsHeaders, requestId, auth = null) {
   log('info', 'Starting batch operations processing', { requestId });
   const startTime = Date.now();
 
@@ -1712,6 +1990,8 @@ async function handleBatchOperations(request, env, corsHeaders, requestId) {
     log('info', 'Processing batch operations', { requestId, operationCount: operations.length });
 
     const results = [];
+    // Batched writes are changes like any other: the verified caller travels with each one.
+    const doHeaders = withCallerIdentity(new Request('http://do/', { headers: { 'Content-Type': 'application/json' } }), auth).headers;
     const id = env.RECIPE_SAVER.idFromName('global-recipe-saver');
     const stub = env.RECIPE_SAVER.get(id);
 
@@ -1734,7 +2014,7 @@ async function handleBatchOperations(request, env, corsHeaders, requestId) {
             log('debug', 'Executing save operation in batch', { requestId, operationId });
             response = await stub.fetch(new Request('http://do/save', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers: doHeaders,
               body: JSON.stringify(op.data)
             }));
             break;
@@ -1742,7 +2022,7 @@ async function handleBatchOperations(request, env, corsHeaders, requestId) {
             log('debug', 'Executing update operation in batch', { requestId, operationId });
             response = await stub.fetch(new Request('http://do/update', {
               method: 'PUT',
-              headers: { 'Content-Type': 'application/json' },
+              headers: doHeaders,
               body: JSON.stringify(op.data)
             }));
             break;
@@ -1750,7 +2030,7 @@ async function handleBatchOperations(request, env, corsHeaders, requestId) {
             log('debug', 'Executing delete operation in batch', { requestId, operationId });
             response = await stub.fetch(new Request('http://do/delete', {
               method: 'DELETE',
-              headers: { 'Content-Type': 'application/json' },
+              headers: doHeaders,
               body: JSON.stringify(op.data)
             }));
             break;

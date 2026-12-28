@@ -123,6 +123,25 @@ describe('worker requests', () => {
       clientUpdatedAt: 0,
     })
   })
+
+  it('preserves revision, notes, source, and expectedRevision on grocery sync', async () => {
+    global.fetch.mockImplementation(() => jsonResponse({
+      success: true,
+      exists: true,
+      data: {
+        revision: 7,
+        items: [{ id: 'g1', name: 'Eggs', category: 'Dairy', completed: false, quantity: '12', unit: '', notes: 'Costco', source: 'agent' }],
+        lastGeneratedAt: null,
+        clientUpdatedAt: 123,
+      },
+    }))
+    const loaded = await fetchGroceryList(API, 'token-1')
+    expect(loaded.revision).toBe(7)
+    expect(loaded.items[0]).toMatchObject({ notes: 'Costco', source: 'agent' })
+
+    await saveGroceryList(API, 'token-1', { items: loaded.items, lastGeneratedAt: null, clientUpdatedAt: 124, expectedRevision: 7 })
+    expect(JSON.parse(global.fetch.mock.calls[1][1].body)).toMatchObject({ expectedRevision: 7 })
+  })
 })
 
 

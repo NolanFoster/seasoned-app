@@ -5,10 +5,11 @@ import { logger } from 'hono/logger';
 import { Bindings } from './types/env';
 import { UserDatabaseService } from './services/user-database';
 import { DEFAULT_PROFILE, validateCulinaryProfileInput } from './services/culinary-profile';
-import { PantryService, validatePantryItemInput } from './services/pantry';
+import { PantryService, normalizePantryItemInput, validatePantryBatchEnvelope, validatePantryItemInput } from './services/pantry';
 import { PantryLedgerConflictError, PantryLedgerService, validatePantryLedgerEventInput } from './services/pantry-ledger';
-import { detectPantryItems, MAX_PANTRY_PHOTO_BYTES, validatePantryPhoto } from './services/pantry-scan';
+import { detectPantryItems, MAX_PANTRY_PHOTO_BYTES, normalizeScanMode, validatePantryPhoto } from './services/pantry-scan';
 import type { PantryScanFile } from './services/pantry-scan';
+import { BarcodeLookupUpstreamError, lookupBarcodeProduct, normalizeBarcode } from './services/pantry-barcode';
 import { RecipeNotesService, validateRecipeNoteInput } from './services/recipe-notes';
 import { CulinaryEventsService, validateCulinaryEventInput } from './services/culinary-events';
 import {
@@ -16,11 +17,15 @@ import {
   EMPTY_MEAL_PLAN,
   MealPlanService,
   isStaleWrite,
+  parseExpectedRevision,
   validateGroceryListInput,
   validateMealPlanInput,
 } from './services/meal-plan';
+import type { PatchOutcome } from './services/meal-plan';
+import { ITEM_SOURCES, parseGroceryOps, parseMealPlanOps } from './services/document-ops';
+import type { ItemSource } from './services/document-ops';
 
-const app = new Hono<{ Bindings: Bindings; Variables: { userId: string } }>();
+const app = new Hono<{ Bindings: Bindings; Variables: { userId: string; actor?: string | null; scopes?: string[] | null } }>();
 
 const JWT_ISSUER = 'auth-worker.nolanfoster.workers.dev';
 const JWT_AUDIENCE = 'seasoned-app';
@@ -30,7 +35,7 @@ const JWT_AUDIENCE = 'seasoned-app';
 // It is reported separately so the failure is diagnosable from the response and
 // the logs, while genuine token problems stay indistinguishable from each other.
 type AuthOutcome =
-  | { status: 'authenticated'; userId: string }
+  | { status: 'authenticated'; userId: string; actor: string | null; scopes: string[] | null }
   | { status: 'unauthenticated' }
   | { status: 'unconfigured' };
 
@@ -52,13 +57,29 @@ async function authenticateRequest(c: { env: Bindings; req: { header(name: strin
       audience: JWT_AUDIENCE,
       algorithms: ['HS256'],
     });
-    return typeof payload.sub === 'string' && payload.sub.length > 0
-      ? { status: 'authenticated', userId: payload.sub }
-      : { status: 'unauthenticated' };
+    if (typeof payload.sub !== 'string' || payload.sub.length === 0) return { status: 'unauthenticated' };
+    const act = payload.act && typeof payload.act === 'object' && !Array.isArray(payload.act)
+      ? (payload.act as Record<string, unknown>).sub
+      : undefined;
+    const actor = typeof act === 'string' && act.trim().length > 0 ? act.trim() : null;
+    const scopes = typeof payload.scope === 'string'
+      ? payload.scope.split(/\s+/).filter(Boolean)
+      : null;
+    return { status: 'authenticated', userId: payload.sub, actor, scopes };
   } catch {
     // Invalid tokens are intentionally indistinguishable from missing tokens.
     return { status: 'unauthenticated' };
   }
+}
+
+function requiredScopeForRoute(method: string, path: string): string | null {
+  const isRead = method === 'GET' || method === 'HEAD';
+  if (isPantryPath(path)) return isRead ? 'pantry:read' : 'pantry:write';
+  if (path === '/me/meal-plan') return isRead ? 'plan:read' : 'plan:write';
+  if (path === '/me/grocery-list') return isRead ? 'grocery:read' : 'grocery:write';
+  if (isRecipeNotesPath(path)) return isRead ? 'recipes:read' : 'recipes:write';
+  if (path === '/me/culinary-profile' || isCulinaryEventsPath(path)) return isRead ? 'profile:read' : 'profile:write';
+  return null;
 }
 
 function culinaryProfileEnabled(env: Bindings): boolean {
@@ -79,6 +100,7 @@ function pantryLedgerEnabled(env: Bindings): boolean {
 
 function isPantryPath(path: string): boolean {
   return path === '/me/pantry-items' || path.startsWith('/me/pantry-items/') || path === '/me/pantry-scan'
+    || path.startsWith('/me/pantry-barcode/')
     || path === '/me/pantry-ledger' || path.startsWith('/me/pantry-ledger/');
 }
 
@@ -104,6 +126,11 @@ function isMealPlanSyncPath(path: string): boolean {
 
 function isCulinaryEventsPath(path: string): boolean {
   return path === '/me/culinary-events' || path === '/me/inferred-preferences';
+}
+
+function expectsJsonBody(method: string, path: string): boolean {
+  if (path === '/me/pantry-scan') return false; // multipart photo upload
+  return method === 'POST' || method === 'PUT' || method === 'PATCH';
 }
 
 function hasPasskeyServiceAccess(c: { env: Bindings; req: { header(name: string): string | undefined } }): boolean {
@@ -146,7 +173,31 @@ app.use('*', async (c, next) => {
     if (auth.status === 'unauthenticated') {
       return c.json({ success: false, message: 'Authentication required' }, 401);
     }
+    if (auth.actor) {
+      const requiredScope = requiredScopeForRoute(c.req.method, c.req.path);
+      if (!requiredScope || !auth.scopes?.includes(requiredScope)) {
+        return c.json({
+          success: false,
+          code: 'forbidden_scope',
+          requiredScope,
+          message: `Token is missing required scope: ${requiredScope ?? 'unknown'}`,
+        }, 403);
+      }
+    }
     c.set('userId', auth.userId);
+    c.set('actor', auth.actor);
+    c.set('scopes', auth.scopes);
+    // A body that is not JSON is the caller's mistake, so it is a 400, never
+    // the generic 500 each route's catch-all would otherwise report. Agents
+    // treat 5xx as retryable, and retrying a malformed body never succeeds.
+    // Hono caches the parsed body, so routes reuse this parse.
+    if (expectsJsonBody(c.req.method, c.req.path)) {
+      try {
+        await c.req.json();
+      } catch {
+        return c.json({ success: false, code: 'invalid_json', message: 'Request body must be valid JSON' }, 400);
+      }
+    }
     await next();
     return;
   }
@@ -355,12 +406,33 @@ app.patch('/me/pantry-items/:item_id', async (c) => {
       : body;
     const errors = validatePantryItemInput(input, { partial: true });
     if (errors.length > 0) return c.json({ success: false, message: 'Invalid pantry item', errors }, 400);
+    if (Object.keys(normalizePantryItemInput(input, { partial: true })).length === 0) {
+      return c.json({ success: false, message: 'Invalid pantry item', errors: ['Provide at least one field to update'] }, 400);
+    }
 
     const item = await new PantryService(c.env.USER_DB).updateItem(c.get('userId'), itemId, input);
     if (!item) return c.json({ success: false, message: 'Pantry item not found or no fields to update' }, 404);
     return c.json({ success: true, data: item });
   } catch (error) {
     console.error('Error updating pantry item:', error);
+    return c.json({ success: false, message: 'Internal server error' }, 500);
+  }
+});
+
+// Batch update: PATCH on the collection with `{ updates: [{ id, ...fields }] }`. The request is
+// rejected (400) only when the envelope is malformed; otherwise it answers 200 with one result
+// per entry, in order, because entries succeed or fail independently (not atomic).
+app.patch('/me/pantry-items', async (c) => {
+  try {
+    const body = await c.req.json();
+    const updates = body && typeof body === 'object' && !Array.isArray(body) ? (body as Record<string, unknown>).updates : undefined;
+    const errors = validatePantryBatchEnvelope(updates);
+    if (errors.length > 0) return c.json({ success: false, message: 'Invalid pantry batch update', errors }, 400);
+
+    const outcome = await new PantryService(c.env.USER_DB).batchUpdateItems(c.get('userId'), updates as unknown[]);
+    return c.json({ success: true, data: outcome });
+  } catch (error) {
+    console.error('Error batch updating pantry items:', error);
     return c.json({ success: false, message: 'Internal server error' }, 500);
   }
 });
@@ -399,7 +471,7 @@ app.post('/me/pantry-ledger/propose', async (c) => {
     const input = body && typeof body === 'object' && !Array.isArray(body) && body.event && typeof body.event === 'object'
       ? body.event
       : body;
-    const errors = validatePantryLedgerEventInput(input, 'debit_cook');
+    const errors = validatePantryLedgerEventInput(input, ['debit_cook', 'debit_waste']);
     if (errors.length > 0) return c.json({ success: false, message: 'Invalid pantry ledger proposal', errors }, 400);
     const proposal = await new PantryLedgerService(c.env.USER_DB).propose(c.get('userId'), input);
     return c.json({ success: true, data: proposal });
@@ -414,7 +486,7 @@ app.post('/me/pantry-ledger/propose', async (c) => {
 app.post('/me/pantry-ledger/propose-debits', async (c) => {
   const body = await c.req.json();
   const input = body && typeof body === 'object' && !Array.isArray(body) && body.event && typeof body.event === 'object' ? body.event : body;
-  const errors = validatePantryLedgerEventInput(input, 'debit_cook');
+  const errors = validatePantryLedgerEventInput(input, ['debit_cook', 'debit_waste']);
   if (errors.length > 0) return c.json({ success: false, message: 'Invalid pantry ledger proposal', errors }, 400);
   try {
     const proposal = await new PantryLedgerService(c.env.USER_DB).propose(c.get('userId'), input);
@@ -499,18 +571,51 @@ app.post('/me/pantry-scan', async (c) => {
     const errors = validatePantryPhoto(file);
     if (errors.length > 0) return c.json({ success: false, message: errors[0] }, 400);
 
-    const items = await detectPantryItems(file as PantryScanFile, ai);
+    const mode = normalizeScanMode(body.mode);
+    const items = await detectPantryItems(file as PantryScanFile, ai, { mode });
     return c.json({
       success: true,
       data: {
         items,
+        mode,
         processedEphemerally: true,
-        message: items.length ? 'Review these estimates before adding them to your pantry.' : 'No food items were detected.',
+        message: items.length
+          ? 'Review these estimates before adding them to your pantry.'
+          : mode === 'receipt'
+            ? 'No food items were detected on that receipt.'
+            : 'No food items were detected.',
       },
     });
   } catch (error) {
     console.error('Error scanning pantry photo:', error);
     return c.json({ success: false, message: 'Could not scan that pantry photo. Try another image.' }, 502);
+  }
+});
+
+// Look up packaged food metadata by UPC/EAN barcode via Open Food Facts.
+// Returns editable product details; never creates pantry rows automatically.
+app.get('/me/pantry-barcode/:code', async (c) => {
+  const code = normalizeBarcode(c.req.param('code'));
+  if (!code) {
+    return c.json({ success: false, code: 'invalid_barcode', message: 'Barcode must be 8 to 14 digits' }, 400);
+  }
+  try {
+    const result = await lookupBarcodeProduct(code);
+    if (!result.found) {
+      return c.json({
+        success: false,
+        code: 'barcode_not_found',
+        message: 'No product found for that barcode. You can still add it manually.',
+      }, 404);
+    }
+    return c.json({ success: true, data: result.product });
+  } catch (error) {
+    if (error instanceof BarcodeLookupUpstreamError) {
+      console.error('Error looking up barcode:', error.message);
+      return c.json({ success: false, code: 'barcode_lookup_unavailable', message: 'Barcode lookup is temporarily unavailable. Try again or add manually.' }, 502);
+    }
+    console.error('Unexpected error looking up barcode:', error);
+    return c.json({ success: false, message: 'Internal server error' }, 500);
   }
 });
 
@@ -646,6 +751,70 @@ app.put('/me/grocery-list', async (c) => {
     return c.json({ success: true, data: result });
   } catch (error) {
     console.error('Error saving grocery list:', error);
+    return c.json({ success: false, message: 'Internal server error' }, 500);
+  }
+});
+
+// Item-level edits. Unlike PUT, a PATCH names only what changes, and the
+// worker applies it to the stored document with compare-and-swap, so a second
+// writer (another tab, or an agent) cannot overwrite edits it never saw.
+type PatchBody = { ops?: unknown; source?: unknown } & Record<string, unknown>;
+
+function parsePatchEnvelope(body: unknown): { body: PatchBody; source: ItemSource; errors: string[] } {
+  const envelope = (body && typeof body === 'object' && !Array.isArray(body) ? body : {}) as PatchBody;
+  const errors: string[] = [];
+  const source = envelope.source ?? 'user-added';
+  if (!ITEM_SOURCES.includes(source as ItemSource)) errors.push(`source must be one of ${ITEM_SOURCES.join(', ')}`);
+  const rawRevision = envelope.expectedRevision ?? envelope.expected_revision;
+  if (rawRevision !== undefined && rawRevision !== null && parseExpectedRevision(envelope) === null) {
+    errors.push('expectedRevision must be a non-negative integer');
+  }
+  return { body: envelope, source: source as ItemSource, errors };
+}
+
+function patchResponse<T>(c: { json: (body: unknown, status?: number) => Response }, outcome: PatchOutcome<T>, label: string): Response {
+  switch (outcome.status) {
+    case 'ok':
+      return c.json({ success: true, data: outcome.document, results: outcome.results });
+    case 'stale':
+      return c.json({ success: false, stale: true, message: `The ${label} changed; re-read it and retry`, data: outcome.current }, 409);
+    case 'invalid':
+      return c.json({ success: false, message: `Invalid ${label}`, errors: outcome.errors }, 400);
+    case 'busy':
+      return c.json({ success: false, code: 'conflict_retry', message: `The ${label} is being edited elsewhere; retry shortly` }, 409);
+  }
+}
+
+app.patch('/me/grocery-list', async (c) => {
+  try {
+    const { body, source, errors } = parsePatchEnvelope(await c.req.json());
+    const parsed = parseGroceryOps(body.ops);
+    errors.push(...parsed.errors);
+    if (errors.length > 0 || !parsed.ops) return c.json({ success: false, message: 'Invalid grocery list patch', errors }, 400);
+    const outcome = await new MealPlanService(c.env.USER_DB).patchGroceryList(c.get('userId'), parsed.ops, {
+      expectedRevision: parseExpectedRevision(body),
+      source,
+    });
+    return patchResponse(c, outcome, 'grocery list');
+  } catch (error) {
+    console.error('Error patching grocery list:', error);
+    return c.json({ success: false, message: 'Internal server error' }, 500);
+  }
+});
+
+app.patch('/me/meal-plan', async (c) => {
+  try {
+    const { body, source, errors } = parsePatchEnvelope(await c.req.json());
+    const parsed = parseMealPlanOps(body.ops);
+    errors.push(...parsed.errors);
+    if (errors.length > 0 || !parsed.ops) return c.json({ success: false, message: 'Invalid meal plan patch', errors }, 400);
+    const outcome = await new MealPlanService(c.env.USER_DB).patchMealPlan(c.get('userId'), parsed.ops, {
+      expectedRevision: parseExpectedRevision(body),
+      source,
+    });
+    return patchResponse(c, outcome, 'meal plan');
+  } catch (error) {
+    console.error('Error patching meal plan:', error);
     return c.json({ success: false, message: 'Internal server error' }, 500);
   }
 });

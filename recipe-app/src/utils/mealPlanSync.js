@@ -90,6 +90,7 @@ function normalizeMealPlanDocument(data) {
     mealPlan: data?.mealPlan && typeof data.mealPlan === 'object' && !Array.isArray(data.mealPlan) ? data.mealPlan : {},
     upNext: Array.isArray(data?.upNext) ? data.upNext : [],
     clientUpdatedAt: Number(data?.clientUpdatedAt || 0),
+    ...(typeof data?.revision === 'number' ? { revision: data.revision } : {}),
   }
 }
 
@@ -102,12 +103,18 @@ function normalizeGroceryDocument(data) {
     completed: Boolean(item?.completed),
     quantity: typeof item?.quantity === 'number' || typeof item?.quantity === 'string' ? item.quantity : null,
     unit: typeof item?.unit === 'string' ? item.unit : null,
+    ...(typeof item?.notes === 'string' ? { notes: item.notes } : {}),
+    ...(typeof item?.source === 'string' ? { source: item.source } : {}),
+    ...(typeof item?.inventoryStatus === 'string' ? { inventoryStatus: item.inventoryStatus } : {}),
+    ...(typeof item?.isCustom === 'boolean' ? { isCustom: item.isCustom } : {}),
+    ...(Array.isArray(item?.pantryItemIds) ? { pantryItemIds: item.pantryItemIds } : {}),
   }));
 
   return {
     items: normalizedItems,
     lastGeneratedAt: data?.lastGeneratedAt == null ? null : Number(data.lastGeneratedAt),
     clientUpdatedAt: Number(data?.clientUpdatedAt || 0),
+    ...(typeof data?.revision === 'number' ? { revision: data.revision } : {}),
   }
 }
 
@@ -116,10 +123,15 @@ export async function fetchMealPlan(apiUrl, token) {
   return { exists: Boolean(body.exists), ...normalizeMealPlanDocument(body.data) }
 }
 
-export async function saveMealPlan(apiUrl, token, { mealPlan, upNext, clientUpdatedAt }) {
+export async function saveMealPlan(apiUrl, token, { mealPlan, upNext, clientUpdatedAt, expectedRevision }) {
   const body = await request(apiUrl, token, '/me/meal-plan', {
     method: 'PUT',
-    body: JSON.stringify({ mealPlan, upNext, clientUpdatedAt }),
+    body: JSON.stringify({
+      mealPlan,
+      upNext,
+      clientUpdatedAt,
+      ...(typeof expectedRevision === 'number' ? { expectedRevision } : {}),
+    }),
   })
   return normalizeMealPlanDocument(body.data)
 }
@@ -129,10 +141,15 @@ export async function fetchGroceryList(apiUrl, token) {
   return { exists: Boolean(body.exists), ...normalizeGroceryDocument(body.data) }
 }
 
-export async function saveGroceryList(apiUrl, token, { items, lastGeneratedAt, clientUpdatedAt }) {
+export async function saveGroceryList(apiUrl, token, { items, lastGeneratedAt, clientUpdatedAt, expectedRevision }) {
   const body = await request(apiUrl, token, '/me/grocery-list', {
     method: 'PUT',
-    body: JSON.stringify({ items, lastGeneratedAt, clientUpdatedAt }),
+    body: JSON.stringify({
+      items,
+      lastGeneratedAt,
+      clientUpdatedAt,
+      ...(typeof expectedRevision === 'number' ? { expectedRevision } : {}),
+    }),
   })
   return normalizeGroceryDocument(body.data)
 }

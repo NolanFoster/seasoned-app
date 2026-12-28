@@ -4,6 +4,7 @@ main = "src/index.js"
 
 compatibility_date = "2024-09-23"
 compatibility_flags = ["nodejs_compat"]
+preview_urls = true
 
 # Default configuration
 [vars]
@@ -21,6 +22,18 @@ binding = "AI"
 
 # R2 Bucket for AI-generated recipe images with 7-day expiration
 [[r2_buckets]]
+binding = "AI_GENERATED_RECIPE_IMAGES"
+bucket_name = "ai-generated-recipe-images"
+
+# Worker Previews (used by Cloudflare Workers Builds `npx wrangler preview` on PR branches)
+[previews.vars]
+ENVIRONMENT = "preview"
+IMAGE_DOMAIN = "https://ai-image-generation-worker.nolanfoster.workers.dev/images"
+
+[previews.ai]
+binding = "AI"
+
+[[previews.r2_buckets]]
 binding = "AI_GENERATED_RECIPE_IMAGES"
 bucket_name = "ai-generated-recipe-images"
 
@@ -78,6 +91,17 @@ enabled = true
 binding = "AI"
 
 [[env.production.r2_buckets]]
+binding = "AI_GENERATED_RECIPE_IMAGES"
+bucket_name = "ai-generated-recipe-images"
+
+[env.production.previews.vars]
+ENVIRONMENT = "preview"
+IMAGE_DOMAIN = "https://ai-image-generation-worker.nolanfoster.workers.dev/images"
+
+[env.production.previews.ai]
+binding = "AI"
+
+[[env.production.previews.r2_buckets]]
 binding = "AI_GENERATED_RECIPE_IMAGES"
 bucket_name = "ai-generated-recipe-images"
 
