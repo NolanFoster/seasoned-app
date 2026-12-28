@@ -59,4 +59,23 @@ describe('recipe-scale', () => {
     expect(formatQuantity(1.2)).toBe('1.2')
     expect(formatQuantity(0.5)).toBe('1/2')
   })
+
+  it('keeps the mixed-number separator in unicode fractions', () => {
+    expect(scaleIngredientLine('1½ cups flour', 2).line).toBe('3 cups flour')
+    expect(scaleIngredientLine('2¼ tsp yeast', 2).line).toBe('4 1/2 tsp yeast')
+  })
+
+  it('reports a quantity too small to show as unscaled, never as "null"', () => {
+    const result = scaleIngredientLine('1/8 tsp nutmeg', 1 / 8)
+    expect(result.scaled).toBe(false)
+    expect(result.line).toBe('1/8 tsp nutmeg')
+    expect(formatQuantity(0.01)).toBeNull()
+    expect(formatQuantity(0)).toBeNull()
+
+    const recipe = scaleRecipe({
+      id: 'pie', name: 'Pie', recipe_yield: '8', ingredients: ['1/8 tsp nutmeg'],
+    }, 1)
+    expect(recipe.unscaled).toEqual(['1/8 tsp nutmeg'])
+    expect(recipe.recipe.ingredients[0]).not.toMatch(/null/)
+  })
 })

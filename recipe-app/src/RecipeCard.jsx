@@ -59,7 +59,15 @@ export default function RecipeCard({
   // null | 'success' | 'error'
   const [plannerFeedback, setPlannerFeedback] = useState(null)
   const recipeKey = recipe?.id || recipe?.name || ''
-  const recipeKeyRef = useRef(recipeKey)
+  // Same-ID edits keep the id, so the content itself must also drive the resync.
+  const recipeContentKey = JSON.stringify([
+    recipeKey,
+    recipe?.name,
+    recipe?.recipe_yield,
+    recipe?.ingredients,
+    recipe?.instructions,
+  ])
+  const recipeKeyRef = useRef(recipeContentKey)
   const [displayRecipe, setDisplayRecipe] = useState(recipe)
   const [servingTarget, setServingTarget] = useState(() => parseServings(recipe?.recipe_yield) || '')
   const [scaleNotice, setScaleNotice] = useState('')
@@ -165,12 +173,12 @@ export default function RecipeCard({
   }, [mealPlannerEnabled])
 
   useEffect(() => {
-    if (recipeKeyRef.current === recipeKey) return
-    recipeKeyRef.current = recipeKey
+    if (recipeKeyRef.current === recipeContentKey) return
+    recipeKeyRef.current = recipeContentKey
     setDisplayRecipe(recipe)
     setServingTarget(parseServings(recipe?.recipe_yield) || '')
     setScaleNotice('')
-  }, [recipeKey, recipe])
+  }, [recipeContentKey, recipe])
 
   function applyScale() {
     const result = scaleRecipe(displayRecipe, servingTarget)

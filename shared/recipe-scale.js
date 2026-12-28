@@ -50,7 +50,10 @@ export function formatYield(original, target) {
 }
 
 function normalizeFractions(text) {
-  return text.replace(/[½⅓⅔¼¾⅛⅜⅝⅞]/g, (ch) => UNICODE_FRACTIONS[ch] || ch)
+  // "1½" is a mixed number: keep a separator so it does not read as "11/2".
+  return text
+    .replace(/(\d)([⅓⅔¼¾⅛⅜⅝⅞½])/g, (_, digit, ch) => `${digit} ${UNICODE_FRACTIONS[ch]}`)
+    .replace(/[½⅓⅔¼¾⅛⅜⅝⅞]/g, (ch) => UNICODE_FRACTIONS[ch] || ch)
 }
 
 function parseQtyToken(token) {
@@ -69,10 +72,11 @@ function parseQtyToken(token) {
 }
 
 export function formatQuantity(value) {
-  if (!Number.isFinite(value) || value <= 0) return null
+  // Anything below what a home measure can show is unrepresentable: return null, never "null".
+  if (!Number.isFinite(value) || value < 0.02) return null
   const whole = Math.floor(value + 1e-9)
   const frac = value - whole
-  if (frac < 0.02) return String(Math.max(whole, value < 1 ? 0 : whole) || (value < 0.02 ? null : whole))
+  if (frac < 0.02) return whole > 0 ? String(whole) : null
   let best = null
   for (const [amount, label] of FRACTION_LABELS) {
     const diff = Math.abs(frac - amount)
