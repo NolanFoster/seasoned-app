@@ -11,6 +11,7 @@ import { inferStepVisionHint, formatVisionFeedback } from '../../shared/vision-c
 import { detectEquipmentConflicts, normalizeMultiDishSession } from '../../shared/multi-dish.js'
 import { useMealPlan } from './MealPlanContext.jsx'
 import { loadCookSession, saveCookSession, clearCookSession } from './utils/cookSession.js'
+import { toLocalDateString } from './utils/localDate.js'
 import IngredientStateBoard from './IngredientStateBoard.jsx'
 import {
   createIngredientStateTracker,
@@ -749,10 +750,7 @@ export default function CookingNavigator({
       // Add to tomorrow's lunch as a simple heuristic
       const tomorrow = new Date();
       tomorrow.setDate(tomorrow.getDate() + 1);
-      const yyyy = tomorrow.getFullYear();
-      const mm = String(tomorrow.getMonth() + 1).padStart(2, '0');
-      const dd = String(tomorrow.getDate()).padStart(2, '0');
-      const dateStr = `${yyyy}-${mm}-${dd}`;
+      const dateStr = toLocalDateString(tomorrow);
       const leftoverRecipe = { ...recipe, id: recipe.id + '-leftover', name: recipe.name + ' (Leftovers)', isLeftover: true };
       mealPlanContext.addMeal(dateStr, 'lunch', leftoverRecipe);
     }
