@@ -19,6 +19,7 @@ let mockDeleteItem = jest.fn();
 let mockAddCustomItem = jest.fn();
 let mockEditItem = jest.fn();
 let mockClearCompletedItems = jest.fn();
+let mockRestoreGroceryItems = jest.fn();
 
 jest.mock('../MealPlanContext.jsx', () => ({
   useMealPlan: () => ({
@@ -30,6 +31,7 @@ jest.mock('../MealPlanContext.jsx', () => ({
     addCustomItem: mockAddCustomItem,
     editItem: mockEditItem,
     clearCompletedItems: mockClearCompletedItems,
+    restoreGroceryItems: mockRestoreGroceryItems,
   }),
 }));
 
@@ -585,16 +587,16 @@ describe('grocery modal a11y', () => {
     expect(exportBtn).toHaveAttribute('aria-expanded', 'true');
   });
 
-  it('opens the export menu with tokenized elevation and dropdown z-index', () => {
+  it('opens the export menu themed by the stylesheet, not inline styles', () => {
     renderModal();
     const exportBtn = screen.getByRole('button', { name: /export grocery list/i });
     fireEvent.click(exportBtn);
     const buyOnlyCheckbox = screen.getByLabelText(/buy items only/i);
-    const menu = buyOnlyCheckbox.closest('div');
-    expect(menu).toHaveStyle({
-      boxShadow: 'var(--elev-2)',
-      zIndex: 'var(--z-dropdown)',
-    });
+    const menu = buyOnlyCheckbox.closest('[role="menu"]');
+    // Elevation and z-index tokens live in MealPlanner.css (checked by the
+    // design-token suite); the menu carries the class rather than inline styles.
+    expect(menu).toHaveClass('grocery-export-menu');
+    expect(menu.getAttribute('style')).toBeNull();
   });
 
   it('shows offline reassurance banner inside the grocery modal when navigator is offline', () => {
@@ -641,3 +643,33 @@ describe('grocery modal a11y', () => {
     ]);
   });
 });
+
+describe('GroceryListModal — undo and export theme', () => {
+  beforeEach(() => {
+    mockGroceryList = [
+      { ...MOCK_GROCERY_LIST[0], completed: true },
+      { ...MOCK_GROCERY_LIST[1], completed: false },
+    ]
+    mockClearCompletedItems = jest.fn()
+    mockRestoreGroceryItems = jest.fn()
+  })
+
+  test('clear checked offers undo and restores the removed items', () => {
+    renderModal()
+    fireEvent.click(screen.getByRole('button', { name: /clear checked items/i }))
+    expect(mockClearCompletedItems).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: /undo clear/i }))
+    expect(mockRestoreGroceryItems).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'item-1', name: 'All-purpose flour' }),
+    ])
+  })
+
+  test('export menu uses theme classes instead of a hardcoded white panel', () => {
+    mockGroceryList = MOCK_GROCERY_LIST
+    renderModal()
+    fireEvent.click(screen.getByRole('button', { name: /export grocery list/i }))
+    const menu = screen.getByRole('menu', { name: /export grocery list/i })
+    expect(menu).toHaveClass('grocery-export-menu')
+    expect(menu.getAttribute('style') || '').not.toMatch(/#fff/i)
+  })
+})
