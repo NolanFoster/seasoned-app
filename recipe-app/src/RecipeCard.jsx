@@ -6,6 +6,7 @@ import RecipeCardDisplay, { parseDuration } from './RecipeCardDisplay.jsx'
 import DaySelector from './DaySelector.jsx'
 import { useMealPlan } from './MealPlanContext.jsx'
 import usePairedSides from './usePairedSides.js'
+import { parseServings, scaleRecipe } from '../../shared/recipe-scale.js'
 
 export { parseDuration }
 
@@ -65,6 +66,12 @@ export default function RecipeCard({
   const [showDaySelector, setShowDaySelector] = useState(false)
   // null | 'success' | 'error' | 'blocked' | 'process-blocked' | 'uncertainty-blocked'
   const [plannerFeedback, setPlannerFeedback] = useState(null)
+  // Same-ID edits (new image, nutrition, ingredients) keep the id, so the content itself drives the resync.
+  const recipeContentKey = recipe ? JSON.stringify(recipe) : ''
+  const recipeKeyRef = useRef(recipeContentKey)
+  const [displayRecipe, setDisplayRecipe] = useState(recipe)
+  const [servingTarget, setServingTarget] = useState(() => parseServings(recipe?.recipe_yield) || '')
+  const [scaleNotice, setScaleNotice] = useState('')
   // null | 'working' | 'error' — progress of the "New image" action
   const [imageRegenState, setImageRegenState] = useState(null)
   const imageRegenTimerRef = useRef(null)
@@ -220,6 +227,29 @@ export default function RecipeCard({
     if (!mealPlannerEnabled) setShowDaySelector(false)
   }, [mealPlannerEnabled])
 
+  useEffect(() => {
+    if (recipeKeyRef.current === recipeContentKey) return
+    recipeKeyRef.current = recipeContentKey
+    setDisplayRecipe(recipe)
+    setServingTarget(parseServings(recipe?.recipe_yield) || '')
+    setScaleNotice('')
+  }, [recipeContentKey, recipe])
+
+  function applyScale() {
+    const result = scaleRecipe(displayRecipe, servingTarget)
+    if (!result.ok) {
+      setScaleNotice('Enter a guest count from 1 to 48. Quantities scale only when the recipe already says how many it serves.')
+      return
+    }
+    setDisplayRecipe(result.recipe)
+    setServingTarget(result.recipe.scaledToServings)
+    mealPlanContext?.updateRecipeInPlan?.(displayRecipe, result.recipe)
+    const missed = result.unscaled.length
+      ? ` Left as written: ${result.unscaled.slice(0, 3).join('; ')}.`
+      : ''
+    setScaleNotice(`${result.recipe.scaleNote || 'Servings updated.'}${missed} Add it to the planner, then regenerate the grocery list.`)
+  }
+
   function handleCookClick() {
     if (hasBlockedProcessHazard) {
       setCookBlocked(true)
@@ -237,8 +267,8 @@ export default function RecipeCard({
       setPlannerFeedback(hasUnresolvedAllergenConflict ? 'blocked' : hasBlockedProcessHazard ? 'process-blocked' : 'uncertainty-blocked')
     } else {
       try {
-        mealPlanContext.addMeal(dateString, mealType, recipe)
-        onRecipePlanned?.(recipe)
+        mealPlanContext.addMeal(dateString, mealType, displayRecipe)
+        onRecipePlanned?.(displayRecipe)
         setPlannerFeedback('success')
       } catch {
         setPlannerFeedback('error')
@@ -720,8 +750,34 @@ export default function RecipeCard({
 
   return (
     <div className="recipe-card">
+      {Array.isArray(displayRecipe?.ingredients) && displayRecipe.ingredients.length > 0 && (
+        <form
+          className="recipe-scale"
+          onSubmit={(event) => {
+            event.preventDefault()
+            applyScale()
+          }}
+        >
+          <label htmlFor={`${menuIdPrefix}-servings`}>
+            Servings
+            <input
+              id={`${menuIdPrefix}-servings`}
+              type="number"
+              min="1"
+              max="48"
+              inputMode="numeric"
+              aria-label="Guest count"
+              value={servingTarget}
+              onChange={(event) => setServingTarget(event.target.value)}
+            />
+          </label>
+          <button type="submit">Scale</button>
+          {scaleNotice && <p className="recipe-scale-note" role="status">{scaleNotice}</p>}
+        </form>
+      )}
+
       <RecipeCardDisplay
-        recipe={recipe}
+        recipe={displayRecipe}
         onCookClick={handleCookClick}
         onRevertElevation={onRevertElevation}
         primaryActions={primaryActions}
@@ -769,8 +825,8 @@ export default function RecipeCard({
 
       {isCooking && (
         <CookingNavigator
-          recipe={recipe}
-          recipes={multiCookRecipes || [recipe]}
+          recipe={displayRecipe}
+          recipes={multiCookRecipes || [displayRecipe]}
           onClose={() => {
             setIsCooking(false)
             setMultiCookRecipes(null)
@@ -784,7 +840,7 @@ export default function RecipeCard({
 
       {mealPlannerEnabled && showDaySelector && (
         <DaySelector
-          recipe={recipe}
+          recipe={displayRecipe}
           onDaySelected={handleDaySelected}
           onClose={() => setShowDaySelector(false)}
         />
