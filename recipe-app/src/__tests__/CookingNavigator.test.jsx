@@ -3,6 +3,11 @@ import { render, screen, fireEvent, act, cleanup, waitFor } from '@testing-libra
 import CookingNavigator from '../CookingNavigator'
 import useGestureMode from '../useGestureMode.js'
 
+// Cook sessions persist to localStorage keyed by recipe id; isolate each test.
+beforeEach(() => {
+  window.localStorage.clear()
+})
+
 jest.mock('../useGestureMode.js')
 
 // Default flag values for all tests in this file.
@@ -1326,5 +1331,106 @@ describe('CookingNavigator — wall-clock timers, shared AudioContext & notifica
     expect(screen.queryByRole('button', { name: /For the sauce/i })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /For the marinade/i })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: '2 tbsp soy sauce' })).toHaveClass('cn-ingredient-chip--active')
+  })
+})
+
+describe('cook session persistence', () => {
+  const turkey = {
+    id: 'turkey-persist',
+    name: 'Roast turkey',
+    ingredients: ['1 turkey'],
+    instructions: ['Roast for 10 minutes.'],
+  }
+
+  test('restores the current step and a running timer after remount', () => {
+    jest.useFakeTimers()
+    jest.setSystemTime(new Date('2026-11-26T16:00:00Z'))
+    const first = render(<CookingNavigator recipe={turkey} onClose={jest.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Start cooking' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Start 10 minutes timer' }))
+    expect(screen.getByText('10:00')).toBeInTheDocument()
+    first.unmount()
+
+    jest.advanceTimersByTime(2000)
+    render(<CookingNavigator recipe={turkey} onClose={jest.fn()} />)
+    expect(screen.getByText('Step 1 of 1')).toBeInTheDocument()
+    expect(screen.getByText('09:58')).toBeInTheDocument()
+    jest.useRealTimers()
+  })
+
+  test('clears the saved session when the cook exits', () => {
+    const view = render(<CookingNavigator recipe={turkey} onClose={jest.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Start cooking' }))
+    expect(screen.getByText('Step 1 of 1')).toBeInTheDocument()
+    view.unmount()
+
+    render(<CookingNavigator recipe={turkey} onClose={jest.fn()} />)
+    expect(screen.getByText('Step 1 of 1')).toBeInTheDocument()
+    cleanup()
+
+    const again = render(<CookingNavigator recipe={turkey} onClose={jest.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Open options menu' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Close' }))
+    again.unmount()
+
+    render(<CookingNavigator recipe={turkey} onClose={jest.fn()} />)
+    expect(screen.getByText(/Mise en Place/)).toBeInTheDocument()
+    expect(screen.queryByText('Step 1 of 1')).not.toBeInTheDocument()
+  })
+})
+
+describe('cook session persistence — resilience', () => {
+  const roast = {
+    id: 'roast-resilience',
+    name: 'Roast chicken',
+    ingredients: ['1 chicken'],
+    instructions: ['Roast for 10 minutes.'],
+  }
+
+  afterEach(() => {
+    jest.restoreAllMocks()
+    jest.useRealTimers()
+    window.localStorage.clear()
+  })
+
+  test('restored timers keep counting under React.StrictMode', () => {
+    jest.useFakeTimers()
+    jest.setSystemTime(new Date('2026-11-26T16:00:00Z'))
+    const first = render(<CookingNavigator recipe={roast} onClose={jest.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Start cooking' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Start 10 minutes timer' }))
+    first.unmount()
+
+    jest.advanceTimersByTime(2000)
+    render(
+      <React.StrictMode>
+        <CookingNavigator recipe={roast} onClose={jest.fn()} />
+      </React.StrictMode>,
+    )
+    expect(screen.getByText('09:58')).toBeInTheDocument()
+
+    act(() => { jest.advanceTimersByTime(1000) })
+    expect(screen.getByText('09:57')).toBeInTheDocument()
+  })
+
+  test('a failing localStorage write does not crash cooking mode', () => {
+    jest.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('QuotaExceededError')
+    })
+    render(<CookingNavigator recipe={roast} onClose={jest.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Start cooking' }))
+    expect(screen.getByText('Step 1 of 1')).toBeInTheDocument()
+  })
+
+  test('closing still calls onClose when the saved session cannot be removed', () => {
+    jest.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
+      throw new Error('SecurityError')
+    })
+    const onClose = jest.fn()
+    render(<CookingNavigator recipe={roast} onClose={onClose} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Start cooking' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open options menu' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Close' }))
+    expect(onClose).toHaveBeenCalled()
   })
 })
