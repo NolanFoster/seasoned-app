@@ -11,6 +11,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import App from '../App'
 import { MealPlanProvider } from '../MealPlanContext.jsx'
+import { toLocalDateString } from '../utils/localDate.js'
 
 jest.mock('../flaggly.js', () => ({
   useFlag: (key) => ['meal-planner', 'recipe-editing', 'recipe-notes'].includes(key),
@@ -50,7 +51,7 @@ const PLAN_RECIPE = {
 }
 
 function seedMealPlan() {
-  const today = new Date().toISOString().split('T')[0]
+  const today = toLocalDateString(new Date())
   localStorage.setItem('seasoned_meal_plan', JSON.stringify({ [today]: [PLAN_RECIPE] }))
 }
 
@@ -91,6 +92,7 @@ describe('recipe editing flow', () => {
 
     await waitFor(() => expect(updateCalls()).toHaveLength(1))
     const [, options] = updateCalls()[0]
+    expect(options.headers).toMatchObject({ Authorization: 'Bearer token-a' })
     expect(JSON.parse(options.body)).toEqual({
       recipeId: 'plan-recipe-001',
       updates: {
@@ -128,8 +130,32 @@ describe('recipe editing flow', () => {
     expect(screen.getByRole('heading', { name: 'Spaghetti Carbonara' })).toBeInTheDocument()
   })
 
+  test('explains that only the person who saved a recipe can change it', async () => {
+    const user = userEvent.setup()
+    global.fetch.mockImplementation((url, options = {}) => {
+      if (options.method === 'PUT') {
+        return Promise.resolve({
+          ok: false,
+          status: 403,
+          json: () => Promise.resolve({ success: false, code: 'not_owner', error: 'Only the person who saved this recipe can change it' }),
+        })
+      }
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ success: true, data: [] }) })
+    })
+
+    openRecipe()
+    openEditor()
+    await user.clear(screen.getByLabelText('Title'))
+    await user.type(screen.getByLabelText('Title'), 'Not mine to change')
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Only the person who saved this recipe can change it')
+    expect(screen.getByRole('dialog', { name: 'Edit recipe' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Spaghetti Carbonara' })).toBeInTheDocument()
+  })
+
   test('closes an open sheet when a different recipe is selected', async () => {
-    const today = new Date().toISOString().split('T')[0]
+    const today = toLocalDateString(new Date())
     localStorage.setItem('seasoned_meal_plan', JSON.stringify({
       [today]: [PLAN_RECIPE, { ...PLAN_RECIPE, id: 'plan-recipe-002', name: 'Miso Soup' }],
     }))

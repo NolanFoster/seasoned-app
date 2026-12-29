@@ -17,7 +17,9 @@
     "./allergen-graph": "./allergen-graph.js",
     "./food-process-safety": "./food-process-safety.js",
     "./pantry-planning": "./pantry-planning.js",
+    "./ingredient-match": "./ingredient-match.js",
     "./nutrition-grounding": "./nutrition-grounding.js",
+    "./household-measure-v1": "./household-measure-v1.js",
     "./ingredient-state": "./ingredient-state.js",
     "./uncertainty": "./uncertainty.js",
     "./recipe-process-graph": "./recipe-process-graph.js",
@@ -26,7 +28,8 @@
     "./plan-interchange": "./plan-interchange.js",
     "./flavour-reward-map": "./flavour-reward-map.js",
     "./ingredient-entity": "./ingredient-entity.js",
-    "./cook-program": "./cook-program.js"
+    "./cook-program": "./cook-program.js",
+    "./alcohol-composition-v1": "./alcohol-composition-v1.js"
   },
   "scripts": {
     "test": "node test-simple.js",

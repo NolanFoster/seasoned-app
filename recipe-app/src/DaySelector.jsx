@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useMemo, useState } from 'react'
 import { MEAL_TYPES, MEAL_TYPE_DISPLAY } from './utils/mealPlanMigration.js'
 import { useMealPlan } from './MealPlanContext.jsx'
+import { toLocalDateString } from './utils/localDate.js'
 
 const DAY_COUNT = 7
 
@@ -15,7 +16,7 @@ function generateUpcomingDays(count) {
   return Array.from({ length: count }, (_, i) => {
     const date = new Date(today)
     date.setDate(today.getDate() + i)
-    const dateString = date.toISOString().split('T')[0]
+    const dateString = toLocalDateString(date)
     const monthDay = `${monthNames[date.getMonth()]} ${date.getDate()}`
     let displayLabel
     if (i === 0) displayLabel = `Today, ${monthDay}`

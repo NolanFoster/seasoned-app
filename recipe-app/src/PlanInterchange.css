@@ -1,7 +1,7 @@
 .plan-interchange-backdrop {
   position: fixed;
   inset: 0;
-  z-index: var(--z-modal, 200);
+  z-index: var(--z-modal);
   display: grid;
   place-items: center;
   padding: calc(16px + var(--safe-top, 0px)) calc(16px + var(--safe-right, 0px)) calc(16px + var(--safe-bottom, 0px)) calc(16px + var(--safe-left, 0px));
@@ -114,7 +114,7 @@
 
 .plan-interchange-preview-btn,
 .plan-interchange-commit-btn {
-  color: var(--on-primary, #1a1408) !important;
+  color: var(--color-on-primary) !important;
   background: var(--accent) !important;
   border-color: var(--accent) !important;
   font-weight: 700;

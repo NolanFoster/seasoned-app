@@ -1,5 +1,6 @@
 // Recipe Search Database Worker
 // Provides graph-based search capabilities for recipes
+import { authorizeSearchAdminRequest, isProtectedSearchRoute } from './auth.js';
 
 export default {
   async fetch(request, env, ctx) {
@@ -11,7 +12,7 @@ export default {
     const corsHeaders = {
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Internal-Auth',
     };
 
     try {
@@ -19,6 +20,17 @@ export default {
       // Handle preflight requests
       if (method === 'OPTIONS') {
         return new Response(null, { headers: corsHeaders });
+      }
+
+      // Require internal auth on all write and admin/debug routes (R3)
+      if (isProtectedSearchRoute(path, method)) {
+        const auth = authorizeSearchAdminRequest(request, env);
+        if (!auth.ok) {
+          return new Response(JSON.stringify(auth.body), {
+            status: auth.status,
+            headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+          });
+        }
       }
 
       // Route handling
@@ -99,10 +111,27 @@ async function createNode(request, env, corsHeaders) {
     throw new Error('Missing required fields: id, type, properties');
   }
 
-  const result = await env.SEARCH_DB.prepare(`
-    INSERT INTO nodes (id, type, properties) 
-    VALUES (?, ?, ?)
-  `).bind(id, type, JSON.stringify(properties)).run();
+  // Idempotent upsert, so one call covers create, update and un-archive: the
+  // save worker re-posts a recipe after every edit, and a plain INSERT failed
+  // on the existing id, leaving the index with the old title for good. A node
+  // whose latest status is DELETED comes back to ACTIVE; an ACTIVE one keeps
+  // its version history untouched.
+  await env.SEARCH_DB.batch([
+    env.SEARCH_DB.prepare(`
+      INSERT INTO nodes (id, type, properties) 
+      VALUES (?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        type = excluded.type,
+        properties = excluded.properties,
+        updated_at = CURRENT_TIMESTAMP
+    `).bind(id, type, JSON.stringify(properties)),
+    env.SEARCH_DB.prepare(`
+      INSERT INTO metadata (node_id, version, timestamp, status) 
+      SELECT ?, MAX(version) + 1, CURRENT_TIMESTAMP, 'ACTIVE' 
+      FROM metadata WHERE node_id = ?
+      HAVING (SELECT status FROM metadata WHERE node_id = ? ORDER BY version DESC LIMIT 1) = 'DELETED'
+    `).bind(id, id, id)
+  ]);
 
   return new Response(JSON.stringify({ 
     success: true, 
@@ -122,7 +151,7 @@ async function getNodes(request, env, corsHeaders) {
   let query = `
     SELECT n.* 
     FROM nodes n
-    JOIN metadata m ON n.id = m.node_id
+    JOIN metadata m ON n.id = m.node_id AND m.version = (SELECT MAX(m2.version) FROM metadata m2 WHERE m2.node_id = n.id)
     WHERE m.status = 'ACTIVE'
   `;
   let params = [];
@@ -197,12 +226,21 @@ async function updateNode(nodeId, request, env, corsHeaders) {
 }
 
 async function deleteNode(nodeId, env, corsHeaders) {
-  // Soft delete - mark as deleted in metadata
+  // Soft delete - mark as deleted in metadata. Listings and search read the
+  // latest metadata version, so this hides the node until it is re-posted.
   const result = await env.SEARCH_DB.prepare(`
     INSERT INTO metadata (node_id, version, timestamp, status) 
     SELECT ?, MAX(version) + 1, CURRENT_TIMESTAMP, 'DELETED' 
     FROM metadata WHERE node_id = ?
+    HAVING COUNT(*) > 0
   `).bind(nodeId, nodeId).run();
+
+  if (result?.meta?.changes === 0) {
+    return new Response(JSON.stringify({ error: 'Node not found' }), {
+      status: 404,
+      headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+    });
+  }
 
   return new Response(JSON.stringify({ 
     success: true, 
@@ -396,7 +434,7 @@ async function searchNodes(request, env, corsHeaders) {
   let sqlQuery = `
     SELECT n.*, m.status, m.version
     FROM nodes n
-    JOIN metadata m ON n.id = m.node_id
+    JOIN metadata m ON n.id = m.node_id AND m.version = (SELECT MAX(m2.version) FROM metadata m2 WHERE m2.node_id = n.id)
     JOIN nodes_fts fts ON n.rowid = fts.rowid
     WHERE fts.properties MATCH ? AND m.status = 'ACTIVE'
   `;
@@ -699,7 +737,7 @@ async function searchNodesInternal(query, type, limit, env) {
     let sqlQuery = `
       SELECT n.*, m.status, m.version
       FROM nodes n
-      JOIN metadata m ON n.id = m.node_id
+      JOIN metadata m ON n.id = m.node_id AND m.version = (SELECT MAX(m2.version) FROM metadata m2 WHERE m2.node_id = n.id)
       JOIN nodes_fts fts ON n.rowid = fts.rowid
       WHERE fts.properties MATCH ? AND m.status = 'ACTIVE'
     `;

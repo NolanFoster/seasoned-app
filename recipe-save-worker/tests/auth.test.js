@@ -1,0 +1,266 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import worker, { RecipeSaver } from '../src/index.js';
+import { JWT_AUDIENCE, JWT_ISSUER, verifySeasonedJwt, authorizeWriteRequest } from '../src/auth.js';
+
+const TEST_SECRET = 'test-jwt-secret-for-recipe-save-worker-32b';
+
+function base64Url(str) {
+  return btoa(str).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function bytesToBase64Url(bytes) {
+  let binary = '';
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+async function signJwt(payload, secret = TEST_SECRET, header = { alg: 'HS256', typ: 'JWT' }) {
+  const headerB64 = base64Url(JSON.stringify(header));
+  const payloadB64 = base64Url(JSON.stringify(payload));
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${headerB64}.${payloadB64}`));
+  return `${headerB64}.${payloadB64}.${bytesToBase64Url(new Uint8Array(sig))}`;
+}
+
+describe('recipe-save-worker write authentication (R1)', () => {
+  let mockEnv;
+  let mockCtx;
+  let mockDOStub;
+
+  beforeEach(() => {
+    mockEnv = createMockEnv();
+    mockEnv.JWT_SECRET = TEST_SECRET;
+    mockEnv.INTERNAL_API_TOKEN = 'internal-clipper-secret';
+    mockEnv.ENVIRONMENT = 'production';
+    mockCtx = createMockContext();
+    mockDOStub = {
+      fetch: vi.fn().mockResolvedValue(new Response(JSON.stringify({ success: true, id: 'r1' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })),
+    };
+    mockEnv.RECIPE_SAVER.get.mockReturnValue(mockDOStub);
+  });
+
+  it('rejects unauthenticated write routes with 401 while keeping reads public', async () => {
+    for (const [method, path] of [
+      ['POST', '/recipe/save'],
+      ['PUT', '/recipe/update'],
+      ['DELETE', '/recipe/delete'],
+      ['POST', '/batch'],
+    ]) {
+      const res = await worker.fetch(new Request(`https://worker.dev${path}`, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      }), mockEnv, mockCtx);
+      expect(res.status).toBe(401);
+      expect(res.headers.get('WWW-Authenticate')).toContain('Bearer');
+    }
+
+    const readRes = await worker.fetch(new Request('https://worker.dev/api/recipes/r1'), mockEnv, mockCtx);
+    expect(readRes.status).toBe(200);
+
+    const getRes = await worker.fetch(new Request('https://worker.dev/recipe/get?id=r1'), mockEnv, mockCtx);
+    expect(getRes.status).toBe(200);
+  });
+
+  it('accepts a valid Seasoned session JWT on write routes', async () => {
+    const token = await signJwt({
+      sub: 'user-1',
+      iss: JWT_ISSUER,
+      aud: JWT_AUDIENCE,
+      exp: Math.floor(Date.now() / 1000) + 300,
+    });
+    const res = await worker.fetch(new Request('https://worker.dev/recipe/save', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ recipe: { url: 'https://example.com/r1', title: 'Dal' } }),
+    }), mockEnv, mockCtx);
+    expect(res.status).toBe(200);
+    expect(mockDOStub.fetch).toHaveBeenCalled();
+  });
+
+  it('enforces recipes:write scope on MCP agent tokens carrying act', async () => {
+    const readOnlyAgentJwt = await signJwt({
+      sub: 'user-1',
+      iss: JWT_ISSUER,
+      aud: JWT_AUDIENCE,
+      exp: Math.floor(Date.now() / 1000) + 300,
+      act: { sub: 'mcp:claude' },
+      scope: 'recipes:read pantry:read',
+    });
+    const denied = await worker.fetch(new Request('https://worker.dev/recipe/save', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${readOnlyAgentJwt}` },
+      body: JSON.stringify({}),
+    }), mockEnv, mockCtx);
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toMatchObject({ code: 'forbidden_scope', requiredScope: 'recipes:write' });
+
+    const writeAgentJwt = await signJwt({
+      sub: 'user-1',
+      iss: JWT_ISSUER,
+      aud: JWT_AUDIENCE,
+      exp: Math.floor(Date.now() / 1000) + 300,
+      act: { sub: 'mcp:claude' },
+      scope: 'recipes:read recipes:write',
+    });
+    const allowed = await worker.fetch(new Request('https://worker.dev/recipe/save', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${writeAgentJwt}` },
+      body: JSON.stringify({}),
+    }), mockEnv, mockCtx);
+    expect(allowed.status).toBe(200);
+  });
+
+  it('accepts valid X-Internal-Auth and rejects wrong token', async () => {
+    const bad = await worker.fetch(new Request('https://worker.dev/recipe/save', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Internal-Auth': 'wrong-secret' },
+      body: JSON.stringify({}),
+    }), mockEnv, mockCtx);
+    expect(bad.status).toBe(401);
+
+    const good = await worker.fetch(new Request('https://worker.dev/batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Internal-Auth': 'internal-clipper-secret' },
+      body: JSON.stringify({ operations: [{ type: 'save', data: { recipe: { url: 'https://example.com/a' } } }] }),
+    }), mockEnv, mockCtx);
+    expect(good.status).toBe(200);
+  });
+
+  it('fails closed with 503 when unconfigured outside test env and validates malformed JWTs', async () => {
+    const unconfiguredEnv = { ...mockEnv, JWT_SECRET: '', INTERNAL_API_TOKEN: '', ENVIRONMENT: 'production' };
+    const res = await authorizeWriteRequest(new Request('https://worker.dev/recipe/save', { method: 'POST' }), unconfiguredEnv);
+    expect(res).toMatchObject({ ok: false, status: 503 });
+
+    const expiredJwt = await signJwt({
+      sub: 'user-1',
+      iss: JWT_ISSUER,
+      aud: JWT_AUDIENCE,
+      exp: Math.floor(Date.now() / 1000) - 10,
+    });
+    const wrongSig = await signJwt({
+      sub: 'user-1',
+      iss: JWT_ISSUER,
+      aud: JWT_AUDIENCE,
+      exp: Math.floor(Date.now() / 1000) + 60,
+    }, 'other-secret');
+    const wrongAlg = await signJwt({
+      sub: 'user-1',
+      iss: JWT_ISSUER,
+      aud: JWT_AUDIENCE,
+      exp: Math.floor(Date.now() / 1000) + 60,
+    }, TEST_SECRET, { alg: 'none' });
+    const wrongIss = await signJwt({
+      sub: 'user-1',
+      iss: 'other-issuer',
+      aud: JWT_AUDIENCE,
+      exp: Math.floor(Date.now() / 1000) + 60,
+    });
+    const futureNbf = await signJwt({
+      sub: 'user-1',
+      iss: JWT_ISSUER,
+      aud: JWT_AUDIENCE,
+      nbf: Math.floor(Date.now() / 1000) + 600,
+      exp: Math.floor(Date.now() / 1000) + 1200,
+    });
+
+    expect(await verifySeasonedJwt('', TEST_SECRET)).toBeNull();
+    expect(await verifySeasonedJwt('not-three-parts', TEST_SECRET)).toBeNull();
+    expect(await verifySeasonedJwt('!!!.!!!.!!!', TEST_SECRET)).toBeNull();
+    expect(await verifySeasonedJwt(expiredJwt, TEST_SECRET)).toBeNull();
+    expect(await verifySeasonedJwt(wrongSig, TEST_SECRET)).toBeNull();
+    expect(await verifySeasonedJwt(wrongAlg, TEST_SECRET)).toBeNull();
+    expect(await verifySeasonedJwt(wrongIss, TEST_SECRET)).toBeNull();
+    expect(await verifySeasonedJwt(futureNbf, TEST_SECRET)).toBeNull();
+
+    const invalidBearer = await worker.fetch(new Request('https://worker.dev/recipe/save', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${expiredJwt}` },
+    }), mockEnv, mockCtx);
+    expect(invalidBearer.status).toBe(401);
+  });
+
+  it('forwards SEARCH_DB_INTERNAL_TOKEN on search DB sync and delete', async () => {
+    const state = { id: 'do-1', storage: {}, blockConcurrencyWhile: async (fn) => fn() };
+    const envWithSearchToken = { ...mockEnv, SEARCH_DB_INTERNAL_TOKEN: 'search-db-secret' };
+    const saver = new RecipeSaver(state, envWithSearchToken);
+    global.fetch.mockResolvedValue(new Response(JSON.stringify({ success: true }), { status: 200 }));
+
+    await saver.syncWithSearchDB({ id: 'r1', title: 'Soup', url: 'https://example.com/soup' }, 'create', 'req-1');
+    expect(global.fetch).toHaveBeenCalledWith(
+      'https://test-search-db.workers.dev/api/nodes',
+      expect.objectContaining({
+        method: 'POST',
+        headers: expect.objectContaining({ 'X-Internal-Auth': 'search-db-secret' }),
+      })
+    );
+
+    global.fetch.mockClear();
+    await saver.syncWithSearchDB({ id: 'r1' }, 'delete', 'req-2');
+    expect(global.fetch).toHaveBeenCalledWith(
+      'https://test-search-db.workers.dev/api/nodes/r1',
+      expect.objectContaining({
+        method: 'DELETE',
+        headers: { 'X-Internal-Auth': 'search-db-secret' },
+      })
+    );
+  });
+
+  it('verifies JWTs via AUTH_WORKER service binding when JWT_SECRET is not set', async () => {
+    const authWorker = {
+      fetch: vi.fn(async (req) => {
+        const { token } = await req.json();
+        if (token === 'invalid-tok') {
+          return new Response(JSON.stringify({ success: false, valid: false }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ success: true, valid: true, user: { id: 'u-42', email: 'a@b.com' } }), { status: 200 });
+      }),
+    };
+    const bindingEnv = { ...mockEnv, JWT_SECRET: '', AUTH_WORKER: authWorker };
+
+    const invalid = await worker.fetch(new Request('https://worker.dev/recipe/save', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer invalid-tok' },
+      body: JSON.stringify({}),
+    }), bindingEnv, mockCtx);
+    expect(invalid.status).toBe(401);
+
+    const scopedReadOnly = await signJwt({
+      sub: 'u-42',
+      iss: JWT_ISSUER,
+      aud: JWT_AUDIENCE,
+      exp: Math.floor(Date.now() / 1000) + 300,
+      act: { sub: 'mcp:claude' },
+      scope: 'recipes:read',
+    });
+    const forbidden = await worker.fetch(new Request('https://worker.dev/recipe/save', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${scopedReadOnly}` },
+      body: JSON.stringify({}),
+    }), bindingEnv, mockCtx);
+    expect(forbidden.status).toBe(403);
+
+    const sessionTok = await signJwt({
+      sub: 'u-42',
+      iss: JWT_ISSUER,
+      aud: JWT_AUDIENCE,
+      exp: Math.floor(Date.now() / 1000) + 300,
+    });
+    const okRes = await worker.fetch(new Request('https://worker.dev/recipe/save', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${sessionTok}` },
+      body: JSON.stringify({}),
+    }), bindingEnv, mockCtx);
+    expect(okRes.status).toBe(200);
+    expect(authWorker.fetch).toHaveBeenCalled();
+  });
+});

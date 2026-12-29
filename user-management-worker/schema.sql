@@ -263,6 +263,7 @@ CREATE TABLE IF NOT EXISTS meal_plans (
     plan TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(plan)),
     up_next TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(up_next)),
     client_updated_at INTEGER NOT NULL DEFAULT 0,
+    revision INTEGER NOT NULL DEFAULT 0, -- migration 008
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
@@ -273,6 +274,7 @@ CREATE TABLE IF NOT EXISTS grocery_lists (
     items TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(items)),
     last_generated_at INTEGER,
     client_updated_at INTEGER NOT NULL DEFAULT 0,
+    revision INTEGER NOT NULL DEFAULT 0, -- migration 008
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE

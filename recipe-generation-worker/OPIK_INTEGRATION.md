@@ -61,29 +61,38 @@ Tracing is integrated at key points in the recipe generation flow:
 5. **LLaMA Span**: Around the actual AI generation in `generateRecipeWithLLaMA`
 6. **Feedback Score**: Written onto the generation trace when the user saves the generated recipe
 
-### User Feedback on Traces
+### User Feedback & Deterministic Auto-Scoring on Traces
 
-`POST /generate` returns the id of the trace it created (`traceId`, both at the
-top level of the response and on the recipe). The client keeps that id with the
-generated recipe and posts it back when the user saves the recipe:
+Every `POST /generate` trace is automatically tagged with `promptVersion`, `model`, `surface` (`web` or `mcp`), and constraint flags, and auto-scored right after deterministic validation with:
+
+- `quality_score` (`0..1` from `qualityBar.score`)
+- `ingredient_coverage` (`0..1` from `qualityBar.ingredientStepCoverage`)
+- `process_safety_pass` (`0` or `1`)
+- `allergen_safety_pass` (`0` or `1`)
+- `remediation_triggered` (`1` if safety/quality remediation ran, `0` if clean first draft)
+- `pantry_utilization` (`0..1` when `usePantry: true` with pantry items)
+
+`POST /generate` returns `traceId` (both top-level and on `recipe`). Clients (`recipe-app` and `seasoned-mcp-worker`) post behavioral outcomes back to `POST /feedback`:
 
 ```bash
 curl -X POST https://recipe-generation-worker.nolanfoster.workers.dev/feedback \
   -H "Content-Type: application/json" \
-  -d '{"traceId": "<trace id from /generate>", "event": "recipe_saved", "recipeId": "<saved id>"}'
+  -d '{"traceId": "<trace id from /generate>", "event": "recipe_saved", "recipeId": "<saved id>", "surface": "web"}'
 ```
 
-Saving is the strongest signal available that the user liked what the model
-produced, so the endpoint writes a positive feedback score
-(`user_saved_recipe = 1`, category `positive`) onto that trace, which makes
-saved-vs-generated visible per trace in the Opik dashboard.
+Supported events (enforced server-side in `FEEDBACK_EVENTS` in `src/handlers/feedback-handler.js`):
+- `recipe_saved` (`user_saved_recipe = 1`, positive)
+- `recipe_discarded` (`user_saved_recipe = 0`, negative)
+- `recipe_regenerated` (`user_regenerated = 0`, negative)
+- `recipe_edited` (`user_edited_after_save = 0`, negative)
+- `recipe_planned` (`user_planned_recipe = 1`, positive)
+- `recipe_cooked` (`user_cooked_recipe = 1`, positive)
 
-The event names the endpoint accepts are fixed server-side
-(`FEEDBACK_EVENTS` in `src/handlers/feedback-handler.js`), so a caller can only
-report that something happened - it can never choose the score name or value.
 When no `OPIK_API_KEY` is configured the endpoint still returns `200` with
 `recorded: false`, because there is no trace to attach the signal to and that is
 not a client error.
+
+> **Secret management:** `OPIK_API_KEY` is configured as a Cloudflare Worker secret (`wrangler secret put OPIK_API_KEY`), never in `wrangler.toml`.
 
 ### Error Handling
 
@@ -224,6 +233,51 @@ For Opik-specific issues:
 For integration issues:
 - **Project Issues**: Use the project's issue tracker
 - **Documentation**: Review this file and related code comments
+
+## Recipe Generation Continuous Improvement Flywheel
+
+In addition to grocery prompt optimization, recipe generation now has a full closed-loop flywheel:
+
+1. **Trace & Auto-Score (`src/handlers/generate-handler.js`, `src/handlers/feedback-handler.js`):**
+   - Every `/generate` trace records `promptVersion`, `promptSource`, `model`, `surface` (`web` | `mcp`), and deterministic scores (`quality_score`, `ingredient_coverage`, `process_safety_pass`, `allergen_safety_pass`, `remediation_triggered`, `pantry_utilization`).
+   - User outcomes (`recipe_saved`, `recipe_discarded`, `recipe_regenerated`, `recipe_edited`, `recipe_planned`, `recipe_cooked`) are logged back onto the trace from both the web app and MCP.
+2. **Harvest Curated Datasets (`scripts/harvest_opik_dataset.py`):**
+   ```bash
+   python3 recipe-generation-worker/scripts/harvest_opik_dataset.py --days 7 --push-to-opik
+   ```
+   Classifies traces into `recipe-gen-failures` (remediation, low coverage, discarded/regenerated/edited), `recipe-gen-gold` (cooked, planned, or cleanly saved), and a stratified `recipe-gen-eval-v1` dataset.
+3. **Evaluate & Meta-Optimize (`../optimize_recipe.py`):**
+   ```bash
+   python3 optimize_recipe.py --meta-optimize --write-candidate candidate_prompt.txt --push-prompt-to-opik
+   ```
+   Requires 100% pass on hard safety gates (`allergen_safety`, `process_safety`) and a composite gain (`>= +0.02` on the held-out split) before promoting.
+4. **Zero-Downtime Canary Rollout (`src/prompt-registry.js`):**
+   Roll out an approved winner by writing JSON to `RECIPE_STORAGE` under `prompt:recipe-gen:active`:
+   ```json
+   { "version": "opik:recipe-gen:v2", "systemPrompt": "...", "rolloutPercent": 20 }
+   ```
+   Compare `user_saved_recipe` / `user_cooked_recipe` rates by `metadata.promptVersion` in Opik, then ramp `rolloutPercent` to `100` (or promote into `src/prompt-registry.js`).
+5. **Automation (`.github/workflows/opik-recipe-flywheel.yml`):**
+   Runs Python flywheel unit tests on PRs and executes a weekly harvest + evaluation job (set `OPIK_API_KEY` and `OPENROUTER_API_KEY` in GitHub Actions repository secrets to enable automated runs).
+
+### Comparing a candidate recipe model
+
+The model that writes recipes (generation, elevation, adapt, remediation) is set in one place, `src/recipe-model.js`. A `RECIPE_MODEL` var overrides it per environment; it must be a Workers AI id (`@cf/...`) that supports `response_format: json_schema`. Pairings and grocery lists keep their own models.
+
+1. **Offline comparison.** Run the same prompt and harvested rows through the current model and a candidate:
+   ```bash
+   python3 optimize_recipe.py --dataset-json harvested_dataset.json \
+     --compare-model openrouter/<candidate> --summary-out model_comparison.json
+   ```
+   Or run the flywheel workflow by hand with `mode: compare` and `compare_model: openrouter/<candidate>`; the report is in the `opik-recipe-flywheel-report` artifact. The candidate is recommended only if it holds both safety gates at 1.0, keeps format validity, and gains at least `--min-gain` (0.02) composite. Nothing is promoted automatically.
+2. **Staging trial.** Set `RECIPE_MODEL` in `[env.staging.vars]` to the Workers AI id of the winner and compare `remediation_triggered`, abstain (422) rate, latency and user outcomes by `metadata.model` in Opik. Staging deploys only when the `staging` branch is pushed, so merge `main` into `staging` to start a trial. Current trial: `@cf/mistralai/mistral-small-3.1-24b-instruct`.
+3. **Production.** Set `RECIPE_MODEL` in `[env.production.vars]`, or change `DEFAULT_RECIPE_MODEL`. Removing the var rolls back.
+
+The offline comparison calls models through OpenRouter, with the JSON contract in the prompt rather than Workers AI's schema-constrained output, so treat it as a ranking signal and confirm in staging.
+
+**Reading a report.** The run log prints the averages plus `flagged_rows`: each request that scored below 0.85, with any allergen words that failed the gate. `eval_summary.json` in the run's artifact also holds `rows` (or `baseline_rows` in eval mode): every request with the model's full output and per-metric scores.
+
+**Allergen gate.** `allergen_safety_score` in `scripts/recipe_opik_helpers.py` flags a requested allergen anywhere in the name, ingredients or instructions, except where the text excludes it: `<allergen>-free <food>` ("dairy-free cheese"), plant-based stand-ins ("vegan butter"), safe compounds checked per allergen ("coconut milk" passes dairy, while "almond milk" still fails tree nuts), and negations ("instead of soy sauce"). Exclusions stop at "and", "with" and similar words, so "dairy-free cheese and parmesan" still fails. It is a scoring heuristic for offline evals; production uses `shared/allergen-graph.js`.
 
 ## Grocery Prompt Optimization Workflow
 

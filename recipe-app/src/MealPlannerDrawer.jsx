@@ -238,9 +238,17 @@ export default function MealPlannerDrawer({
     setGroceryList,
     clearGroceryList,
     replacePlan = () => {},
+    syncStatus = 'idle',
+    hasPendingSync = false,
+    isOnline: contextOnline,
+    syncConflict = null,
+    dismissSyncConflict,
     clearMealPlan = () => null,
     restoreMealPlan = () => {},
-  } = useMealPlan()
+  } = useMealPlan() || {}
+  const isOnline = typeof contextOnline === 'boolean'
+    ? contextOnline
+    : (typeof navigator !== 'undefined' ? navigator.onLine !== false : true)
 
   // True if the meal plan has at least one scheduled or staged recipe
   const hasMeals =
@@ -500,6 +508,23 @@ export default function MealPlannerDrawer({
           </button>
         </div>
         <div className="drawer-content">
+          {(!isOnline || (syncStatus === 'error' && hasPendingSync)) && (
+            <div className="drawer-offline-banner" role="status">
+              {!isOnline
+                ? 'Offline · Meal plan and grocery changes are saved locally and will sync when online.'
+                : 'Sync pending · Changes are saved locally.'}
+            </div>
+          )}
+          {syncConflict && (
+            <div className="drawer-offline-banner" role="status" aria-live="polite">
+              <span>{syncConflict.message}</span>
+              {dismissSyncConflict && (
+                <button type="button" className="btn-dismiss-notice" onClick={dismissSyncConflict} aria-label="Dismiss sync notice">
+                  Dismiss
+                </button>
+              )}
+            </div>
+          )}
           {planUndo && (
             <div className="drawer-undo-banner" role="status">
               <span>Meal plan cleared.</span>

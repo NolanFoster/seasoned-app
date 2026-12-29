@@ -1,16 +1,44 @@
-export const PANTRY_SCAN_MODEL = '@cf/llava-hf/llava-1.5-7b-hf';
+import { normalizePantryEntry } from './pantry-normalize';
+
+export const PANTRY_SCAN_MODEL = '@cf/meta/llama-4-scout-17b-16e-instruct';
 export const MAX_PANTRY_PHOTO_BYTES = 10 * 1024 * 1024;
 export const MAX_PANTRY_SCAN_ITEMS = 50;
 
+export type PantryScanMode = 'photo' | 'receipt';
+
 const ALLOWED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
-const PANTRY_LOCATIONS = new Set(['fridge', 'freezer', 'pantry', 'other']);
 const MAX_NAME_LENGTH = 200;
-const MAX_UNIT_LENGTH = 40;
 const MAX_TAG_LENGTH = 40;
 
 export const PANTRY_SCAN_PROMPT = `You identify food items in a refrigerator, freezer, pantry, or kitchen shelf photo.
 Return ONLY valid JSON with this shape: {"items":[{"name":"string","quantity":number|null,"unit":"string|null","location":"fridge|freezer|pantry|other","confidence":number}]}
 Include only food or cooking ingredients that are visibly present. Do not infer hidden items, brands, expiration dates, allergens, or safety. Quantity is an estimate only; use null when it cannot be read. Use confidence from 0 to 1. Keep names short and specific. If no items are visible, return {"items":[]}.`;
+
+export const RECEIPT_SCAN_PROMPT = `You extract food and cooking ingredient purchases from a grocery store receipt photo.
+Return ONLY valid JSON with this shape: {"items":[{"name":"string","quantity":number|null,"unit":"string|null","location":"fridge|freezer|pantry|other","confidence":number}]}
+Rules:
+- Expand abbreviated receipt item names into clean, natural, COMPLETE product names. Keep the brand and the product type, and never cut a name short (e.g. "ORG BBY SPNCH 5OZ" -> "organic baby spinach", quantity 5, unit "oz", location "fridge"; "EL PATO SCE CHILI" -> "El Pato chili sauce", location "pantry").
+- Use singular, lower-case units such as "oz", "lb", "can", "box", "bottle". Never write "Cans" or "Box".
+- Include ONLY food, beverages, spices, and cooking ingredients.
+- IGNORE non-food items (bags, paper towels, soap, cleaning supplies), store headers, tax, subtotals, totals, discounts, coupons, loyalty points, and payment lines.
+- Infer the most likely storage location ("fridge", "freezer", "pantry", or "other") for each food item. Ice cream and anything frozen go in the "freezer"; shelf-stable drinks (soda, Pedialyte, sports drinks), canned goods and dry goods go in the "pantry".
+- Use quantity and unit when shown on the receipt (weight, count, volume); otherwise quantity 1 and unit null (or null if unclear).
+- Use confidence from 0 to 1. If no food items are readable, return {"items":[]}.`;
+
+export function normalizeScanMode(raw: unknown): PantryScanMode {
+  return typeof raw === 'string' && raw.trim().toLowerCase() === 'receipt' ? 'receipt' : 'photo';
+}
+
+export function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x2000; // 8192 bytes — avoids call stack overflow on large photos
+  let binary = '';
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    const chunk = bytes.subarray(offset, offset + chunkSize);
+    binary += String.fromCharCode(...chunk);
+  }
+  return btoa(binary);
+}
 
 export interface PantryScanFile {
   size: number;
@@ -48,10 +76,16 @@ export function validatePantryPhoto(file: unknown): string[] {
 function responseText(value: unknown): string {
   if (typeof value === 'string') return value;
   if (!value || typeof value !== 'object') return '';
-  if (Array.isArray(value)) return JSON.stringify(value);
+  if (Array.isArray(value)) {
+    for (const entry of value) {
+      const text = responseText(entry);
+      if (text) return text;
+    }
+    return JSON.stringify(value);
+  }
   const object = value as Record<string, unknown>;
   if (Array.isArray(object.items) || Array.isArray(object.ingredients)) return JSON.stringify(value);
-  for (const key of ['description', 'response', 'text', 'output', 'output_text', 'content', 'result']) {
+  for (const key of ['response', 'description', 'choices', 'message', 'text', 'output', 'output_text', 'content', 'result']) {
     const nested = object[key];
     if (typeof nested === 'string') return nested;
     if (nested && typeof nested === 'object') {
@@ -109,10 +143,16 @@ function normalizedCandidate(value: unknown): PantryScanItem | null {
   if (typeof rawName !== 'string') return null;
   const name = rawName.trim().replace(/\s+/g, ' ').slice(0, MAX_NAME_LENGTH);
   if (!name) return null;
-  const rawLocation = typeof object.location === 'string' ? object.location.toLowerCase() : '';
-  const location = PANTRY_LOCATIONS.has(rawLocation) ? rawLocation as PantryScanItem['location'] : 'other';
   const rawUnit = object.unit;
-  const unit = typeof rawUnit === 'string' && rawUnit.trim() ? rawUnit.trim().replace(/\s+/g, ' ').slice(0, MAX_UNIT_LENGTH) : null;
+  // Names, units and locations are normalized the same way as manual and MCP adds,
+  // except that the model's location is only a guess a confident name rule can correct.
+  const entry = normalizePantryEntry({
+    name,
+    quantity: quantityValue(object.quantity),
+    unit: rawUnit,
+    location: typeof object.location === 'string' ? object.location.trim().toLowerCase() : null,
+  }, { source: 'scan' });
+  if (!entry.name) return null;
   const rawTags = Array.isArray(object.tags) ? object.tags : [];
   const tags = rawTags
     .filter((tag): tag is string => typeof tag === 'string')
@@ -120,10 +160,10 @@ function normalizedCandidate(value: unknown): PantryScanItem | null {
     .filter(Boolean)
     .slice(0, 10);
   return {
-    name,
-    quantity: quantityValue(object.quantity),
-    unit,
-    location,
+    name: entry.name,
+    quantity: entry.quantity,
+    unit: entry.unit,
+    location: entry.location,
     tags,
     confidence: confidenceValue(object.confidence),
     needsReview: true,
@@ -144,14 +184,30 @@ export function parsePantryScanResponse(value: unknown): PantryScanItem[] {
   return [...deduped.values()].slice(0, MAX_PANTRY_SCAN_ITEMS);
 }
 
-export async function detectPantryItems(file: PantryScanFile, ai: PantryScanAI): Promise<PantryScanItem[]> {
+export async function detectPantryItems(
+  file: PantryScanFile,
+  ai: PantryScanAI,
+  options: { mode?: PantryScanMode } = {},
+): Promise<PantryScanItem[]> {
   const errors = validatePantryPhoto(file);
   if (errors.length > 0) throw new Error(errors[0]);
-  const bytes = Array.from(new Uint8Array(await file.arrayBuffer()));
+  const mode = normalizeScanMode(options.mode);
+  const prompt = mode === 'receipt' ? RECEIPT_SCAN_PROMPT : PANTRY_SCAN_PROMPT;
+  const mimeType = file.type.toLowerCase();
+  const base64 = arrayBufferToBase64(await file.arrayBuffer());
+  const dataUri = `data:${mimeType};base64,${base64}`;
   const response = await ai.run(PANTRY_SCAN_MODEL, {
-    image: bytes,
-    prompt: PANTRY_SCAN_PROMPT,
-    max_tokens: 1024,
+    messages: [
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: prompt },
+          { type: 'image_url', image_url: { url: dataUri } },
+        ],
+      },
+    ],
+    max_tokens: 1500,
+    temperature: 0.1,
   });
   return parsePantryScanResponse(responseText(response));
 }

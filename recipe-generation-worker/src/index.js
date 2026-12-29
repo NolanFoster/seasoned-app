@@ -1,6 +1,7 @@
 import { handleRoot } from './handlers/root-handler.js';
 import { handleHealth } from './handlers/health-handler.js';
 import { handleGenerate } from './handlers/generate-handler.js';
+import { handleElevate } from './handlers/elevate-handler.js';
 import { handleAdapt } from './handlers/adapt-handler.js';
 import { handlePairings } from './handlers/pairings-handler.js';
 import { handleGroceryList } from './handlers/grocery-list-handler.js';
@@ -13,9 +14,10 @@ import {
   handleKitchenWorkflowStart
 } from './handlers/kitchen-workflow-handler.js';
 import { handleFeedback } from './handlers/feedback-handler.js';
+import { handleRegenerateImage } from './handlers/image-handler.js';
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
     // CORS headers — Fix #3: add X-User-Id to Access-Control-Allow-Headers so
@@ -44,7 +46,12 @@ export default {
 
     // Recipe generation endpoint
     if (url.pathname === '/generate' && request.method === 'POST') {
-      return handleGenerate(request, env, corsHeaders);
+      return handleGenerate(request, env, corsHeaders, ctx);
+    }
+
+    // Dedicated recipe elevation endpoint (Structured Culinary Knowledge + equipment gating)
+    if (url.pathname === '/elevate' && request.method === 'POST') {
+      return handleElevate(request, env, corsHeaders, ctx);
     }
 
     // Recipe adaptation endpoint
@@ -59,7 +66,12 @@ export default {
 
     // Grocery list aggregation endpoint
     if (url.pathname === '/grocery-list' && request.method === 'POST') {
-      return handleGroceryList(request, env, corsHeaders);
+      return handleGroceryList(request, env, corsHeaders, ctx);
+    }
+
+    // Fresh image for an existing recipe (the app's "New image" action)
+    if (url.pathname === '/image' && request.method === 'POST') {
+      return handleRegenerateImage(request, env, corsHeaders);
     }
 
     // Generation feedback endpoint (user signals logged onto generation traces)
@@ -69,7 +81,7 @@ export default {
 
     // Meal-plan auto-fill endpoint
     if (url.pathname === '/meal-plan-fill' && request.method === 'POST') {
-      return handleMealPlanFill(request, env, corsHeaders);
+      return handleMealPlanFill(request, env, corsHeaders, ctx);
     }
 
     // Conversational kitchen agent endpoint

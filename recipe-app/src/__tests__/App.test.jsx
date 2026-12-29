@@ -187,16 +187,15 @@ describe('Generation request builder', () => {
   })
 
   test('includes a bounded pantry ingredient snapshot only when requested', () => {
-    // Expiry is relative to today: a fixed past date is filtered out as expired and would fail later.
-    const expiresOn = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
+    const futureExpiry = new Date(Date.now() + 7 * 86400_000).toISOString().slice(0, 10)
     expect(buildGenerationRequest({
       dishName: 'Chickpea bowl',
       overrides: { usePantry: true },
       pantryPlannerEnabled: true,
-      pantryItems: [{ id: 1, name: 'chickpeas', quantity: 2, unit: 'cans', expiresOn, tags: ['staple'] }],
+      pantryItems: [{ id: 1, name: 'chickpeas', quantity: 2, unit: 'cans', expiresOn: futureExpiry, tags: ['staple'] }],
     })).toMatchObject({
       usePantry: true,
-      pantryIngredients: [{ name: 'chickpeas', quantity: 2, unit: 'cans', expiresOn }],
+      pantryIngredients: [{ name: 'chickpeas', quantity: 2, unit: 'cans', expiresOn: futureExpiry }],
     })
   })
 })
@@ -402,6 +401,20 @@ describe('Core chrome accessibility', () => {
     fireEvent.keyDown(menu, { key: 'Escape' })
     expect(trigger).toHaveFocus()
     expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  test('user menu opens MCP setup modal with token and instructions', () => {
+    renderApp()
+    fireEvent.click(screen.getByRole('button', { name: 'Account menu' }))
+
+    const mcpItem = screen.getByRole('menuitem', { name: 'Connect AI agent (MCP)' })
+    fireEvent.click(mcpItem)
+
+    expect(screen.getByRole('dialog', { name: 'Connect an AI agent (MCP)' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Copy token' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close MCP setup' }))
+    expect(screen.queryByRole('dialog', { name: 'Connect an AI agent (MCP)' })).not.toBeInTheDocument()
   })
 })
 
@@ -889,7 +902,6 @@ describe('Generation feedback on save', () => {
 
   async function saveOpenRecipe(saveResponse = { id: 'saved-123' }) {
     mockFetchOk(saveResponse);
-    fireEvent.click(screen.getByTitle('More options'));
     fireEvent.click(screen.getByTitle('Save recipe'));
     await waitFor(() => expect(findCall(SAVE_URL)).toBeDefined());
   }
@@ -939,12 +951,44 @@ describe('Generation feedback on save', () => {
 
     mockFetchOk({ id: 'saved-123' });
     global.fetch.mockRejectedValueOnce(new Error('feedback offline'));
-    fireEvent.click(screen.getByTitle('More options'));
     fireEvent.click(screen.getByTitle('Save recipe'));
 
     await waitFor(() => expect(findCall(FEEDBACK_URL)).toBeDefined());
-    fireEvent.click(screen.getByTitle('More options'));
     expect(screen.getByTitle('Recipe saved')).toBeInTheDocument();
+  });
+
+  test('reports recipe_discarded when an unsaved AI recipe is closed', async () => {
+    await generateRecipe({ ...GENERATE_RESPONSE, traceId: 'trace-discard' });
+    mockFetchOk({ success: true, recorded: true });
+    fireEvent.click(screen.getByTitle('Close'));
+
+    await waitFor(() => expect(findCall(FEEDBACK_URL)).toBeDefined());
+    expect(JSON.parse(findCall(FEEDBACK_URL)[1].body)).toEqual({
+      traceId: 'trace-discard',
+      event: 'recipe_discarded',
+    });
+  });
+
+  test('re-assesses nutrition uncertainty from the nutrition the save worker calculated', async () => {
+    await generateRecipe({
+      ...GENERATE_RESPONSE,
+      recipe: { ...GENERATE_RESPONSE.recipe, totalTime: '10 minutes' },
+    });
+    expect(screen.getByText(/Macros were not calculated/i)).toBeInTheDocument();
+
+    // The save worker answers with the stored record, not `data`.
+    await saveOpenRecipe({
+      success: true,
+      id: 'saved-789',
+      recipe: { id: 'saved-789', nutrition: { calories: 320, coveragePercent: 95 } },
+    });
+
+    expect(JSON.parse(findCall(SAVE_URL)[1].body).recipe.totalTime).toBe('10 minutes');
+    await waitFor(() =>
+      expect(screen.queryByText(/Macros were not calculated/i)).not.toBeInTheDocument()
+    );
+    expect(screen.getByText(/Macros are estimates rather than a verified package label/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Preparation or cooking timing is incomplete/i)).not.toBeInTheDocument();
   });
 
   test('does not report feedback when a clipped recipe is saved', async () => {
@@ -975,29 +1019,46 @@ describe('Elevate behaviour', () => {
     await waitFor(() => screen.getByRole('heading', { name: /Chocolate Cake/i }));
   }
 
-  test('Elevate button calls the generation endpoint with elevate:true', async () => {
+  test('Elevate button opens ElevateComposer and calls POST /elevate with baseRecipe', async () => {
     await loadRecipe();
 
     mockFetchOk({
       success: true,
-      recipe: { ...GENERATE_RESPONSE.recipe, name: 'Elevated Chocolate Cake' },
+      recipe: {
+        ...GENERATE_RESPONSE.recipe,
+        name: 'Elevated Chocolate Cake',
+        elevationStyle: 'modern_fast',
+        elevationSummary: 'Deepened cocoa flavor with espresso bloom and flaky salt.',
+        elevationChanges: [
+          {
+            category: 'flavor_pairing',
+            title: 'Bloomed Cocoa & Salt',
+            whatChanged: 'Bloomed cocoa in hot liquid and added finishing flaky salt.',
+            whyItWorks: 'Unlocks fat-soluble chocolate aromatics and balances sweetness.',
+          },
+        ],
+      },
     });
 
-    fireEvent.click(screen.getByTitle('Remix with AI'));
+    fireEvent.click(screen.getByTitle('More options'));
     fireEvent.click(screen.getByTitle(/Elevate this recipe/i));
+    await waitFor(() => screen.getByRole('heading', { name: /Elevate Chocolate Cake/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Modern Precision/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Elevate recipe' }));
 
     await waitFor(() => {
       const call = global.fetch.mock.calls.find(
-        ([url]) => url === 'https://test-gen.example.com/generate'
+        ([url]) => url === 'https://test-gen.example.com/elevate'
       );
       expect(call).toBeDefined();
       const body = JSON.parse(call[1].body);
-      expect(body.elevate).toBe(true);
-      expect(body.recipeName).toBe('Chocolate Cake');
+      expect(body.elevationStyle).toBe('modern_precision');
+      expect(body.baseRecipe.name).toBe('Chocolate Cake');
+      expect(body.baseRecipe.ingredients).toEqual(['2 cups flour', '1 cup cocoa']);
     });
   });
 
-  test('passes existing ingredients in the elevate request', async () => {
+  test('passes existing recipe instructions and ingredients in the elevate request', async () => {
     await loadRecipe();
 
     mockFetchOk({
@@ -1005,43 +1066,86 @@ describe('Elevate behaviour', () => {
       recipe: { ...GENERATE_RESPONSE.recipe, name: 'Elevated Chocolate Cake' },
     });
 
-    fireEvent.click(screen.getByTitle('Remix with AI'));
+    fireEvent.click(screen.getByTitle('More options'));
     fireEvent.click(screen.getByTitle(/Elevate this recipe/i));
+    await waitFor(() => screen.getByRole('heading', { name: /Elevate Chocolate Cake/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Elevate recipe' }));
 
     await waitFor(() => {
       const call = global.fetch.mock.calls.find(
-        ([url]) => url === 'https://test-gen.example.com/generate'
+        ([url]) => url === 'https://test-gen.example.com/elevate'
       );
+      expect(call).toBeDefined();
       const body = JSON.parse(call[1].body);
-      expect(body.ingredients).toEqual(['2 cups flour', '1 cup cocoa']);
+      expect(body.baseRecipe.ingredients).toEqual(['2 cups flour', '1 cup cocoa']);
+      expect(body.baseRecipe.instructions).toEqual(['Mix dry ingredients.', 'Bake at 350°F.']);
     });
   });
 
-  test('replaces card with Elevated badge after elevating', async () => {
+  test('replaces card with Elevated badge, shows highlights, and allows restoring original', async () => {
     await loadRecipe();
 
     mockFetchOk({
       success: true,
-      recipe: { ...GENERATE_RESPONSE.recipe, name: 'Elevated Chocolate Cake' },
+      recipe: {
+        ...GENERATE_RESPONSE.recipe,
+        name: 'Elevated Chocolate Cake',
+        elevationStyle: 'chef_polish',
+        elevationSummary: 'Enhanced with bloomed cocoa.',
+        elevationChanges: [
+          {
+            category: 'technique',
+            title: 'Cocoa Bloom',
+            whatChanged: 'Bloomed cocoa in hot liquid.',
+            whyItWorks: 'Deepens chocolate aroma.',
+          },
+        ],
+      },
     });
 
-    fireEvent.click(screen.getByTitle('Remix with AI'));
+    fireEvent.click(screen.getByTitle('More options'));
     fireEvent.click(screen.getByTitle(/Elevate this recipe/i));
+    await waitFor(() => screen.getByRole('heading', { name: /Elevate Chocolate Cake/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Elevate recipe' }));
 
     await waitFor(() => screen.getByText('Elevated'));
     expect(screen.getByRole('heading', { name: /Elevated Chocolate Cake/i })).toBeInTheDocument();
+    expect(screen.getByText('What was elevated')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Restore original recipe' }));
+    await waitFor(() => screen.getByRole('heading', { name: /^Chocolate Cake$/i }));
   });
 
-  test('shows error when elevation fetch fails', async () => {
+  test('shows error when elevation fetch fails and retries cleanly, plus handles Cancel and sparse response fallbacks', async () => {
     await loadRecipe();
     mockFetchFail(500);
 
-    fireEvent.click(screen.getByTitle('Remix with AI'));
+    fireEvent.click(screen.getByTitle('More options'));
     fireEvent.click(screen.getByTitle(/Elevate this recipe/i));
+    await waitFor(() => screen.getByRole('heading', { name: /Elevate Chocolate Cake/i }));
+
+    // Closing via Cancel dismisses composer without calling /elevate
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('heading', { name: /Elevate Chocolate Cake/i })).not.toBeInTheDocument();
+
+    // Re-open and trigger failure
+    fireEvent.click(screen.getByTitle('More options'));
+    fireEvent.click(screen.getByTitle(/Elevate this recipe/i));
+    await waitFor(() => screen.getByRole('heading', { name: /Elevate Chocolate Cake/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Elevate recipe' }));
 
     await waitFor(() =>
-      expect(screen.getByText(/Generation failed: 500/i)).toBeInTheDocument()
+      expect(screen.getByText(/Elevation failed: 500/i)).toBeInTheDocument()
     );
+
+    // Retry with sparse response to exercise fallback fields
+    mockFetchOk({
+      success: true,
+      recipe: {},
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Retry generation/i }));
+    await waitFor(() => screen.getByText('Elevated'));
+    expect(screen.getByRole('heading', { name: /^Chocolate Cake$/i })).toBeInTheDocument();
   });
 });
 
@@ -1076,7 +1180,7 @@ describe('RecipeAdapt behaviour', () => {
       },
     })
 
-    fireEvent.click(screen.getByTitle('Remix with AI'))
+    fireEvent.click(screen.getByTitle('More options'))
     fireEvent.click(screen.getByTitle(/Adapt this recipe/i))
     fireEvent.click(screen.getByRole('button', { name: 'Adapt recipe' }))
 
@@ -1103,7 +1207,6 @@ describe('Recipe card lifecycle', () => {
     fireEvent.click(screen.getByText('Generate'));
 
     await waitFor(() => screen.getByRole('heading', { name: /AI Omelette/i }));
-    fireEvent.click(screen.getByTitle('More options'));
     fireEvent.click(screen.getByTitle('Close'));
 
     expect(screen.queryByRole('heading', { name: /AI Omelette/i })).not.toBeInTheDocument();
@@ -1130,7 +1233,7 @@ describe('Recipe card lifecycle', () => {
 
 // ── Recently viewed recipes ─────────────────────────────────────────────────
 
-const RECENT_STORAGE_KEY = 'seasoned_recent_recipes';
+const RECENT_STORAGE_KEY = 'seasoned_recent_recipes::test-user';
 
 function seedLocalStorage(recipes) {
   localStorage.setItem(RECENT_STORAGE_KEY, JSON.stringify(recipes));
@@ -1286,7 +1389,6 @@ describe('Recently viewed recipes', () => {
     // View the same recipe again
     mockFetchOk(SEARCH_RESPONSE);
     mockFetchOk(FULL_RECIPE_RESPONSE);
-    fireEvent.click(screen.getByTitle('More options'));
     fireEvent.click(screen.getByTitle('Close'));
     setInputValue('cake');
     pressEnter();
@@ -1372,5 +1474,28 @@ describe('Recently viewed recipes', () => {
 
     expect(screen.queryByText('Recently Viewed')).not.toBeInTheDocument();
     expect(localStorage.getItem(RECENT_STORAGE_KEY)).toBeNull();
+  });
+});
+
+describe('offline recipe search fallback', () => {
+  const originalOnline = window.navigator.onLine;
+
+  afterEach(() => {
+    localStorage.clear();
+    Object.defineProperty(window.navigator, 'onLine', { value: originalOnline, configurable: true });
+  });
+
+  test('searches cached and recent recipes when offline instead of failing', async () => {
+    localStorage.setItem(RECENT_STORAGE_KEY, JSON.stringify([
+      { id: 'r-off-1', name: 'Offline Chickpea Curry', description: 'Warm spiced stew', ingredients: ['chickpeas'], instructions: ['Simmer.'] },
+    ]));
+    Object.defineProperty(window.navigator, 'onLine', { value: false, configurable: true });
+
+    renderApp();
+    setInputValue('chickpea');
+    pressEnter();
+
+    await waitFor(() => expect(screen.getByText('Offline Chickpea Curry')).toBeInTheDocument());
+    expect(screen.getByText(/Offline — searching saved & cached recipes/i)).toBeInTheDocument();
   });
 });

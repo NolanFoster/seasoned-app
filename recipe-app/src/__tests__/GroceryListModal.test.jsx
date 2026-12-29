@@ -135,6 +135,22 @@ describe('aggregateIngredients', () => {
     expect(new Set(ids).size).toBe(ids.length);
   });
 
+  test('skips ingredient sub-section headers when aggregating', () => {
+    const plan = {
+      '2024-01-15': {
+        breakfast: [{
+          id: 'r1',
+          name: 'Cake',
+          ingredients: ['For the cake:', '2 cups flour', 'For the frosting', '1 cup butter'],
+        }],
+        lunch: [], dinner: [], snack: [],
+      },
+    };
+    const result = aggregateIngredients(plan, []);
+    expect(result.map((r) => r.ingredient)).toEqual(['2 cups flour', '1 cup butter']);
+    expect(flattenIngredients(plan, [])).toEqual(['2 cups flour', '1 cup butter']);
+  });
+
   test('handles null/undefined recipes in a slot gracefully', () => {
     const plan = {
       '2024-01-15': {
@@ -558,6 +574,73 @@ describe('grocery modal a11y', () => {
     first.focus();
     fireEvent.keyDown(document, { key: 'Tab', shiftKey: true });
     expect(document.activeElement).toBe(last);
+  });
+
+
+  it('renders the export button with its own always-visible style, not the hover-only delete style', () => {
+    renderModal();
+    const exportBtn = screen.getByRole('button', { name: /export grocery list/i });
+    expect(exportBtn).toHaveClass('grocery-modal-export-btn');
+    expect(exportBtn).not.toHaveClass('grocery-item__delete-btn');
+    expect(exportBtn).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(exportBtn);
+    expect(exportBtn).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('opens the export menu with tokenized elevation and dropdown z-index', () => {
+    renderModal();
+    const exportBtn = screen.getByRole('button', { name: /export grocery list/i });
+    fireEvent.click(exportBtn);
+    const buyOnlyCheckbox = screen.getByLabelText(/buy items only/i);
+    const menu = buyOnlyCheckbox.closest('div');
+    expect(menu).toHaveStyle({
+      boxShadow: 'var(--elev-2)',
+      zIndex: 'var(--z-dropdown)',
+    });
+  });
+
+  it('shows offline reassurance banner inside the grocery modal when navigator is offline', () => {
+    const originalOnline = window.navigator.onLine;
+    Object.defineProperty(window.navigator, 'onLine', { value: false, configurable: true });
+    renderModal();
+    expect(screen.getByRole('status')).toHaveTextContent(/Offline/i);
+    expect(screen.getByRole('status')).toHaveTextContent(/saved locally/i);
+    Object.defineProperty(window.navigator, 'onLine', { value: originalOnline, configurable: true });
+  });
+
+  it('preserves structured object ingredients and skips section headers in aggregateIngredients and flattenIngredients', () => {
+    const structuredPlan = {
+      '2024-01-15': {
+        dinner: [
+          {
+            id: 'r-struct',
+            name: 'Stir Fry',
+            ingredients: [
+              'For the sauce:',
+              { isHeader: true, label: 'Protein' },
+              { quantity: 2, unit: 'tbsp', name: 'soy sauce' },
+              { amount: 1, unit: 'lb', ingredient: 'tofu' },
+              { text: '2 cloves garlic' },
+              { raw: '1 tsp sesame oil' },
+              {},
+            ],
+          },
+        ],
+      },
+    };
+    const aggregated = aggregateIngredients(structuredPlan, []);
+    expect(aggregated.map((item) => item.ingredient)).toEqual([
+      '2 tbsp soy sauce',
+      '1 lb tofu',
+      '2 cloves garlic',
+      '1 tsp sesame oil',
+    ]);
+    expect(flattenIngredients(structuredPlan, [])).toEqual([
+      '2 tbsp soy sauce',
+      '1 lb tofu',
+      '2 cloves garlic',
+      '1 tsp sesame oil',
+    ]);
   });
 });
 

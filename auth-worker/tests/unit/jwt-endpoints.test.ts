@@ -300,4 +300,36 @@ describe('JWT Endpoints', () => {
       expect(result.message).toBeDefined();
     });
   });
+
+  describe('POST /internal/agent-token', () => {
+    it('requires internal auth outside development and mints a short-lived scoped JWT', async () => {
+      const prodEnv = { ...mockEnv, ENVIRONMENT: 'production' as const, MCP_INTERNAL_TOKEN: 'internal-secret-123' };
+
+      const forbidden = await app.fetch(new Request('http://localhost/internal/agent-token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId: 'u1', email: 'a@b.com', clientId: 'c1', scopes: ['pantry:read'] }),
+      }), prodEnv);
+      expect(forbidden.status).toBe(403);
+
+      const minted = await app.fetch(new Request('http://localhost/internal/agent-token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Internal-Auth': 'internal-secret-123' },
+        body: JSON.stringify({ userId: 'u1', email: 'a@b.com', clientId: 'claude', scopes: ['pantry:read', 'grocery:write'] }),
+      }), prodEnv);
+      expect(minted.status).toBe(200);
+      const data = await minted.json() as any;
+      expect(data.success).toBe(true);
+      expect(data.scope).toBe('pantry:read grocery:write');
+      expect(data.act).toEqual({ sub: 'mcp:claude' });
+      expect(typeof data.token).toBe('string');
+
+      const badInput = await app.fetch(new Request('http://localhost/internal/agent-token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Internal-Auth': 'internal-secret-123' },
+        body: JSON.stringify({ userId: 'u1', email: 'a@b.com', clientId: 'claude', scopes: [] }),
+      }), prodEnv);
+      expect(badInput.status).toBe(400);
+    });
+  });
 });

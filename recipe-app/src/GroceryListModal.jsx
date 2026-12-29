@@ -1,6 +1,20 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useMealPlan } from './MealPlanContext.jsx'
 import { getLocalizedIngredientName } from '../../shared/ingredient-locale-graph.js'
+import { formatIngredientLine, parseIngredientHeader } from '../../shared/ingredient-sections.js'
+
+function extractIngredientLine(ing) {
+  if (ing === null || ing === undefined || typeof ing === 'boolean') return ''
+  if (parseIngredientHeader(ing)) return ''
+  if (typeof ing === 'string') return ing.trim() ? ing : ''
+  if (typeof ing === 'object' && !Array.isArray(ing)) {
+    const hasReadable = [ing.raw, ing.text, ing.name, ing.ingredient, ing.item]
+      .some((val) => typeof val === 'string' && val.trim())
+    if (!hasReadable) return ''
+    return formatIngredientLine(ing).trim()
+  }
+  return ''
+}
 
 // ── Utility exports (preserved for backward-compatibility and tests) ──────────
 
@@ -27,8 +41,9 @@ export function aggregateIngredients(mealPlan, upNext) {
   allRecipes.forEach((recipe) => {
     if (!recipe || !Array.isArray(recipe.ingredients)) return
     recipe.ingredients.forEach((ing) => {
-      if (typeof ing === 'string' && ing.trim() !== '') {
-        countMap.set(ing, (countMap.get(ing) ?? 0) + 1)
+      const line = extractIngredientLine(ing)
+      if (line !== '') {
+        countMap.set(line, (countMap.get(line) ?? 0) + 1)
       }
     })
   })
@@ -63,8 +78,9 @@ export function flattenIngredients(mealPlan, upNext) {
   allRecipes.forEach((recipe) => {
     if (!recipe || !Array.isArray(recipe.ingredients)) return
     recipe.ingredients.forEach((ing) => {
-      if (typeof ing === 'string' && ing.trim() !== '') {
-        result.push(ing)
+      const line = extractIngredientLine(ing)
+      if (line !== '') {
+        result.push(line)
       }
     })
   })
@@ -222,7 +238,23 @@ export default function GroceryListModal({
   pantryItems = [],
   pantryPlannerEnabled = false,
 }) {
-  const { groceryList, toggleItemCompletion, deleteItem, addCustomItem, editItem = () => {}, clearCompletedItems = () => {}, restoreGroceryItems = () => {} } = useMealPlan()
+  const {
+    groceryList,
+    toggleItemCompletion,
+    deleteItem,
+    addCustomItem,
+    editItem = () => {},
+    clearCompletedItems = () => {},
+    restoreGroceryItems = () => {},
+    syncStatus = 'idle',
+    hasPendingSync = false,
+    isOnline: contextOnline,
+    syncConflict = null,
+    dismissSyncConflict,
+  } = useMealPlan() || {}
+  const isOnline = typeof contextOnline === 'boolean'
+    ? contextOnline
+    : (typeof navigator !== 'undefined' ? navigator.onLine !== false : true)
   const safePantryItems = Array.isArray(pantryItems) ? pantryItems : []
   const flagExport = useFlag('grocery-export-plus')
 
@@ -445,9 +477,10 @@ export default function GroceryListModal({
               <div style={{ position: 'relative' }}>
                 <button
                   type="button"
-                  className="grocery-item__delete-btn"
-                  style={{ width: 'auto', padding: '4px 8px', fontSize: '13px', border: '1px solid #ddd', borderRadius: '4px' }}
+                  className="grocery-modal-export-btn"
                   aria-label="Export grocery list"
+                  aria-haspopup="true"
+                  aria-expanded={showExportMenu}
                   onClick={() => setShowExportMenu((v) => !v)}
                 >
                   Export ↗
@@ -510,6 +543,28 @@ export default function GroceryListModal({
             </button>
           </div>
         </div>
+        {(!isOnline || (syncStatus === 'error' && hasPendingSync)) && (
+          <div className="grocery-offline-banner" role="status">
+            {!isOnline
+              ? 'Offline · Check-offs are saved locally and will sync when you reconnect.'
+              : 'Sync pending · Changes are saved locally and will retry automatically.'}
+          </div>
+        )}
+        {isOnline && syncStatus === 'syncing' && (
+          <div className="grocery-offline-banner grocery-offline-banner--syncing" role="status">
+            Syncing grocery list changes…
+          </div>
+        )}
+        {syncConflict && (
+          <div className="grocery-offline-banner" role="status" aria-live="polite">
+            <span>{syncConflict.message}</span>
+            {dismissSyncConflict && (
+              <button type="button" className="btn-dismiss-notice" onClick={dismissSyncConflict} aria-label="Dismiss sync notice">
+                Dismiss
+              </button>
+            )}
+          </div>
+        )}
         {exportNotice && (
           <div style={{ background: '#eaf4eb', color: '#1a5f2e', padding: '4px 12px', fontSize: '13px', textAlign: 'center' }}>
             {exportNotice}

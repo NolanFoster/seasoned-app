@@ -1,0 +1,76 @@
+# Seasoned MCP server: lets agents (Claude and other MCP clients) read and manage
+# a signed-in user's pantry, recipes, meal plan and grocery list.
+#
+# Backends are reached over service bindings, not public URLs, so no request
+# leaves Cloudflare and the public workers can later be locked to bindings only.
+#
+# Secrets (set per environment):
+#   wrangler secret put JWT_SECRET          # same value auth-worker / user-management-worker use (legacy v1 Bearer fallback)
+#   wrangler secret put MCP_INTERNAL_TOKEN  # shared with auth-worker for POST /internal/agent-token
+name = "seasoned-mcp-worker"
+main = "src/index.ts"
+compatibility_date = "2025-09-01"
+compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
+
+routes = [
+  { pattern = "mcp.seasonedapp.com", custom_domain = true }
+]
+
+# AUTH_WORKER must be the Workers Builds script (top-level auth-worker), not
+# auth-worker-production. Builds updates auth-worker; the custom-domain
+# production env is a separate script and was left stale, which dropped
+# profile:read from minted agent tokens and broke recipe_generate.
+services = [
+  { binding = "AUTH_WORKER", service = "auth-worker" },
+  { binding = "USER_MGMT", service = "user-management-worker" },
+  { binding = "RECIPE_SAVE", service = "recipe-save-worker" },
+  { binding = "RECIPE_GEN", service = "recipe-generation-worker" },
+  { binding = "SEARCH_DB", service = "recipe-search-db" },
+]
+
+[[kv_namespaces]]
+binding = "OAUTH_KV"
+id = "fc7390780cfc441e91dafbc92e5cd91b"
+
+[observability]
+enabled = true
+
+[vars]
+ENVIRONMENT = "production"
+MCP_RESOURCE_URL = "https://mcp.seasonedapp.com/mcp"
+
+[env.preview]
+name = "seasoned-mcp-worker-preview"
+vars = { ENVIRONMENT = "preview" }
+services = [
+  { binding = "AUTH_WORKER", service = "auth-worker-preview" },
+  { binding = "USER_MGMT", service = "user-management-worker-preview" },
+  { binding = "RECIPE_SAVE", service = "preview-recipe-save-worker" },
+  { binding = "RECIPE_GEN", service = "recipe-generation-worker-preview" },
+  { binding = "SEARCH_DB", service = "preview-recipe-search-db" },
+]
+
+[env.staging]
+name = "seasoned-mcp-worker-staging"
+vars = { ENVIRONMENT = "staging" }
+services = [
+  { binding = "AUTH_WORKER", service = "auth-worker-staging" },
+  { binding = "USER_MGMT", service = "user-management-worker-staging" },
+  { binding = "RECIPE_SAVE", service = "staging-recipe-save-worker" },
+  { binding = "RECIPE_GEN", service = "recipe-generation-worker-staging" },
+  { binding = "SEARCH_DB", service = "staging-recipe-search-db" },
+]
+
+[env.production]
+name = "seasoned-mcp-worker-production"
+vars = { ENVIRONMENT = "production", MCP_RESOURCE_URL = "https://mcp.seasonedapp.com/mcp" }
+services = [
+  { binding = "AUTH_WORKER", service = "auth-worker" },
+  { binding = "USER_MGMT", service = "user-management-worker-production" },
+  { binding = "RECIPE_SAVE", service = "recipe-save-worker" },
+  { binding = "RECIPE_GEN", service = "recipe-generation-worker" },
+  { binding = "SEARCH_DB", service = "recipe-search-db" },
+]
+[[env.production.kv_namespaces]]
+binding = "OAUTH_KV"
+id = "fc7390780cfc441e91dafbc92e5cd91b"
