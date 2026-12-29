@@ -11,8 +11,40 @@ export const FEEDBACK_EVENTS = {
     value: 1,
     categoryName: 'positive',
     reason: 'User saved the AI-generated recipe'
+  },
+  recipe_discarded: {
+    name: 'user_saved_recipe',
+    value: 0,
+    categoryName: 'negative',
+    reason: 'User closed the AI-generated recipe without saving'
+  },
+  recipe_regenerated: {
+    name: 'user_regenerated',
+    value: 0,
+    categoryName: 'negative',
+    reason: 'User regenerated the AI-generated recipe'
+  },
+  recipe_edited: {
+    name: 'user_edited_after_save',
+    value: 0,
+    categoryName: 'negative',
+    reason: 'User edited the AI-generated recipe after saving'
+  },
+  recipe_planned: {
+    name: 'user_planned_recipe',
+    value: 1,
+    categoryName: 'positive',
+    reason: 'User added the AI-generated recipe to their meal plan'
+  },
+  recipe_cooked: {
+    name: 'user_cooked_recipe',
+    value: 1,
+    categoryName: 'positive',
+    reason: 'User cooked the AI-generated recipe'
   }
 };
+
+const ALLOWED_SURFACES = new Set(['web', 'mcp']);
 
 // Opik trace ids are opaque identifiers; accept only id-shaped strings so a
 // malformed client can't push arbitrary payloads at the tracing backend.
@@ -75,11 +107,18 @@ export async function handleFeedback(request, env, corsHeaders) {
   }
 
   const recipeId = typeof requestBody?.recipeId === 'string' ? requestBody.recipeId.slice(0, 200) : null;
+  const surface = typeof requestBody?.surface === 'string' && ALLOWED_SURFACES.has(requestBody.surface)
+    ? requestBody.surface
+    : null;
+  const details = [
+    recipeId ? `saved as ${recipeId}` : null,
+    surface ? `surface: ${surface}` : null
+  ].filter(Boolean);
   const recorded = await opikClient.logTraceFeedback(traceId, {
     name: scoreDefinition.name,
     value: scoreDefinition.value,
     categoryName: scoreDefinition.categoryName,
-    reason: recipeId ? `${scoreDefinition.reason} (saved as ${recipeId})` : scoreDefinition.reason
+    reason: details.length > 0 ? `${scoreDefinition.reason} (${details.join(', ')})` : scoreDefinition.reason
   });
 
   if (!recorded) {

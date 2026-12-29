@@ -9,8 +9,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-function valueFor(input: Record<string, unknown>, snake: string, camel: string): unknown {
-  return input[snake] !== undefined ? input[snake] : input[camel];
+function valueFor(input: Record<string, unknown>, ...keys: string[]): unknown {
+  for (const key of keys) {
+    if (input[key] !== undefined) return input[key];
+  }
+  return undefined;
 }
 
 /**
@@ -36,7 +39,7 @@ export function validateRecipeNoteInput(input: unknown, { partial = false } = {}
     }
   }
 
-  const title = valueFor(input, 'recipe_title', 'recipeTitle');
+  const title = valueFor(input, 'recipe_title', 'recipeTitle', 'title');
   if (title !== undefined && title !== null && typeof title !== 'string') {
     errors.push('recipe_title must be a string');
   }
@@ -51,7 +54,7 @@ export function normalizeRecipeNoteInput(
   const source = isRecord(input) ? input : {};
   const normalized: Record<string, unknown> = {};
   const recipeId = valueFor(source, 'recipe_id', 'recipeId');
-  const title = valueFor(source, 'recipe_title', 'recipeTitle');
+  const title = valueFor(source, 'recipe_title', 'recipeTitle', 'title');
   const body = valueFor(source, 'body', 'body');
 
   if (!partial) {

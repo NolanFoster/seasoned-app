@@ -1,7 +1,8 @@
+import { DEFAULT_RECIPE_MODEL } from './recipe-model.js';
 import { analyzeRecipeAllergens } from '../../shared/allergen-graph.js';
 import { calculateProcessGraphCoverage } from '../../shared/recipe-process-graph.js';
 
-const DEFAULT_MODEL = '@cf/meta/llama-4-scout-17b-16e-instruct';
+const DEFAULT_MODEL = DEFAULT_RECIPE_MODEL;
 const STOP_WORDS = new Set([
   'and', 'with', 'from', 'into', 'your', 'this', 'that', 'for', 'the', 'use',
   'cup', 'cups', 'tsp', 'tbsp', 'tablespoon', 'tablespoons', 'teaspoon',

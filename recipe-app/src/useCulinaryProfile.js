@@ -34,34 +34,47 @@ export function useCulinaryProfile(token, enabled = true) {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
 
-  useEffect(() => {
-    let cancelled = false
+  const refreshProfile = useCallback(async ({ silent = false } = {}) => {
     if (!token || !enabled || !USER_MANAGEMENT_URL) {
       setLoading(false)
       setProfile(null)
-      return undefined
+      return
     }
-
-    setLoading(true)
+    if (!silent) setLoading(true)
     setError('')
-    fetch(profileUrl(), { headers: { Authorization: `Bearer ${token}` } })
-      .then(async (response) => {
-        const data = await response.json().catch(() => ({}))
-        if (!response.ok || !data.success) throw new Error(data.message || 'Unable to load kitchen profile')
-        return data.data
-      })
-      .then((data) => {
-        if (!cancelled) setProfile({ ...EMPTY_CULINARY_PROFILE, ...(data || {}) })
-      })
-      .catch((reason) => {
-        if (!cancelled) setError(reason.message || 'Unable to load kitchen profile')
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false)
-      })
-
-    return () => { cancelled = true }
+    try {
+      const response = await fetch(profileUrl(), { headers: { Authorization: `Bearer ${token}` } })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok || !data.success) throw new Error(data.message || 'Unable to load kitchen profile')
+      setProfile({ ...EMPTY_CULINARY_PROFILE, ...(data.data || {}) })
+    } catch (reason) {
+      setError(reason.message || 'Unable to load kitchen profile')
+    } finally {
+      if (!silent) setLoading(false)
+    }
   }, [token, enabled])
+
+  useEffect(() => {
+    void refreshProfile()
+  }, [refreshProfile])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined
+    let lastFocusRefresh = 0
+    const refreshIfVisible = () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+      const now = Date.now()
+      if (now - lastFocusRefresh < 2000) return
+      lastFocusRefresh = now
+      void refreshProfile({ silent: true })
+    }
+    window.addEventListener('focus', refreshIfVisible)
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', refreshIfVisible)
+    return () => {
+      window.removeEventListener('focus', refreshIfVisible)
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', refreshIfVisible)
+    }
+  }, [refreshProfile])
 
   const saveProfile = useCallback(async (nextProfile) => {
     if (!token || !USER_MANAGEMENT_URL) throw new Error('Kitchen profile is unavailable')

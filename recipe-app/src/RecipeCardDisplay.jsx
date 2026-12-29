@@ -27,6 +27,7 @@ import { composeMealSides, pairSideToRecipeObject } from '../../shared/complete-
 import { computeTrafficLights, computeNutritionConfidence } from '../../shared/nutrition-friction.js'
 import { suggestLeftoverTransforms } from '../../shared/leftover-transforms.js'
 import { evaluateRatioIntegrity } from '../../shared/ratio-integrity.js'
+import { groupIngredientsBySection } from '../../shared/ingredient-sections.js'
 import { useFlag } from './flaggly.js'
 
 function appliedConstraintLabels(constraints) {
@@ -50,6 +51,24 @@ function allergenLabel(value) {
 }
 
 /**
+ * An allergen check only needs the cook's verification when there is a saved
+ * hard allergen to verify against. The generation worker attaches an
+ * allergen summary to every recipe, and opaque terms such as "chicken stock"
+ * set `needs_review` even when the cook has no hard allergens; with nothing
+ * to check those terms against, that is information, not a verification
+ * demand, so it must not pin a "Needs verification" card.
+ */
+export function allergenNeedsReview(summary, hardAllergens = []) {
+  if (!summary || hardAllergens.length === 0) return false
+  const blocked = summary.blocked || []
+  return Boolean(
+    summary.needs_review
+      || (summary.safe === false && blocked.length === 0)
+      || summary.ingredient_data_available === false
+  )
+}
+
+/**
  * Classify an allergen check for layout/placement decisions without duplicating
  * the rendering logic in <AllergenSafetyNotice>. Keep these branches in sync
  * with that component. Returns 'blocked' | 'review' | 'info' | null.
@@ -57,11 +76,7 @@ function allergenLabel(value) {
 export function allergenNoticeSeverity(summary, hardAllergens = []) {
   if (!summary && hardAllergens.length === 0) return null
   const blocked = summary?.blocked || []
-  const needsReview = Boolean(
-    summary?.needs_review
-      || (summary && summary.safe === false && blocked.length === 0)
-      || (hardAllergens.length > 0 && summary?.ingredient_data_available === false)
-  )
+  const needsReview = allergenNeedsReview(summary, hardAllergens)
   if (blocked.length > 0) return 'blocked'
   if (needsReview) return 'review'
   return 'info'
@@ -94,11 +109,7 @@ export function AllergenSafetyNotice({ summary, hardAllergens = [], className = 
   const blocked = summary?.blocked || []
   const contains = summary?.contains || []
   const uncertain = summary?.may_contain_uncertain || []
-  const needsReview = Boolean(
-    summary?.needs_review
-      || (summary && summary.safe === false && blocked.length === 0)
-      || (hardAllergens.length > 0 && summary?.ingredient_data_available === false)
-  )
+  const needsReview = allergenNeedsReview(summary, hardAllergens)
   const noticeClass = [
     'recipe-allergen-notice',
     blocked.length > 0 ? 'recipe-allergen-notice--blocked' : '',
@@ -120,7 +131,9 @@ export function AllergenSafetyNotice({ summary, hardAllergens = [], className = 
           ? `This recipe includes ${blocked.map(allergenLabel).join(', ')}. Do not use it for those saved hard allergens.`
           : needsReview
             ? 'The recipe could not be fully verified from its available ingredient information.'
-            : 'No mapped conflict was found for the saved hard allergens.'}
+            : hardAllergens.length > 0
+              ? 'No mapped conflict was found for the saved hard allergens.'
+              : 'No hard allergens are saved, so this recipe was not checked against an allergy profile.'}
       </p>
       {contains.length > 0 && (
         <p>Detected allergens: {contains.map(allergenLabel).join(', ')}.</p>
@@ -230,6 +243,8 @@ function qualityStatusLabel(value) {
  * exposing retrieved recipe payloads or presenting a score as a guarantee.
  */
 export function RecipeProvenance({ recipe }) {
+  const ratioIntegrityEnabled = useFlag('ratio-integrity')
+  const kitchenPhysicsEnabled = useFlag('kitchen-physics-packs')
   const provenance = recipe.provenance || recipe.provenance_metadata
   const qualityBar = recipe.qualityBar || recipe.quality_bar
   const isAiRecipe = Boolean(
@@ -300,7 +315,7 @@ export function RecipeProvenance({ recipe }) {
         <span className="recipe-provenance-item">
           <strong>Nutrition</strong> {nutritionLabel}
         </span>
-        {useFlag('ratio-integrity') && (() => {
+        {ratioIntegrityEnabled && (() => {
           const ratioReport = evaluateRatioIntegrity(recipe)
           return (
             <span className={`recipe-provenance-item recipe-provenance-item--${ratioReport.status}`}>
@@ -308,7 +323,7 @@ export function RecipeProvenance({ recipe }) {
             </span>
           )
         })()}
-        {useFlag('kitchen-physics-packs') && (
+        {kitchenPhysicsEnabled && (
           <span className="recipe-provenance-item">
             <strong>Physics</strong> Density & heat adjusted
           </span>
@@ -326,6 +341,7 @@ export function RecipeProvenance({ recipe }) {
  * expandable micronutrients when available, and clear honest non-medical disclaimers.
  */
 export function NutritionPanel({ recipe, onGoalAdaptClick }) {
+  const overtrustFrictionEnabled = useFlag('nutrition-overtrust-friction')
   const nutrition = recipe?.nutrition
   const nutritionProvenance = recipe?.nutritionProvenance || recipe?.nutrition_provenance
   const coveragePct = typeof nutritionProvenance?.coverage_pct === 'number'
@@ -425,7 +441,7 @@ export function NutritionPanel({ recipe, onGoalAdaptClick }) {
         </div>
       )}
 
-      {useFlag('nutrition-overtrust-friction') && (() => {
+      {overtrustFrictionEnabled && (() => {
         const lights = computeTrafficLights(nutrition, nutritionProvenance)
         const confidence = computeNutritionConfidence(nutritionProvenance)
         return (
@@ -651,16 +667,89 @@ export function RecipeImage({ recipe }) {
   return null
 }
 
+const ELEVATION_STYLE_LABELS = {
+  chef_polish: "Chef's Polish",
+  faster_smarter: 'Faster & Smarter',
+  modern_fast: 'Faster & Smarter',
+  modern_precision: 'Modern Precision',
+  restaurant_depth: 'Restaurant Project',
+}
+
+const ELEVATION_CATEGORY_LABELS = {
+  flavor_pairing: 'Flavor Pairing',
+  technique: 'Technique',
+  modern_equipment: 'Modern Gear',
+  texture_finish: 'Texture Finish',
+}
+
+export function ElevationHighlights({ recipe, onRevertElevation }) {
+  const changes = Array.isArray(recipe?.elevationChanges) ? recipe.elevationChanges : []
+  const summary = typeof recipe?.elevationSummary === 'string' ? recipe.elevationSummary.trim() : ''
+  if (!summary && changes.length === 0) return null
+
+  const styleLabel = ELEVATION_STYLE_LABELS[recipe.elevationStyle] || 'Elevated'
+
+  return (
+    <details className="elevation-highlights" open>
+      <summary className="elevation-highlights-summary">
+        <span className="elevation-highlights-heading">
+          <strong>What was elevated</strong>
+          <span className="elevation-style-pill">{styleLabel}</span>
+          {changes.length > 0 && (
+            <span className="elevation-count-pill">
+              {changes.length} upgrade{changes.length === 1 ? '' : 's'}
+            </span>
+          )}
+        </span>
+      </summary>
+      <div className="elevation-highlights-body">
+        {summary && <p className="elevation-highlights-lead">{summary}</p>}
+        {changes.length > 0 && (
+          <ul className="elevation-changes-list">
+            {changes.map((change, idx) => (
+              <li key={`${change.title || 'change'}-${idx}`} className="elevation-change-item">
+                <div className="elevation-change-header">
+                  <span className={`elevation-cat-badge elevation-cat-badge--${change.category || 'technique'}`}>
+                    {ELEVATION_CATEGORY_LABELS[change.category] || 'Technique'}
+                  </span>
+                  {change.pantryMatch && (
+                    <span className="elevation-pantry-badge">In your pantry</span>
+                  )}
+                  <strong>{change.title}</strong>
+                </div>
+                {change.whatChanged && <p className="elevation-change-what">{change.whatChanged}</p>}
+                {change.whyItWorks && <p className="elevation-change-why"><em>Why:</em> {change.whyItWorks}</p>}
+              </li>
+            ))}
+          </ul>
+        )}
+        {onRevertElevation && (
+          <div className="elevation-highlights-actions">
+            <button type="button" className="elevation-revert-btn" onClick={onRevertElevation}>
+              Restore original recipe
+            </button>
+          </div>
+        )}
+      </div>
+    </details>
+  )
+}
+
 export default function RecipeCardDisplay({
   recipe,
   onCookClick,
+  onRevertElevation,
   cookBtnId,
+  primaryActions = null,
+  utilityActions = null,
   onSelectSide,
   onCookTogether,
   pairedSides,
   pairingsPending = false,
   pairingsSectionRef,
 }) {
+  const completeMealComposerEnabled = useFlag('complete-meal-composer')
+  const leftoverTransformCascadeEnabled = useFlag('leftover-transform-cascade')
   const instructions = (recipe.instructions || []).map((inst) => {
     if (typeof inst === 'string') return inst
     return inst.text || inst.name || JSON.stringify(inst)
@@ -708,6 +797,20 @@ export default function RecipeCardDisplay({
 
   const qualityScore = qualityBar?.score ?? provenance?.qualityScore
   const safetyFlagged = pinAllergen || pinProcess || showProcessWarning
+  const ingredientSections = groupIngredientsBySection(recipe.ingredients || [])
+  const hasIngredients = ingredientSections.length > 0
+  // Offer Cook when there are steps, or when there are ingredients to work from
+  // (a method-less recipe still opens the cook overlay so it can be finished).
+  const showCookAction = Boolean(onCookClick && (instructions.length > 0 || recipe.ingredients?.length > 0))
+  const hasPrimaryActions = showCookAction || Boolean(primaryActions)
+  const hasHeaderActions = hasPrimaryActions || Boolean(utilityActions)
+  const hasMeta = Boolean(
+    recipe.prep_time
+      || recipe.cook_time
+      || recipe.recipe_yield
+      || hasIngredients
+      || (recipe.source_url && recipe.source !== 'ai_generated')
+  )
 
   return (
     <>
@@ -720,6 +823,35 @@ export default function RecipeCardDisplay({
             </span>
           )}
         </div>
+        {hasHeaderActions && (
+          <div className="recipe-header-actions">
+            {hasPrimaryActions && (
+              <div className="recipe-primary-actions">
+                {showCookAction && (
+                  <button
+                    id={cookBtnId}
+                    type="button"
+                    className="cook-btn"
+                    onClick={onCookClick}
+                    title="Step-by-step cooking mode"
+                    aria-label="Start step-by-step cooking mode"
+                  >
+                    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                      <path d="M7 4v16l13-8L7 4z"/>
+                    </svg>
+                    Cook
+                  </button>
+                )}
+                {primaryActions}
+              </div>
+            )}
+            {utilityActions && (
+              <div className="recipe-utility-actions">
+                {utilityActions}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       <RecipeImage recipe={recipe} />
@@ -738,65 +870,67 @@ export default function RecipeCardDisplay({
       )}
       <UncertaintyBanner summary={recipe.uncertaintySummary} />
 
-      <div className="recipe-meta">
-        {recipe.prep_time && (
-          <span className="recipe-meta-pill"><strong>Prep</strong> {parseDuration(recipe.prep_time)}</span>
-        )}
-        {recipe.cook_time && (
-          <span className="recipe-meta-pill"><strong>Cook</strong> {parseDuration(recipe.cook_time)}</span>
-        )}
-        {recipe.recipe_yield && (
-          <span className="recipe-meta-pill"><strong>Serves</strong> {recipe.recipe_yield}</span>
-        )}
-        {recipe.ingredients?.length > 0 && (() => {
-          const costInfo = estimateRecipeCost(recipe)
-          return (
-            <span
-              className="recipe-meta-pill"
-              title={costInfo.disclaimer}
-              style={{ cursor: 'help' }}
-            >
-              <strong>Est. Cost</strong> ${costInfo.estimatedCostPerServingUsd.toFixed(2)}/serving ({costInfo.costBand === 'low' ? '$' : costInfo.costBand === 'medium' ? '$$' : '$$$'})
-            </span>
-          )
-        })()}
-        {recipe.source_url && recipe.source !== 'ai_generated' && (
-          <a className="source-link" href={recipe.source_url} target="_blank" rel="noopener noreferrer">Source ↗</a>
-        )}
-        {(instructions.length > 0 || (recipe.ingredients?.length > 0 && onCookClick)) && (
-          <button
-            id={cookBtnId}
-            className="cook-btn"
-            onClick={onCookClick}
-            title="Step-by-step cooking mode"
-            aria-label="Start step-by-step cooking mode"
-            style={{ marginLeft: 'auto' }}
-          >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M5 3l14 9-14 9V3z"/>
-            </svg>
-            Cook
-          </button>
-        )}
-      </div>
+      {hasMeta && (
+        <div className="recipe-meta">
+          {recipe.prep_time && (
+            <span className="recipe-meta-pill"><strong>Prep</strong> {parseDuration(recipe.prep_time)}</span>
+          )}
+          {recipe.cook_time && (
+            <span className="recipe-meta-pill"><strong>Cook</strong> {parseDuration(recipe.cook_time)}</span>
+          )}
+          {recipe.recipe_yield && (
+            <span className="recipe-meta-pill"><strong>Serves</strong> {recipe.recipe_yield}</span>
+          )}
+          {hasIngredients && (() => {
+            const costInfo = estimateRecipeCost(recipe)
+            return (
+              <span
+                className="recipe-meta-pill recipe-meta-pill--cost"
+                title={costInfo.disclaimer}
+                style={{ cursor: 'help' }}
+              >
+                <strong>Est. Cost</strong> ${costInfo.estimatedCostPerServingUsd.toFixed(2)}/serving ({costInfo.costBand === 'low' ? '$' : costInfo.costBand === 'medium' ? '$$' : '$$$'})
+              </span>
+            )
+          })()}
+          {recipe.source_url && recipe.source !== 'ai_generated' && (
+            <a className="source-link" href={recipe.source_url} target="_blank" rel="noopener noreferrer">Source ↗</a>
+          )}
+        </div>
+      )}
+
+      <ElevationHighlights recipe={recipe} onRevertElevation={onRevertElevation} />
 
       {/* The recipe itself — ingredients and instructions lead the card. */}
       <div className="recipe-body">
-        {recipe.ingredients?.length > 0 && (
+        {hasIngredients && (
           <div className="recipe-section">
             <h3>Ingredients</h3>
             <IngredientEntityEvidence recipe={recipe} />
-            <ul>
-              {recipe.ingredients.map((ing, i) => {
-                const entity = recipe.ingredientEntities?.find((item) => item.index === i)
-                return (
-                  <li key={i}>
-                    {typeof ing === 'string' ? ing : ing.name || JSON.stringify(ing)}
-                    <IngredientEntityDisclosure entity={entity} />
-                  </li>
-                )
-              })}
-            </ul>
+            {ingredientSections.map((section, sectionIdx) => {
+              const list = (
+                <ul>
+                  {section.items.map(({ index, text }) => {
+                    const entity = recipe.ingredientEntities?.find((item) => item.index === index)
+                    return (
+                      <li key={index}>
+                        {text}
+                        <IngredientEntityDisclosure entity={entity} />
+                      </li>
+                    )
+                  })}
+                </ul>
+              )
+              if (!section.title) {
+                return <React.Fragment key={`section-${sectionIdx}`}>{list}</React.Fragment>
+              }
+              return (
+                <div key={`section-${sectionIdx}`} className="recipe-ingredient-group">
+                  <h4 className="recipe-ingredient-subheading">{section.title}</h4>
+                  {list}
+                </div>
+              )
+            })}
           </div>
         )}
 
@@ -884,7 +1018,7 @@ export default function RecipeCardDisplay({
         </details>
       )}
 
-      {useFlag('complete-meal-composer') && recipe.generationMethod !== 'complete-meal-composer' && (() => {
+      {completeMealComposerEnabled && recipe.generationMethod !== 'complete-meal-composer' && (() => {
         if (pairingsPending) {
           return (
             <section
@@ -958,7 +1092,7 @@ export default function RecipeCardDisplay({
         )
       })()}
 
-      {useFlag('leftover-transform-cascade') && (() => {
+      {leftoverTransformCascadeEnabled && (() => {
         const transforms = suggestLeftoverTransforms(recipe)
         if (transforms.length === 0) return null
         return (

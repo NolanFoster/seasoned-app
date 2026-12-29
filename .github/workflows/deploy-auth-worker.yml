@@ -1,0 +1,107 @@
+name: Deploy Auth Worker
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'auth-worker/**'
+      - 'shared/**'
+      - '.github/workflows/deploy-auth-worker.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-auth-worker
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: Test Auth Worker
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          # Wrangler 4 deploys need a current Node runtime; keep test and deploy aligned.
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: auth-worker/package-lock.json
+
+      - name: Install shared dependencies
+        working-directory: ./shared
+        run: npm ci
+
+      - name: Install dependencies
+        working-directory: ./auth-worker
+        run: npm ci
+
+      - name: Run linting
+        working-directory: ./auth-worker
+        run: npm run lint
+
+      - name: Run type checking
+        working-directory: ./auth-worker
+        run: npm run type-check
+
+      - name: Run tests
+        working-directory: ./auth-worker
+        run: npm run test:run
+
+  deploy:
+    name: Deploy Auth Worker
+    runs-on: ubuntu-latest
+    needs: test
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: auth-worker/package-lock.json
+
+      - name: Install dependencies
+        working-directory: ./auth-worker
+        run: npm ci
+
+      # Workers Builds already deploys the top-level `auth-worker` script. This
+      # workflow must still reach `auth-worker-production` (auth.seasonedapp.com)
+      # and can also refresh top-level when Builds is delayed. Without the secret,
+      # both stay stale: createAgentToken drops profile:read and recipe_generate fails.
+      - name: Require CLOUDFLARE_API_TOKEN
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo '::error::Repository secret CLOUDFLARE_API_TOKEN is not set. Add a Cloudflare API token with Workers edit permission, then re-run this workflow. Until auth-worker-production (and/or top-level auth-worker) is redeployed with profile:read in AGENT_SCOPES, recipe_generate fails closed on saved allergies.'
+            exit 1
+          fi
+
+      - name: Deploy top-level auth-worker (Workers Builds / MCP AUTH_WORKER)
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          workingDirectory: './auth-worker'
+          command: deploy
+
+      - name: Deploy auth-worker-production (auth.seasonedapp.com)
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          workingDirectory: './auth-worker'
+          command: deploy --env production
+
+      - name: Verify custom-domain deployment
+        run: |
+          echo "Waiting for deployment to propagate..."
+          sleep 10
+
+          echo "Checking production health endpoint..."
+          curl -fsS https://auth.seasonedapp.com/health

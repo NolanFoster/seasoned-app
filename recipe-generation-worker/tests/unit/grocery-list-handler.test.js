@@ -13,6 +13,7 @@ vi.mock('opik', () => ({
   }))
 }));
 
+import { Opik } from 'opik';
 import { handleGroceryList } from '../../src/handlers/grocery-list-handler.js';
 import { mockEnvWithOpik, createPostRequest } from '../setup.js';
 
@@ -66,6 +67,38 @@ describe('Grocery List Handler', () => {
       missingQuantity: '2 piece',
       quantity: '2 piece'
     }));
+  });
+
+  it('covers brand-prefixed and "or" alternative lines from the pantry on the server', async () => {
+    // Real misses: "Duke's Mayonnaise" vs stocked mayonnaise, and a sherry-or-wine line vs stocked White wine.
+    const mockAI = {
+      run: vi.fn().mockResolvedValue({
+        response: JSON.stringify([{
+          category: 'Pantry Staples',
+          items: [
+            { name: 'Duke\'s Mayonnaise', quantity: '2', unit: 'tbsp', isStaple: false },
+            { name: 'Dry sherry or dry white wine', quantity: '1/2', unit: 'cup', isStaple: false },
+            { name: 'truffle oil', quantity: '1', unit: 'tbsp', isStaple: false }
+          ]
+        }])
+      })
+    };
+    const env = { ...mockEnvWithOpik, AI: mockAI };
+    const request = createPostRequest('/grocery-list', {
+      ingredients: ['2 tbsp Duke\'s Mayonnaise', '1/2 cup dry sherry or dry white wine', '1 tbsp truffle oil'],
+      pantryItems: [
+        { id: 'pantry-1', name: 'mayonnaise', quantity: 1, unit: 'jar' },
+        { id: 'pantry-2', name: 'White wine', quantity: 1, unit: 'bottle' }
+      ]
+    });
+    const res = await handleGroceryList(request, env, corsHeaders);
+    const data = await res.json();
+
+    expect(res.status).toBe(200);
+    const items = data.categories[0].items;
+    expect(items[0]).toEqual(expect.objectContaining({ inventoryStatus: 'owned', pantryItemIds: ['pantry-1'] }));
+    expect(items[1]).toEqual(expect.objectContaining({ inventoryStatus: 'owned', pantryItemIds: ['pantry-2'] }));
+    expect(items[2]).toEqual(expect.objectContaining({ inventoryStatus: 'buy', pantryItemIds: [] }));
   });
 
   it('does not add pantry metadata when the optional pantry field is omitted', async () => {
@@ -394,5 +427,35 @@ describe('Grocery List Handler', () => {
 
     expect(res.status).toBe(200);
     expect(data.categories[0].items.map((i) => i.name)).toEqual(['lime']);
+  });
+
+  it('logs only the LLM child span and records parseDurationMs on trace metadata', async () => {
+    const spanMock = vi.fn().mockReturnValue({ id: 'grocery-llm-span', end: vi.fn(), error: vi.fn() });
+    const traceMock = vi.fn().mockReturnValue({
+      id: 'grocery-trace-id',
+      span: spanMock,
+      end: vi.fn(),
+      error: vi.fn()
+    });
+    Opik.mockImplementationOnce(() => ({
+      flush: vi.fn().mockResolvedValue(undefined),
+      trace: traceMock,
+      span: spanMock
+    }));
+
+    const mockAI = { run: vi.fn().mockResolvedValue({ response: validLlmJson }) };
+    const env = { ...mockEnvWithOpik, AI: mockAI };
+    const request = createPostRequest('/grocery-list', { ingredients: ['2 limes'] });
+    const res = await handleGroceryList(request, env, corsHeaders);
+
+    expect(res.status).toBe(200);
+    expect(spanMock).toHaveBeenCalledTimes(1);
+    expect(spanMock).toHaveBeenCalledWith(expect.objectContaining({
+      name: 'Grocery List LLM',
+      type: 'llm'
+    }));
+    expect(traceMock.mock.calls[0][0].metadata).toEqual(expect.objectContaining({
+      parseDurationMs: expect.any(Number)
+    }));
   });
 });

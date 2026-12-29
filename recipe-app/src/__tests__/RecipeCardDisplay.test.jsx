@@ -1,6 +1,6 @@
 import React from 'react'
 import { render, screen, fireEvent } from '@testing-library/react'
-import RecipeCardDisplay, { parseDuration, RecipeImage } from '../RecipeCardDisplay'
+import RecipeCardDisplay, { allergenNoticeSeverity, parseDuration, RecipeImage } from '../RecipeCardDisplay'
 
 describe('parseDuration', () => {
   test('returns null for empty/falsy values', () => {
@@ -54,6 +54,20 @@ describe('RecipeCardDisplay', () => {
     expect(screen.getByText(/1 hr 30 min/)).toBeInTheDocument()
   })
 
+  test('offers Cook for a method-less recipe that has ingredients', () => {
+    const onCookClick = jest.fn()
+    const noMethod = { ...baseRecipe, instructions: [], ingredients: ['1 loaf bread'] }
+    render(<RecipeCardDisplay recipe={noMethod} onCookClick={onCookClick} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Start step-by-step cooking mode' }))
+    expect(onCookClick).toHaveBeenCalledTimes(1)
+  })
+
+  test('hides Cook when there are neither steps nor ingredients', () => {
+    const empty = { ...baseRecipe, instructions: [], ingredients: [] }
+    render(<RecipeCardDisplay recipe={empty} onCookClick={jest.fn()} />)
+    expect(screen.queryByRole('button', { name: 'Start step-by-step cooking mode' })).not.toBeInTheDocument()
+  })
+
   test('calls onCookClick when Cook button is clicked', () => {
     const onCookClick = jest.fn()
     render(<RecipeCardDisplay recipe={baseRecipe} onCookClick={onCookClick} />)
@@ -94,6 +108,22 @@ describe('RecipeCardDisplay', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Peanuts')
     expect(screen.getByRole('alert')).toHaveTextContent('Review these ingredients')
     expect(screen.getByRole('alert')).toHaveTextContent('AI can miss allergens and cross-contact')
+  })
+
+  test('does not pin a "Needs verification" card for opaque terms when no hard allergens are saved', () => {
+    const allergenSummary = {
+      checked: true,
+      safe: true,
+      blocked: [],
+      contains: [],
+      needs_review: true,
+      may_contain_uncertain: ['8 cups low-sodium chicken stock'],
+    }
+    expect(allergenNoticeSeverity(allergenSummary, [])).toBe('info')
+    expect(allergenNoticeSeverity(allergenSummary, ['milk'])).toBe('review')
+
+    render(<RecipeCardDisplay recipe={{ ...baseRecipe, source: 'elevated', allergenSummary }} />)
+    expect(screen.queryByText('Needs verification')).not.toBeInTheDocument()
   })
 
   test('does not render an allergen notice without a check or saved allergens', () => {
@@ -521,6 +551,18 @@ describe('Transformative Leftover Remix Cascades in RecipeCardDisplay', () => {
     expect(screen.getByText('Chicken Tinga Tacos')).toBeInTheDocument()
     expect(screen.getAllByText(/Fresh finishers needed:/i).length).toBeGreaterThanOrEqual(1)
   })
+
+  test('renders turkey remixes instead of a frittata for a roast turkey', () => {
+    render(<RecipeCardDisplay recipe={{
+      name: 'Herb Roast Turkey',
+      ingredients: ['1 whole turkey', 'sage'],
+      instructions: ['Roast until the thigh is done.'],
+    }} />)
+
+    expect(screen.getByText('Thanksgiving Turkey Stock')).toBeInTheDocument()
+    expect(screen.getByText('Cranberry Turkey Sandwich')).toBeInTheDocument()
+    expect(screen.queryByText(/Frittata/i)).not.toBeInTheDocument()
+  })
 })
 
 
@@ -605,5 +647,154 @@ describe('RecipeImage', () => {
     fireEvent.error(screen.getByRole('img'))
     rerender(<RecipeImage recipe={{ name: 'Soup', image: 'https://example.com/b.png' }} />)
     expect(screen.getByRole('img')).toHaveAttribute('src', 'https://example.com/b.png')
+  })
+})
+
+describe('Ingredient sub-sections and grouping (#642)', () => {
+  const baseRecipe = {
+    name: 'Layered Cake',
+    instructions: ['Bake cake.', 'Frost cake.'],
+  }
+
+  test('renders colon-terminated sub-headers as h4 headings with semantic ul lists', () => {
+    const { container } = render(
+      <RecipeCardDisplay
+        recipe={{
+          ...baseRecipe,
+          ingredients: [
+            'For the cake:',
+            '2 cups flour',
+            '1 cup sugar',
+            'For the frosting:',
+            '1 cup butter',
+            '2 cups powdered sugar',
+          ],
+        }}
+      />
+    )
+
+    const headings = Array.from(container.querySelectorAll('.recipe-ingredient-subheading'))
+    expect(headings.map((h) => h.tagName)).toEqual(['H4', 'H4'])
+    expect(headings.map((h) => h.textContent)).toEqual(['For the cake', 'For the frosting'])
+
+    const groups = container.querySelectorAll('.recipe-ingredient-group')
+    expect(groups).toHaveLength(2)
+    expect(groups[0].querySelectorAll('ul > li')).toHaveLength(2)
+    expect(groups[1].querySelectorAll('ul > li')).toHaveLength(2)
+    // Ensure headings are never placed directly inside <ul>
+    expect(container.querySelectorAll('ul h4')).toHaveLength(0)
+  })
+
+  test('renders ungrouped leading ingredients before named sub-sections', () => {
+    const { container } = render(
+      <RecipeCardDisplay
+        recipe={{
+          ...baseRecipe,
+          ingredients: [
+            'Cooking spray',
+            'For the filling:',
+            '3 apples',
+            '1 tsp cinnamon',
+          ],
+        }}
+      />
+    )
+
+    const ingredientsSection = container.querySelector('.recipe-section')
+    const lists = ingredientsSection.querySelectorAll('ul')
+    expect(lists).toHaveLength(2)
+    expect(lists[0].textContent).toContain('Cooking spray')
+    expect(screen.getByRole('heading', { level: 4, name: 'For the filling' })).toBeInTheDocument()
+    expect(lists[1].textContent).toContain('3 apples')
+  })
+
+  test('supports explicit header objects and preserves entity index mapping', () => {
+    render(
+      <RecipeCardDisplay
+        recipe={{
+          ...baseRecipe,
+          ingredients: [
+            { type: 'header', name: 'For the glaze' },
+            '1 cup powdered sugar',
+          ],
+          ingredientEntities: [
+            { index: 0, isHeader: true, parseStatus: 'header', attributes: null },
+            { index: 1, attributes: { name: 'powdered sugar', quantity: 1, unit: 'cup' }, parseStatus: 'parsed' },
+          ],
+        }}
+      />
+    )
+
+    expect(screen.getByRole('heading', { level: 4, name: 'For the glaze' })).toBeInTheDocument()
+    expect(screen.getByText('1 cup powdered sugar')).toBeInTheDocument()
+    expect(screen.getAllByText('Ingredient details')).toHaveLength(1)
+  })
+
+  test('renders flat recipes with a single list and no subheadings', () => {
+    const { container } = render(
+      <RecipeCardDisplay
+        recipe={{
+          ...baseRecipe,
+          ingredients: ['2 eggs', '1 cup milk'],
+        }}
+      />
+    )
+
+    expect(container.querySelectorAll('.recipe-ingredient-group')).toHaveLength(0)
+    expect(container.querySelectorAll('.recipe-ingredient-subheading')).toHaveLength(0)
+    expect(container.querySelector('.recipe-section').querySelectorAll('ul')).toHaveLength(1)
+  })
+})
+
+describe('Hook-order stability across recipe transitions (#692)', () => {
+  test('rerenders in place from a clipped recipe with allergenSummary to an AI-generated recipe without hook-order errors', () => {
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const clippedRecipe = {
+        name: 'Clipped Pasta',
+        source: 'clipped',
+        ingredients: ['8 oz pasta', '2 tbsp olive oil'],
+        instructions: ['Boil pasta.', 'Toss with oil.'],
+        appliedConstraints: { hardAllergens: ['peanuts'] },
+        allergenSummary: { checked: true, blocked: [] },
+      }
+      const aiRecipe = {
+        name: 'AI Herb Pasta',
+        source: 'ai_generated',
+        generationMethod: 'llama-ai',
+        ingredients: ['8 oz pasta', '1 tbsp butter'],
+        instructions: ['Boil pasta.', 'Finish with butter.'],
+        qualityBar: { status: 'passed', score: 94, allergenCheck: 'passed' },
+        provenance: {
+          source: 'ai_generated',
+          generationMethod: 'llama-ai',
+          nutritionCoverage: 100,
+        },
+        nutrition: {
+          calories: '420',
+          proteinContent: '14g',
+          carbohydrateContent: '58g',
+          fatContent: '14g',
+        },
+        nutritionProvenance: {
+          coverage_pct: 100,
+          estimated: false,
+          uncertain_ingredients: [],
+        },
+      }
+
+      const { rerender } = render(<RecipeCardDisplay recipe={clippedRecipe} />)
+      expect(screen.queryByRole('region', { name: 'How this was made' })).not.toBeInTheDocument()
+
+      rerender(<RecipeCardDisplay recipe={aiRecipe} />)
+      expect(screen.getByRole('region', { name: 'How this was made' })).toBeInTheDocument()
+      expect(screen.getByRole('region', { name: 'Nutritional facts per serving' })).toBeInTheDocument()
+
+      rerender(<RecipeCardDisplay recipe={clippedRecipe} />)
+      expect(screen.queryByRole('region', { name: 'How this was made' })).not.toBeInTheDocument()
+      expect(consoleErrorSpy).not.toHaveBeenCalled()
+    } finally {
+      consoleErrorSpy.mockRestore()
+    }
   })
 })
