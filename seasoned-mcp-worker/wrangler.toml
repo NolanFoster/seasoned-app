@@ -16,12 +16,11 @@ routes = [
   { pattern = "mcp.seasonedapp.com", custom_domain = true }
 ]
 
-# AUTH_WORKER must be the Workers Builds script (top-level auth-worker), not
-# auth-worker-production. Builds updates auth-worker; the custom-domain
-# production env is a separate script and was left stale, which dropped
-# profile:read from minted agent tokens and broke recipe_generate.
+# AUTH_WORKER must be auth-worker-production: it holds the MCP_INTERNAL_TOKEN
+# that /internal/agent-token checks. Workers Builds deploys it on every push to
+# main, so it does not fall behind and drop new scopes from agent tokens.
 services = [
-  { binding = "AUTH_WORKER", service = "auth-worker" },
+  { binding = "AUTH_WORKER", service = "auth-worker-production" },
   { binding = "USER_MGMT", service = "user-management-worker" },
   { binding = "RECIPE_SAVE", service = "recipe-save-worker" },
   { binding = "RECIPE_GEN", service = "recipe-generation-worker" },
@@ -65,7 +64,7 @@ services = [
 name = "seasoned-mcp-worker-production"
 vars = { ENVIRONMENT = "production", MCP_RESOURCE_URL = "https://mcp.seasonedapp.com/mcp" }
 services = [
-  { binding = "AUTH_WORKER", service = "auth-worker" },
+  { binding = "AUTH_WORKER", service = "auth-worker-production" },
   { binding = "USER_MGMT", service = "user-management-worker-production" },
   { binding = "RECIPE_SAVE", service = "recipe-save-worker" },
   { binding = "RECIPE_GEN", service = "recipe-generation-worker" },
