@@ -43,6 +43,12 @@ jobs:
       working-directory: ./recipe-search-db
       run: npm ci
     
+    # In-process tests of the node lifecycle (archive / restore / edit sync)
+    # against a real in-memory SQLite. Blocking.
+    - name: Run Search DB Unit Tests
+      working-directory: ./recipe-search-db
+      run: npm run test:unit
+
     # Non-blocking, and not part of the Code Coverage gate. test-search-db.js
     # sends HTTP requests to a *deployed* worker instead of importing modules,
     # so it measures no in-process coverage and currently reports 13/13 failed

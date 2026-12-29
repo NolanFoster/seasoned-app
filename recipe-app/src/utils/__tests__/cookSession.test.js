@@ -113,4 +113,115 @@ describe('cookSession', () => {
     expect(() => saveCookSession(null, recipe, {})).not.toThrow()
     expect(() => clearCookSession(undefined, recipe)).not.toThrow()
   })
+
+  test('keeps the absolute deadline when a suspended tab saves again', () => {
+    // A 60s timer whose tab was suspended for two minutes. The live navigator
+    // still holds endsAt, so a later save must persist that deadline unchanged
+    // rather than rebuilding it from a stale remainingSeconds of 59.
+    const endsAt = now + 60 * 1000
+    const timers = {
+      oven: { label: '1 minute', totalSeconds: 60, remainingSeconds: 59, isPaused: false, isDone: false, endsAt },
+    }
+    const saved = serializeCookSession({ dishProgress: [0], timers, now: now + 120 * 1000 })
+    expect(saved.timers[0].endsAt).toBe(endsAt)
+
+    const restored = hydrateCookSession(saved, { dishCount: 1, now: now + 120 * 1000 })
+    expect(restored.timers.oven.isDone).toBe(true)
+    expect(restored.timers.oven.remainingSeconds).toBe(0)
+    expect(restored.timers.oven.endsAt).toBeNull()
+  })
+
+  test('restores a running timer with the live navigator end time', () => {
+    const endsAt = now + 90 * 1000
+    const restored = hydrateCookSession(
+      serializeCookSession({
+        dishProgress: [0],
+        timers: { rest: { label: 'Rest', totalSeconds: 300, remainingSeconds: 90, isPaused: false, isDone: false, endsAt } },
+        now,
+      }),
+      { dishCount: 1, now: now + 10 * 1000 },
+    )
+    expect(restored.timers.rest.remainingSeconds).toBe(80)
+    expect(restored.timers.rest.endsAt).toBe(endsAt)
+  })
+
+  test('falls back to remaining seconds when a running timer has no end time', () => {
+    const saved = serializeCookSession({
+      dishProgress: [0],
+      timers: { sear: { label: 'Sear', totalSeconds: 120, remainingSeconds: 45, isPaused: false, isDone: false, endsAt: 'bogus' } },
+      now,
+    })
+    expect(saved.timers[0].endsAt).toBe(now + 45 * 1000)
+  })
+
+  test('keeps a completed timer done and drops a paused timer end time', () => {
+    const saved = serializeCookSession({
+      dishProgress: [0],
+      timers: {
+        done: { label: 'Done', totalSeconds: 60, remainingSeconds: 0, isPaused: false, isDone: true },
+        paused: { label: 'Paused', totalSeconds: 60, remainingSeconds: 30, isPaused: true, isDone: false, endsAt: now + 999 },
+      },
+      now,
+    })
+    expect(saved.timers[0].endsAt).toBeNull()
+    expect(saved.timers[1].endsAt).toBeNull()
+
+    const restored = hydrateCookSession(saved, { dishCount: 1, now: now + 5 * 60 * 1000 })
+    expect(restored.timers.done.isDone).toBe(true)
+    expect(restored.timers.paused.isPaused).toBe(true)
+    expect(restored.timers.paused.remainingSeconds).toBe(30)
+  })
+
+  test('skips timers without an id and defaults missing fields', () => {
+    const restored = hydrateCookSession({
+      version: 1,
+      dishProgress: [0],
+      timers: [{ label: 'No id', remainingSeconds: 10 }, { id: 'a', remainingSeconds: 7 }],
+    }, { dishCount: 1, now })
+    expect(Object.keys(restored.timers)).toEqual(['a'])
+    expect(restored.timers.a.label).toBe('Timer')
+    expect(restored.timers.a.totalSeconds).toBe(7)
+    expect(restored.activeDishIndex).toBe(0)
+    expect(restored.usedIngredients).toEqual([])
+  })
+
+  test('resets an out-of-range active dish and non-integer progress', () => {
+    const restored = hydrateCookSession({
+      version: 1,
+      dishProgress: ['x', 2],
+      activeDishIndex: 9,
+      usedIngredients: 'nope',
+      timers: [],
+    }, { dishCount: 2, now })
+    expect(restored.dishProgress).toEqual([-1, 2])
+    expect(restored.activeDishIndex).toBe(0)
+    expect(restored.usedIngredients).toEqual([])
+  })
+
+  test('serialize tolerates missing input and non-integer dish fields', () => {
+    const saved = serializeCookSession({ dishProgress: 'not-an-array', activeDishIndex: 'x', timers: { t: null } , now })
+    expect(saved.dishProgress).toEqual([])
+    expect(saved.activeDishIndex).toBe(0)
+    expect(saved.timers[0]).toMatchObject({ id: 't', label: 'Timer', remainingSeconds: 0, endsAt: null })
+    expect(serializeCookSession().dishProgress).toEqual([])
+  })
+
+  test('treats storage write and remove failures as best-effort', () => {
+    const throwing = {
+      getItem: () => null,
+      setItem: () => { throw new Error('QuotaExceededError') },
+      removeItem: () => { throw new Error('SecurityError') },
+    }
+    expect(saveCookSession(throwing, recipe, { dishProgress: [0], timers: {} }, now)).toBe(false)
+    expect(clearCookSession(throwing, recipe)).toBe(false)
+    expect(saveCookSession(memoryStorage(), recipe, { dishProgress: [0] }, now)).toBe(true)
+    expect(clearCookSession(memoryStorage(), recipe)).toBe(true)
+  })
+
+  test('loadCookSession returns null when the storage read throws', () => {
+    const throwing = { getItem: () => { throw new Error('denied') } }
+    expect(loadCookSession(throwing, recipe, 1)).toBeNull()
+    expect(saveCookSession({}, recipe, {})).toBe(false)
+    expect(clearCookSession({}, recipe)).toBe(false)
+  })
 })

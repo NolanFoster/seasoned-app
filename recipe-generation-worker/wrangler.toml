@@ -13,8 +13,7 @@ UNCERTAINTY_GUARDS_V1 = "false"
 # Food-process safety gates (issue #367). On everywhere; may only be
 # switched off outside production, or via PROCESS_SAFETY_BREAK_GLASS.
 PROCESS_SAFETY_V1 = "true"
-OPIK_API_KEY = "bnqBJrjlbKfk7brgjTB9G6uel"
-
+# OPIK_API_KEY is stored as a Cloudflare Worker secret (wrangler secret put OPIK_API_KEY)
 [observability]
 enabled = true
 
@@ -25,6 +24,11 @@ binding = "AI"
 [[kv_namespaces]]
 binding = "RECIPE_STORAGE"
 id = "dd001c20659a4d6982f6d650abcac880"
+
+[[d1_databases]]
+binding = "CULINARY_KB_DB"
+database_name = "culinary-kb-db"
+database_id = "6ef5acc7-4aa9-432a-ac9a-0d24fce2a96b"
 
 # Vectorize binding for recipe embeddings
 [[vectorize]]
@@ -46,8 +50,7 @@ UNCERTAINTY_GUARDS_V1 = "false"
 # Food-process safety gates (issue #367). On everywhere; may only be
 # switched off outside production, or via PROCESS_SAFETY_BREAK_GLASS.
 PROCESS_SAFETY_V1 = "true"
-OPIK_API_KEY = "bnqBJrjlbKfk7brgjTB9G6uel"
-
+# OPIK_API_KEY is stored as a Cloudflare Worker secret (wrangler secret put OPIK_API_KEY)
 [env.preview.observability]
 enabled = true
 
@@ -59,6 +62,11 @@ index_name = "recipe-vectors-384"
 binding = "RECIPE_STORAGE"
 id = "dd001c20659a4d6982f6d650abcac880"
 
+[[env.preview.d1_databases]]
+binding = "CULINARY_KB_DB"
+database_name = "culinary-kb-db"
+database_id = "6ef5acc7-4aa9-432a-ac9a-0d24fce2a96b"
+
 [[env.preview.services]]
 binding = "IMAGE_GENERATION_SERVICE"
 service = "ai-image-generation-worker-preview"
@@ -68,13 +76,16 @@ service = "ai-image-generation-worker-preview"
 name = "recipe-generation-worker-staging"
 [env.staging.vars]
 ENVIRONMENT = "staging"
+# Recipe model trial (see src/recipe-model.js). Mistral Small 3.1 beat Llama 4
+# Scout on the offline comparison; production stays on the default. Remove this
+# line to roll staging back.
+RECIPE_MODEL = "@cf/mistralai/mistral-small-3.1-24b-instruct"
 RECIPE_PROCESS_GRAPH_V1 = "false"
 UNCERTAINTY_GUARDS_V1 = "false"
 # Food-process safety gates (issue #367). On everywhere; may only be
 # switched off outside production, or via PROCESS_SAFETY_BREAK_GLASS.
 PROCESS_SAFETY_V1 = "true"
-OPIK_API_KEY = "bnqBJrjlbKfk7brgjTB9G6uel"
-
+# OPIK_API_KEY is stored as a Cloudflare Worker secret (wrangler secret put OPIK_API_KEY)
 [env.staging.observability]
 enabled = true
 
@@ -88,6 +99,11 @@ index_name = "recipe-vectors-384"
 [[env.staging.kv_namespaces]]
 binding = "RECIPE_STORAGE"
 id = "dd001c20659a4d6982f6d650abcac880"
+
+[[env.staging.d1_databases]]
+binding = "CULINARY_KB_DB"
+database_name = "culinary-kb-db"
+database_id = "6ef5acc7-4aa9-432a-ac9a-0d24fce2a96b"
 
 [[env.staging.services]]
 binding = "IMAGE_GENERATION_SERVICE"
@@ -103,8 +119,7 @@ UNCERTAINTY_GUARDS_V1 = "false"
 # Food-process safety gates (issue #367). On everywhere; may only be
 # switched off outside production, or via PROCESS_SAFETY_BREAK_GLASS.
 PROCESS_SAFETY_V1 = "true"
-OPIK_API_KEY = "bnqBJrjlbKfk7brgjTB9G6uel"
-
+# OPIK_API_KEY is stored as a Cloudflare Worker secret (wrangler secret put OPIK_API_KEY)
 [env.production.observability]
 enabled = true
 
@@ -118,6 +133,11 @@ index_name = "recipe-vectors-384"
 [[env.production.kv_namespaces]]
 binding = "RECIPE_STORAGE"
 id = "dd001c20659a4d6982f6d650abcac880"
+
+[[env.production.d1_databases]]
+binding = "CULINARY_KB_DB"
+database_name = "culinary-kb-db"
+database_id = "6ef5acc7-4aa9-432a-ac9a-0d24fce2a96b"
 
 [[env.production.services]]
 binding = "IMAGE_GENERATION_SERVICE"
@@ -134,8 +154,7 @@ UNCERTAINTY_GUARDS_V1 = "false"
 # Food-process safety gates (issue #367). On everywhere; may only be
 # switched off outside production, or via PROCESS_SAFETY_BREAK_GLASS.
 PROCESS_SAFETY_V1 = "true"
-OPIK_API_KEY = "bnqBJrjlbKfk7brgjTB9G6uel"
-
+# OPIK_API_KEY is stored as a Cloudflare Worker secret (wrangler secret put OPIK_API_KEY)
 [env.development.observability]
 enabled = true
 
@@ -149,6 +168,11 @@ index_name = "recipe-vectors-384"
 [[env.development.kv_namespaces]]
 binding = "RECIPE_STORAGE"
 id = "dd001c20659a4d6982f6d650abcac880"
+
+[[env.development.d1_databases]]
+binding = "CULINARY_KB_DB"
+database_name = "culinary-kb-db"
+database_id = "6ef5acc7-4aa9-432a-ac9a-0d24fce2a96b"
 
 [[env.development.services]]
 binding = "IMAGE_GENERATION_SERVICE"

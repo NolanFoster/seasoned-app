@@ -11,6 +11,7 @@ import React from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
 import App from '../App';
 import { MealPlanProvider } from '../MealPlanContext.jsx';
+import { toLocalDateString } from '../utils/localDate.js';
 
 // ── Module mocks ────────────────────────────────────────────────────────────
 
@@ -62,7 +63,7 @@ const PLAN_RECIPE = {
 };
 
 function getToday() {
-  return new Date().toISOString().split('T')[0];
+  return toLocalDateString(new Date());
 }
 
 function seedMealPlan(recipe = PLAN_RECIPE) {
@@ -148,8 +149,7 @@ describe('Recipe deep-linking: state isolation', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /View Spaghetti Carbonara/i }));
 
-    // RecipeCard is now showing; open the options menu and click Close
-    fireEvent.click(screen.getByTitle('More options'));
+    // RecipeCard is now showing; Close is directly visible in the header
     fireEvent.click(screen.getByTitle('Close'));
 
     // RecipeCard should be gone and drawer should stay closed
@@ -188,8 +188,13 @@ describe('Recipe deep-linking: backwards compatibility', () => {
     fireEvent.click(toggleBtn);
     expect(drawer).toHaveClass('is-open');
 
-    // Close via toggle — use data-testid to avoid ambiguity with the drawer's own close button
-    fireEvent.click(screen.getByTestId('open-meal-planner-btn'));
+    // The floating toggle steps aside while the drawer is open so it cannot
+    // cover the drawer's header buttons (it used to sit on "Move week").
+    expect(screen.getByTestId('open-meal-planner-btn')).toHaveStyle({ visibility: 'hidden' });
+
+    // Close via the drawer's own close button
+    fireEvent.click(drawer.querySelector('.drawer-close-btn'));
     expect(drawer).not.toHaveClass('is-open');
+    expect(screen.getByTestId('open-meal-planner-btn')).not.toHaveStyle({ visibility: 'hidden' });
   });
 });

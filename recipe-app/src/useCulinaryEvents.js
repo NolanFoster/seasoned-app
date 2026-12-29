@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { enqueueSyncAction, flushSyncQueue } from './utils/offlineSyncQueue.js'
 
 const USER_MANAGEMENT_URL = import.meta.env.VITE_USER_MANAGEMENT_URL
 
@@ -16,38 +17,85 @@ export const EMPTY_INFERRED_PREFERENCES = {
   recent_events_count: 0,
 }
 
-export function useCulinaryEvents(token, enabled = true, consentGiven = true) {
+export function useCulinaryEvents(token, enabled = true, consentGiven = true, apiUrl = USER_MANAGEMENT_URL, userId = null) {
+  const normalizedUserId = userId ? String(userId).trim() || null : null
   const [inferredPreferences, setInferredPreferences] = useState(EMPTY_INFERRED_PREFERENCES)
   const [loading, setLoading] = useState(false)
+  const tokenRef = useRef(token)
+  tokenRef.current = token
+  const userIdRef = useRef(normalizedUserId)
+  userIdRef.current = normalizedUserId
+
+  const postEvent = useCallback(async (payload, activeToken) => {
+    const res = await fetch(`${apiUrl}/me/culinary-events`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${activeToken}`,
+      },
+      body: JSON.stringify(payload),
+    })
+    if (!res.ok) throw new Error(`Culinary event failed: ${res.status}`)
+  }, [apiUrl])
+
+  const flushQueuedEvents = useCallback(async () => {
+    const activeToken = tokenRef.current
+    const activeUserId = userIdRef.current
+    if (!activeToken || !enabled || !consentGiven || !apiUrl) return
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return
+    await flushSyncQueue(async (item) => {
+      if (tokenRef.current !== activeToken || userIdRef.current !== activeUserId) return false
+      if (item.type !== 'culinary_event') return false
+      await postEvent(item.payload, activeToken)
+      return true
+    }, { userId: activeUserId })
+  }, [apiUrl, enabled, consentGiven, normalizedUserId, postEvent])
 
   const fetchInferred = useCallback(async () => {
-    if (!token || !enabled || !consentGiven || !USER_MANAGEMENT_URL) {
+    if (!token || !enabled || !consentGiven || !apiUrl) {
       setInferredPreferences(EMPTY_INFERRED_PREFERENCES)
       return
     }
+    const requestToken = token
+    const requestUserId = normalizedUserId
     setLoading(true)
     try {
-      const res = await fetch(`${USER_MANAGEMENT_URL}/me/inferred-preferences`, {
-        headers: { Authorization: `Bearer ${token}` },
+      const res = await fetch(`${apiUrl}/me/inferred-preferences`, {
+        headers: { Authorization: `Bearer ${requestToken}` },
       })
       const data = await res.json().catch(() => ({}))
+      if (tokenRef.current !== requestToken || userIdRef.current !== requestUserId) return
       if (res.ok && data.success && data.data) {
         setInferredPreferences(data.data)
       }
     } catch {
       // Best-effort
     } finally {
-      setLoading(false)
+      if (tokenRef.current === requestToken && userIdRef.current === requestUserId) {
+        setLoading(false)
+      }
     }
-  }, [token, enabled, consentGiven])
+  }, [apiUrl, token, enabled, consentGiven, normalizedUserId])
 
   useEffect(() => {
     void fetchInferred()
-  }, [fetchInferred])
+    void flushQueuedEvents()
+  }, [fetchInferred, flushQueuedEvents])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined
+    const handleOnline = () => {
+      void flushQueuedEvents()
+      void fetchInferred()
+    }
+    window.addEventListener('online', handleOnline)
+    return () => window.removeEventListener('online', handleOnline)
+  }, [flushQueuedEvents, fetchInferred])
 
   const recordEvent = useCallback(async (eventType, recipe, features = {}) => {
-    if (!token || !enabled || !consentGiven || !USER_MANAGEMENT_URL) return
+    if (!token || !enabled || !consentGiven || !apiUrl) return
 
+    const activeUserId = userIdRef.current
     const cuisines = []
     if (recipe?.cuisine) cuisines.push(recipe.cuisine)
     if (Array.isArray(recipe?.cuisines)) cuisines.push(...recipe.cuisines)
@@ -72,24 +120,23 @@ export function useCulinaryEvents(token, enabled = true, consentGiven = true) {
       },
     }
 
-    try {
-      await fetch(`${USER_MANAGEMENT_URL}/me/culinary-events`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify(payload),
-      })
-    } catch {
-      // Fire-and-forget
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      enqueueSyncAction({ type: 'culinary_event', userId: activeUserId, payload })
+      return
     }
-  }, [token, enabled, consentGiven])
+
+    try {
+      await postEvent(payload, token)
+    } catch {
+      // Queue for retry once connectivity is restored
+      enqueueSyncAction({ type: 'culinary_event', userId: activeUserId, payload })
+    }
+  }, [apiUrl, token, enabled, consentGiven, postEvent])
 
   const clearEvents = useCallback(async () => {
-    if (!token || !USER_MANAGEMENT_URL) return
+    if (!token || !apiUrl) return
     try {
-      await fetch(`${USER_MANAGEMENT_URL}/me/culinary-events`, {
+      await fetch(`${apiUrl}/me/culinary-events`, {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${token}` },
       })
@@ -97,14 +144,15 @@ export function useCulinaryEvents(token, enabled = true, consentGiven = true) {
     } catch {
       // Best-effort
     }
-  }, [token])
+  }, [apiUrl, token])
 
   return {
     inferredPreferences,
     recordEvent,
     clearEvents,
     refreshInferred: fetchInferred,
+    flushQueuedEvents,
     loading,
-    available: Boolean(USER_MANAGEMENT_URL),
+    available: Boolean(apiUrl),
   }
 }

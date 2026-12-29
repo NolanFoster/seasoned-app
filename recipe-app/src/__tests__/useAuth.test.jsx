@@ -288,4 +288,62 @@ describe('useAuth', () => {
     expect(caughtError).not.toBeNull();
     expect(caughtError.message).toMatch(/Server error|Failed/i);
   });
+
+  test('keeps stored session usable when offline and revalidates when online returns', async () => {
+    localStorage.setItem('seasoned_auth_token', 'offline-token');
+    localStorage.setItem('seasoned_auth_user', JSON.stringify({ id: '1', email: 'u@e.com' }));
+    const originalOnline = window.navigator.onLine;
+    Object.defineProperty(window.navigator, 'onLine', { value: false, configurable: true });
+
+    render(<TestHarness />);
+    await waitFor(() => expect(screen.getByTestId('loading').textContent).toBe('false'));
+    expect(screen.getByTestId('authenticated').textContent).toBe('true');
+    expect(screen.getByTestId('email').textContent).toBe('u@e.com');
+
+    // Now come back online and return a refreshed token
+    Object.defineProperty(window.navigator, 'onLine', { value: true, configurable: true });
+    global.fetch
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ success: true, valid: true }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ success: true, token: 'refreshed-jwt', user: { id: '1', email: 'u@e.com' } }),
+      });
+
+    await act(async () => {
+      window.dispatchEvent(new Event('online'));
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(localStorage.getItem('seasoned_auth_token')).toBe('refreshed-jwt'));
+    Object.defineProperty(window.navigator, 'onLine', { value: originalOnline, configurable: true });
+  });
+
+  test('keeps stored session when validateToken hits a network failure, and signs out if later invalidated', async () => {
+    localStorage.setItem('seasoned_auth_token', 'stale-token');
+    localStorage.setItem('seasoned_auth_user', JSON.stringify({ id: '1', email: 'u@e.com' }));
+    global.fetch.mockRejectedValueOnce(new Error('network down'));
+
+    render(<TestHarness />);
+    await waitFor(() => expect(screen.getByTestId('loading').textContent).toBe('false'));
+    expect(screen.getByTestId('authenticated').textContent).toBe('true');
+
+    global.fetch.mockResolvedValueOnce({
+      ok: false,
+      status: 401,
+      json: () => Promise.resolve({ success: false, valid: false }),
+    });
+
+    await act(async () => {
+      window.dispatchEvent(new Event('online'));
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(screen.getByTestId('authenticated').textContent).toBe('false'));
+    expect(localStorage.getItem('seasoned_auth_token')).toBeNull();
+  });
 });

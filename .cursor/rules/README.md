@@ -25,8 +25,9 @@ Each rule is stored as an individual MDC (Markdown with metadata) file containin
 ### 3. Pull Request Guidelines (`pull-request-guidelines.mdc`)
 - **Type**: `always` - Applied to all operations
 - **Priority**: 1
-- **Purpose**: Keeps PRs focused on production code only
-- Covers: Excludes .md files, temporary scripts, one-time operations
+- **Purpose**: Keeps PRs focused and easy to review
+- Covers: reviewer-first summaries, package-specific test evidence, UI screenshots, CI and comment follow-up
+- Template: `.github/PULL_REQUEST_TEMPLATE.md`
 
 ### 4. Automated Workflows (`automated-workflows.mdc`)
 - **Type**: `agent-requested` - AI decides when to apply
@@ -35,7 +36,7 @@ Each rule is stored as an individual MDC (Markdown with metadata) file containin
 - Covers: GitHub Actions, testing strategies
 
 ### 5. Release Workflow (`release-workflow.mdc`)
-- **Type**: `always` - Applied to all operations
+- **Type**: `always` - Applied in every operation
 - **Priority**: 1
 - **Purpose**: Ensures proper release process from staging to production
 - Covers: Rebasing, merging, conflict resolution, rollback procedures
@@ -43,7 +44,7 @@ Each rule is stored as an individual MDC (Markdown with metadata) file containin
 ### 6. Cloudflare Worker Setup (`cloudflare-worker-setup.mdc`)
 - **Type**: `agent-requested` - AI decides when to apply
 - **Priority**: 2
-- **Purpose**: Guidelines for setting up new Cloudflare Workers with proper structure
+- **Purpose**: Guides setup of new Cloudflare Workers
 - Covers: Project structure, Vitest testing, Wrangler config, GitHub workflows, observability
 
 ## Rule Types
@@ -55,4 +56,4 @@ Each rule is stored as an individual MDC (Markdown with metadata) file containin
 
 ## Migration Notes
 
-These rules were migrated from the legacy `.cursorrules` file in the project root to follow the new `.cursor/rules` structure for better organization and control.
+These rules were migrated from the legacy `.cursorrules` file in the project root to follow the `.cursor/rules` structure.

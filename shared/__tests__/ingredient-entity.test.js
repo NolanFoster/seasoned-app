@@ -4,10 +4,13 @@ import {
   buildIngredientEntityMetadata,
   compareRequestedDiet,
   deriveDietaryStyles,
+  formatIngredientLine,
   getIngredientEntityMode,
+  groupIngredientsBySection,
   INGREDIENT_ENTITY_CATEGORIES,
   normalizeIngredientName,
   parseIngredientEntities,
+  parseIngredientHeader,
   prepareGroundingIngredients,
   resolveGeoCultural,
   withIngredientEntityFeature
@@ -214,6 +217,29 @@ describe('computable ingredient entities', () => {
     });
   });
 
+  it('preserves raw lines and model gram notes in grounding inputs', () => {
+    const lines = [{
+      name: 'all-purpose flour',
+      quantity: 1,
+      unit: 'cup',
+      grams: 120,
+      weightGrams: 121,
+      modelGrams: 122,
+      raw: '1 cup all-purpose flour (120 g)'
+    }];
+    const entities = parseIngredientEntities(lines);
+    const [groundingInput] = prepareGroundingIngredients(lines, entities);
+
+    expect(groundingInput).toMatchObject({
+      quantity: 1,
+      unit: 'cup',
+      grams: 120,
+      weightGrams: 121,
+      modelGrams: 122,
+      raw: '1 cup all-purpose flour (120 g)'
+    });
+  });
+
   it('does not let category classification bypass the allergen graph', () => {
     const peanutButter = parseOne('1 tbsp peanut butter');
     expect(peanutButter.category.id).toBe('legume');
@@ -231,5 +257,147 @@ describe('computable ingredient entities', () => {
       dietaryComparison: { requestedDietary: ['vegan'], status: 'verified' },
       geoCultural: { source: 'absent', cuisineString: 'Tamil dinner' }
     });
+  });
+});
+
+describe('ingredient sub-sections and header parsing (#642)', () => {
+  it('identifies string headers ending in a colon, markdown headings, bold lines, and For-the lines', () => {
+    expect(parseIngredientHeader('For the cake:')).toEqual({
+      isHeader: true,
+      label: 'For the cake',
+      raw: 'For the cake:'
+    });
+    expect(parseIngredientHeader('### For the frosting:')).toEqual({
+      isHeader: true,
+      label: 'For the frosting',
+      raw: '### For the frosting:'
+    });
+    expect(parseIngredientHeader('**Filling:**')).toEqual({
+      isHeader: true,
+      label: 'Filling',
+      raw: '**Filling:**'
+    });
+    expect(parseIngredientHeader('For the glaze')).toEqual({
+      isHeader: true,
+      label: 'For the glaze',
+      raw: 'For the glaze'
+    });
+    expect(parseIngredientHeader('For serving')).toEqual({
+      isHeader: true,
+      label: 'For serving',
+      raw: 'For serving'
+    });
+  });
+
+  it('identifies explicit header objects and respects opt-out or quantified items', () => {
+    expect(parseIngredientHeader({ type: 'header', name: 'Crust:' })).toEqual({
+      isHeader: true,
+      label: 'Crust',
+      raw: 'Crust:'
+    });
+    expect(parseIngredientHeader({ isHeader: true, label: 'Sauce' })).toEqual({
+      isHeader: true,
+      label: 'Sauce',
+      raw: 'Sauce'
+    });
+    expect(parseIngredientHeader({ section: true, title: 'Topping' })).toEqual({
+      isHeader: true,
+      label: 'Topping',
+      raw: 'Topping'
+    });
+    expect(parseIngredientHeader({ name: 'For the cake:', isHeader: false })).toBeNull();
+    expect(parseIngredientHeader({ name: 'sauce:', quantity: 1, unit: 'cup' })).toBeNull();
+    expect(parseIngredientHeader('2 cups flour')).toBeNull();
+    expect(parseIngredientHeader('https://example.com/recipe:')).toBeNull();
+    expect(parseIngredientHeader('')).toBeNull();
+    expect(parseIngredientHeader(null)).toBeNull();
+  });
+
+  it('groups ingredients by section while preserving original indices and filtering empty groups', () => {
+    const sections = groupIngredientsBySection([
+      'Cooking spray',
+      'For the cake:',
+      '2 cups flour',
+      '1 cup sugar',
+      'Empty section:',
+      'For the frosting:',
+      { name: 'butter', quantity: 1, unit: 'cup' }
+    ]);
+
+    expect(sections).toHaveLength(3);
+    expect(sections[0]).toEqual({
+      title: null,
+      headerIndex: null,
+      items: [{ ingredient: 'Cooking spray', index: 0, text: 'Cooking spray' }]
+    });
+    expect(sections[1]).toEqual({
+      title: 'For the cake',
+      headerIndex: 1,
+      items: [
+        { ingredient: '2 cups flour', index: 2, text: '2 cups flour' },
+        { ingredient: '1 cup sugar', index: 3, text: '1 cup sugar' }
+      ]
+    });
+    expect(sections[2]).toEqual({
+      title: 'For the frosting',
+      headerIndex: 5,
+      items: [
+        {
+          ingredient: { name: 'butter', quantity: 1, unit: 'cup' },
+          index: 6,
+          text: '1 cup butter'
+        }
+      ]
+    });
+  });
+
+  it('groups object ingredients by explicit section or group fields', () => {
+    const sections = groupIngredientsBySection([
+      { name: '2 cups flour', section: 'Crust' },
+      { name: '1 stick butter', section: 'Crust' },
+      { name: '4 apples', group: 'Filling' }
+    ]);
+    expect(sections.map((s) => ({ title: s.title, count: s.items.length }))).toEqual([
+      { title: 'Crust', count: 2 },
+      { title: 'Filling', count: 1 }
+    ]);
+    expect(formatIngredientLine({ raw: '1 tsp salt' })).toBe('1 tsp salt');
+    expect(formatIngredientLine({ text: '2 eggs' })).toBe('2 eggs');
+    expect(formatIngredientLine({ amount: 2 })).toBe('{"amount":2}');
+    expect(formatIngredientLine({ quantity: 2, unit: 'tbsp', ingredient: 'soy sauce' })).toBe('2 tbsp soy sauce');
+    expect(formatIngredientLine({ amount: 1, measure: 'cup', item: 'broth' })).toBe('1 cup broth');
+    expect(formatIngredientLine({ quantity: 1, unit: 'cup', name: '2% milk' })).toBe('1 cup 2% milk');
+    expect(formatIngredientLine({ quantity: 250, unit: 'g', name: '00 flour' })).toBe('250 g 00 flour');
+    expect(formatIngredientLine({ quantity: 1, unit: 'tsp', name: '5-spice powder' })).toBe('1 tsp 5-spice powder');
+    expect(formatIngredientLine({ quantity: 2, unit: 'cups', name: '2 cups water' })).toBe('2 cups water');
+    expect(formatIngredientLine({ quantity: 2, name: '2 eggs' })).toBe('2 eggs');
+    expect(groupIngredientsBySection([])).toEqual([]);
+  });
+
+  it('marks header lines cleanly in parseIngredientEntities without breaking dietary derivation', () => {
+    const lines = ['For the base:', '1 cup rice', 'For the sauce:', '1 tbsp olive oil', '1 tsp salt'];
+    const entities = parseIngredientEntities(lines);
+
+    expect(entities[0]).toMatchObject({
+      index: 0,
+      isHeader: true,
+      headerLabel: 'For the base',
+      parseStatus: 'header',
+      attributes: null
+    });
+    expect(deriveDietaryStyles(entities)).toEqual(['vegan', 'vegetarian', 'pescatarian']);
+
+    const comparison = compareRequestedDiet(
+      parseIngredientEntities(['For the sauce:', '1 cup rice', '1 tbsp fish sauce']),
+      ['vegan']
+    );
+    expect(comparison.status).toBe('not_verified');
+    expect(comparison.blockingLines).toEqual([
+      { index: 2, name: 'fish sauce', reason: 'diet_block:vegan' }
+    ]);
+
+    const feature = withIngredientEntityFeature({ ingredients: lines }, 'shadow');
+    expect(feature.telemetry.total).toBe(3);
+    expect(feature.telemetry.parsed).toBe(3);
   });
 });

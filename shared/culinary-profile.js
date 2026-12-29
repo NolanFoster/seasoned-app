@@ -42,6 +42,10 @@ export const EQUIPMENT = Object.freeze([
   'blender',
   'food_processor',
   'microwave',
+  'cast_iron',
+  'dutch_oven',
+  'sous_vide',
+  'instant_read_thermometer',
 ])
 
 export const SKILL_LEVELS = Object.freeze(['beginner', 'intermediate', 'advanced'])

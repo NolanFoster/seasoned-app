@@ -35,7 +35,8 @@ function fakeDb({ currentRow = pantryRow, existingEvent = null as Record<string,
     });
     return { bind } as never;
   });
-  const batch = vi.fn().mockResolvedValue([{}, {
+  // The guarded event insert is the first statement of the confirm batch.
+  const batch = vi.fn().mockResolvedValue([{
     results: [{
       id: 3,
       user_id: 'user-a',
@@ -55,7 +56,7 @@ function fakeDb({ currentRow = pantryRow, existingEvent = null as Record<string,
       source: 'navigator',
       created_at: '2026-01-02',
     }],
-  }]);
+  }, {}]);
   return { db: { prepare, batch } as never, prepare, batch, statements };
 }
 
@@ -155,15 +156,16 @@ describe('PantryLedgerService', () => {
     expect(result.items[0]).toMatchObject({ id: 7, name: 'Milk' })
   })
 
-  it('records removal operations even when D1 does not return an insert row', async () => {
+  it('reports a conflict when the guarded insert writes nothing', async () => {
+    // No inserted row means the in-batch quantity guard failed, so neither the
+    // event nor the snapshot change was applied.
     const { db, batch } = fakeDb()
-    batch.mockResolvedValue([{}, {}])
-    const result = await new PantryLedgerService(db).confirm('user-a', {
+    batch.mockResolvedValue([{ results: [] }, {}])
+    await expect(new PantryLedgerService(db).confirm('user-a', {
       type: 'debit_waste',
       source: 'pantry',
       lines: [{ pantryItemId: 7, nameNorm: 'milk', qty: null, action: 'remove' }],
-    })
-    expect(result.event.id).toBe(0)
+    })).rejects.toBeInstanceOf(PantryLedgerConflictError)
     expect(batch.mock.calls[0][0]).toHaveLength(2)
   })
 

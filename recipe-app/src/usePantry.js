@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { buildPantryDebitProposal, buildPantryWasteEvent } from '../../shared/pantry-ledger.js'
+import { defaultPantryExpiry } from '../../shared/pantry-expiry.js'
 
 const USER_MANAGEMENT_URL = import.meta.env.VITE_USER_MANAGEMENT_URL
 const CACHE_PREFIX = 'seasoned_pantry_'
@@ -25,6 +26,12 @@ function writeCache(userId, items) {
   try { localStorage.setItem(cacheKey(userId), JSON.stringify(items)) } catch { /* storage is best effort */ }
 }
 
+/** Today's calendar date in the user's own time zone, as YYYY-MM-DD. */
+export function localIsoDate(now = new Date()) {
+  const pad = (value) => String(value).padStart(2, '0')
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+}
+
 function itemPayload(item, { partial = false } = {}) {
   const payload = {}
   const has = (key) => Object.prototype.hasOwnProperty.call(item || {}, key)
@@ -33,7 +40,10 @@ function itemPayload(item, { partial = false } = {}) {
   if (!partial || has('name')) payload.name = item?.name
   if (!partial || has('quantity')) payload.quantity = item?.quantity === '' ? null : item?.quantity ?? null
   if (!partial || has('unit')) payload.unit = item?.unit || null
-  if (!partial || has('location')) payload.location = item?.location || 'pantry'
+  // No location is sent unless the user chose one, so the backend can infer it from the name
+  // (ice cream -> freezer) the same way it does for MCP adds. Local-only items remember that
+  // they were never given one (`autoLocation`), so they stay unchosen when they sync later.
+  if ((!partial || has('location')) && item?.location && !item?.autoLocation) payload.location = item.location
   if (!partial || hasExpiry) payload.expiresOn = item?.expiresOn || item?.expires_on || null
   if (!partial || has('tags')) payload.tags = Array.isArray(item?.tags) ? item.tags : []
   return payload
@@ -53,6 +63,12 @@ function normalizeItem(item) {
 
 function errorMessage(error, fallback = 'Pantry sync is unavailable') {
   return error instanceof Error ? error.message : fallback
+}
+
+function isOfflineError(error) {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return true
+  if (error?.isHttpError || typeof error?.status === 'number') return false
+  return true
 }
 
 function applyLocalLedgerOperations(items, operations) {
@@ -104,7 +120,12 @@ export function usePantry(token, userId, enabled = true, apiUrl = USER_MANAGEMEN
       headers,
     })
     const body = await response.json().catch(() => ({}))
-    if (!response.ok || !body.success) throw new Error(body.message || `Pantry request failed: ${response.status}`)
+    if (!response.ok || !body.success) {
+      const err = new Error(body.message || `Pantry request failed: ${response.status}`)
+      err.status = response.status
+      err.isHttpError = true
+      throw err
+    }
     return body
   }, [apiUrl, token])
 
@@ -125,6 +146,36 @@ export function usePantry(token, userId, enabled = true, apiUrl = USER_MANAGEMEN
     }
   }, [apiUrl, enabled, persist, request, token, userId])
 
+  const syncPendingItems = useCallback(async () => {
+    if (!enabled || !token || !userId || !apiUrl) return
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return
+    const pendingLocal = itemsRef.current.filter((item) => String(item.id).startsWith('local-'))
+    if (pendingLocal.length > 0) {
+      let lastError = ''
+      for (const localItem of pendingLocal) {
+        try {
+          const body = await request('/me/pantry-items', {
+            method: 'POST',
+            body: JSON.stringify(itemPayload(localItem)),
+          })
+          const saved = normalizeItem(body.data || localItem)
+          persist(itemsRef.current.map((item) => (item.id === localItem.id ? saved : item)))
+        } catch (error) {
+          lastError = errorMessage(error)
+          if (isOfflineError(error)) {
+            setSyncError(`Working offline: ${lastError}`)
+            return
+          }
+          if (error?.status >= 400 && error?.status < 500) {
+            persist(itemsRef.current.filter((item) => item.id !== localItem.id))
+          }
+        }
+      }
+      setSyncError(lastError)
+    }
+    await refresh()
+  }, [apiUrl, enabled, persist, refresh, request, token, userId])
+
   useEffect(() => {
     const cached = readCache(userId)
     itemsRef.current = cached
@@ -132,8 +183,35 @@ export function usePantry(token, userId, enabled = true, apiUrl = USER_MANAGEMEN
     void refresh()
   }, [refresh, userId])
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined
+    let lastFocusRefresh = 0
+    const refreshIfVisible = () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+      const now = Date.now()
+      if (now - lastFocusRefresh < 2000) return
+      lastFocusRefresh = now
+      void syncPendingItems()
+    }
+    const handleOnline = () => { void syncPendingItems() }
+    window.addEventListener('online', handleOnline)
+    window.addEventListener('focus', refreshIfVisible)
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', refreshIfVisible)
+    return () => {
+      window.removeEventListener('online', handleOnline)
+      window.removeEventListener('focus', refreshIfVisible)
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', refreshIfVisible)
+    }
+  }, [syncPendingItems])
+
   const addItem = useCallback(async (input) => {
-    const optimistic = normalizeItem(itemPayload(input))
+    const optimistic = { ...normalizeItem(itemPayload(input)), ...(input?.location ? {} : { autoLocation: true }) }
+    // The server fills in an estimated expiry for perishables, so a saved item comes back with one.
+    // Do the same for the local copy, which may have to wait offline, but only when the location was
+    // chosen: with "Auto" the server decides the location (milk -> fridge), and the estimate depends on it.
+    if (!optimistic.expiresOn && input?.location) {
+      optimistic.expiresOn = defaultPantryExpiry({ name: optimistic.name, location: input.location, today: localIsoDate() })
+    }
     persist([optimistic, ...itemsRef.current])
     if (!token || !apiUrl) return optimistic
     try {
@@ -143,14 +221,19 @@ export function usePantry(token, userId, enabled = true, apiUrl = USER_MANAGEMEN
       setSyncError('')
       return saved
     } catch (error) {
+      if (isOfflineError(error)) {
+        setSyncError(`Working offline: ${errorMessage(error)}`)
+        return optimistic
+      }
+      persist(itemsRef.current.filter((item) => item.id !== optimistic.id))
       setSyncError(errorMessage(error))
-      return optimistic
+      throw error
     }
   }, [apiUrl, persist, request, token])
 
   const updateItem = useCallback(async (id, input) => {
     const previousItem = itemsRef.current.find((item) => item.id === id)
-    const nextItem = normalizeItem({ ...previousItem, ...input, id })
+    const nextItem = normalizeItem({ ...previousItem, ...input, id, ...(input?.location ? { autoLocation: false } : {}) })
     persist(itemsRef.current.map((item) => item.id === id ? nextItem : item))
     if (!token || !apiUrl || String(id).startsWith('local-')) return nextItem
     try {
@@ -230,14 +313,29 @@ export function usePantry(token, userId, enabled = true, apiUrl = USER_MANAGEMEN
     }
   }, [apiUrl, persist, request, token])
 
-  const scanPhoto = useCallback(async (file) => {
+  const scanPhoto = useCallback(async (file, mode = 'photo') => {
     if (!apiUrl || !token) throw new Error('Pantry photo scan is unavailable')
     if (typeof FormData === 'undefined') throw new Error('Pantry photo scan is unavailable in this browser')
     const formData = new FormData()
     formData.append('image', file)
+    if (mode === 'receipt') formData.append('mode', 'receipt')
     const body = await request('/me/pantry-scan', { method: 'POST', body: formData })
     return Array.isArray(body.data?.items) ? body.data.items : []
   }, [apiUrl, request, token])
+
+  const lookupBarcode = useCallback(async (rawCode) => {
+    const code = String(rawCode || '').trim().replace(/[\s-]+/g, '')
+    if (!/^\d{8,14}$/.test(code)) throw new Error('Enter an 8 to 14 digit barcode.')
+    if (!apiUrl || !token) throw new Error('Sign in to look up barcodes.')
+    const response = await fetch(`${apiUrl}/me/pantry-barcode/${encodeURIComponent(code)}`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+    })
+    const body = await response.json().catch(() => ({}))
+    if (response.status === 404) return null
+    if (!response.ok || !body.success) throw new Error(body.message || `Barcode lookup failed: ${response.status}`)
+    return body.data || null
+  }, [apiUrl, token])
 
   const removeItem = useCallback(async (id) => {
     const previousItem = itemsRef.current.find((item) => item.id === id)
@@ -265,6 +363,7 @@ export function usePantry(token, userId, enabled = true, apiUrl = USER_MANAGEMEN
     confirmDebit,
     recordWaste,
     scanPhoto,
+    lookupBarcode,
     ledgerAvailable: Boolean(enabled && (apiUrl || !token)),
     available: Boolean(enabled && (apiUrl || !token)),
   }

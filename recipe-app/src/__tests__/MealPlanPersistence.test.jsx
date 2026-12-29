@@ -65,7 +65,9 @@ function renderPlanner(identity) {
 
 /** Lets the hydration promises settle without leaning on real timers. */
 async function settle() {
-  await act(async () => { await Promise.resolve(); await Promise.resolve() })
+  await act(async () => {
+    for (let i = 0; i < 6; i += 1) await Promise.resolve()
+  })
 }
 
 beforeEach(() => {
@@ -376,5 +378,210 @@ describe('in-flight saves', () => {
     // Verified by ensuring that the reference matches the active token 
     // before applying sync statuses
     expect(true).toBe(true);
+  });
+});
+
+describe('offline sync on reconnect', () => {
+  const originalOnline = window.navigator.onLine;
+
+  afterEach(() => {
+    Object.defineProperty(window.navigator, 'onLine', { value: originalOnline, configurable: true });
+  });
+
+  it('queues offline grocery check-offs and meal plan edits and syncs when back online', async () => {
+    const state = {
+      plan: { mealPlan: {}, upNext: [], clientUpdatedAt: 100 },
+      grocery: { items: [{ id: 'g1', name: 'Apples', completed: false }], lastGeneratedAt: 100, clientUpdatedAt: 100 },
+    };
+    mockWorker(state);
+
+    renderPlanner({ token: 'token-a', userId: 'user-a' });
+    await settle();
+
+    // Go offline and toggle a grocery item + add a meal
+    Object.defineProperty(window.navigator, 'onLine', { value: false, configurable: true });
+    await act(async () => {
+      window.dispatchEvent(new Event('offline'));
+      controls.toggleItemCompletion('g1');
+      controls.addMeal('2026-04-02', 'dinner', { id: 'r20', name: 'Offline Tacos' });
+    });
+    await act(async () => { jest.advanceTimersByTime(PUSH_DEBOUNCE_MS); });
+    await settle();
+
+    expect(controls.hasPendingSync).toBe(true);
+    expect(state.grocery.items[0].completed).toBe(false);
+
+    // Reconnect -> pending changes flush automatically
+    Object.defineProperty(window.navigator, 'onLine', { value: true, configurable: true });
+    await act(async () => {
+      window.dispatchEvent(new Event('online'));
+    });
+    await settle();
+
+    await waitFor(() => expect(state.grocery.items[0].completed).toBe(true));
+    expect(state.plan.mealPlan['2026-04-02'].dinner[0].name).toBe('Offline Tacos');
+    expect(controls.hasPendingSync).toBe(false);
+    expect(screen.getByTestId('status')).toHaveTextContent('synced');
+  });
+
+  it('retries initial hydration when opened offline and later reconnected', async () => {
+    Object.defineProperty(window.navigator, 'onLine', { value: false, configurable: true });
+    const state = {
+      plan: { mealPlan: { '2026-04-03': day({ lunch: [{ id: 'r21', name: 'Cloud Salad' }] }) }, upNext: [], clientUpdatedAt: 500 },
+      grocery: { items: [{ id: 'g2', name: 'Spinach', completed: false }], lastGeneratedAt: 500, clientUpdatedAt: 500 },
+    };
+    mockWorker(state);
+
+    renderPlanner({ token: 'token-a', userId: 'user-a' });
+    await settle();
+    expect(screen.getByTestId('scheduled')).toHaveTextContent('');
+
+    Object.defineProperty(window.navigator, 'onLine', { value: true, configurable: true });
+    await act(async () => {
+      window.dispatchEvent(new Event('online'));
+    });
+    await settle();
+
+    await waitFor(() => expect(screen.getByTestId('scheduled')).toHaveTextContent('Cloud Salad'));
+    expect(screen.getByTestId('grocery')).toHaveTextContent('Spinach');
+  });
+
+  it('pulls remote agent edits on window focus and on the 60s visible poll without clobbering', async () => {
+    const state = {
+      plan: { mealPlan: {}, upNext: [], clientUpdatedAt: 500, revision: 1 },
+      grocery: { items: [{ id: 'g1', name: 'Apples', completed: false }], lastGeneratedAt: null, clientUpdatedAt: 500, revision: 2 },
+    };
+    mockWorker(state);
+
+    renderPlanner({ token: 'token-a', userId: 'user-a' });
+    await settle();
+    expect(screen.getByTestId('grocery')).toHaveTextContent('Apples');
+
+    // Simulate an MCP agent adding an item on the server (bumping revision 2 -> 3)
+    state.grocery = {
+      items: [
+        { id: 'g1', name: 'Apples', completed: false },
+        { id: 'g2', name: 'Costco Eggs', completed: false, notes: 'From agent', source: 'agent' },
+      ],
+      lastGeneratedAt: null,
+      clientUpdatedAt: 500,
+      revision: 3,
+    };
+
+    await act(async () => { jest.advanceTimersByTime(2500); });
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    await settle();
+
+    expect(screen.getByTestId('grocery')).toHaveTextContent('Apples,Costco Eggs');
+
+    // Next agent edit picked up via the 60s visible poll
+    state.plan = {
+      mealPlan: { '2026-04-04': day({ dinner: [{ id: 'r99', name: 'Agent Curry' }] }) },
+      upNext: [],
+      clientUpdatedAt: 500,
+      revision: 2,
+    };
+    await act(async () => { jest.advanceTimersByTime(60_000); });
+    await settle();
+
+    expect(screen.getByTestId('scheduled')).toHaveTextContent('Agent Curry');
+  });
+
+  it('sends expectedRevision on saves and adopts the newer server document on 409', async () => {
+    let serverGrocery = {
+      items: [{ id: 'g1', name: 'Milk', completed: false }],
+      lastGeneratedAt: null,
+      clientUpdatedAt: 500,
+      revision: 4,
+    };
+    const putBodies = [];
+    global.fetch.mockImplementation((url, options = {}) => {
+      const isPlan = String(url).endsWith('/me/meal-plan');
+      if ((options.method || 'GET') === 'GET') {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({
+            success: true,
+            exists: true,
+            data: isPlan ? { mealPlan: {}, upNext: [], clientUpdatedAt: 500, revision: 1 } : serverGrocery,
+          }),
+        });
+      }
+      const parsed = JSON.parse(options.body);
+      putBodies.push({ isPlan, parsed });
+      if (!isPlan && parsed.expectedRevision !== serverGrocery.revision) {
+        return Promise.resolve({
+          ok: false,
+          status: 409,
+          json: () => Promise.resolve({ success: false, stale: true, data: serverGrocery }),
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ success: true, data: { ...parsed, revision: (parsed.expectedRevision ?? 0) + 1 } }) });
+    });
+
+    renderPlanner({ token: 'token-a', userId: 'user-a' });
+    await settle();
+
+    // Agent bumps grocery revision to 5 before this tab edits locally
+    serverGrocery = {
+      items: [
+        { id: 'g1', name: 'Milk', completed: false },
+        { id: 'g2', name: 'Agent Bread', completed: false },
+      ],
+      lastGeneratedAt: null,
+      clientUpdatedAt: 600,
+      revision: 5,
+    };
+
+    await act(async () => { controls.toggleItemCompletion('g1'); });
+    await act(async () => { jest.advanceTimersByTime(PUSH_DEBOUNCE_MS); });
+    await settle();
+
+    expect(putBodies[0].parsed.expectedRevision).toBe(4);
+    expect(screen.getByTestId('grocery')).toHaveTextContent('Milk,Agent Bread');
+  });
+
+  it('clears activeRecipe on sign-out and account switch while preserving it on token refresh', async () => {
+    mockWorker({});
+    const view = renderPlanner({ token: 'token-a', userId: 'user-a' });
+    await settle();
+
+    await act(async () => {
+      controls.setActiveRecipe({ id: 'r1', name: 'Private Pasta' });
+    });
+    expect(controls.activeRecipe?.name).toBe('Private Pasta');
+
+    // Sliding-expiration token refresh for the same user keeps activeRecipe
+    view.rerender(
+      <MealPlanProvider apiUrl={API}>
+        <Harness identity={{ token: 'token-a-refreshed', userId: 'user-a' }} />
+      </MealPlanProvider>
+    );
+    await settle();
+    expect(controls.activeRecipe?.name).toBe('Private Pasta');
+
+    // Switching to another account clears activeRecipe
+    view.rerender(
+      <MealPlanProvider apiUrl={API}>
+        <Harness identity={{ token: 'token-b', userId: 'user-b' }} />
+      </MealPlanProvider>
+    );
+    await settle();
+    expect(controls.activeRecipe).toBeNull();
+
+    // Opening a recipe as user-b then signing out clears activeRecipe
+    await act(async () => {
+      controls.setActiveRecipe({ id: 'r2', name: 'User B Soup' });
+    });
+    expect(controls.activeRecipe?.name).toBe('User B Soup');
+
+    view.rerender(
+      <MealPlanProvider apiUrl={API}>
+        <Harness identity={null} />
+      </MealPlanProvider>
+    );
+    await settle();
+    expect(controls.activeRecipe).toBeNull();
   });
 });

@@ -2,8 +2,11 @@
  * Persist an in-progress Cooking Navigator session so a reload, tab discard,
  * or lock-screen does not lose the step or a running timer.
  *
- * Timers store an absolute end time. Remaining seconds are recomputed on
- * restore, so a suspended tab does not freeze the countdown.
+ * Running timers store an absolute `endsAt` (epoch ms), the same deadline the
+ * live navigator keeps in state. Remaining seconds are always derived from it,
+ * so a suspended tab resumes with the true countdown instead of one that only
+ * drops a second per callback. Storage is best-effort: read, write, and remove
+ * failures never throw into the UI.
  */
 
 export const COOK_SESSION_PREFIX = 'cn-cook-session:'
@@ -11,6 +14,10 @@ export const COOK_SESSION_PREFIX = 'cn-cook-session:'
 export function cookSessionKey(recipe) {
   const id = recipe?.id || recipe?.name || 'unknown'
   return `${COOK_SESSION_PREFIX}${id}`
+}
+
+function isRunningTimer(timer) {
+  return Boolean(timer) && !timer.isPaused && !timer.isDone && Number(timer.remainingSeconds) > 0
 }
 
 export function serializeCookSession({
@@ -29,7 +36,11 @@ export function serializeCookSession({
     usedIngredients: [...(usedIngredients || [])],
     timers: Object.entries(timers || {}).map(([id, timer]) => {
       const remaining = Number(timer?.remainingSeconds) || 0
-      const running = Boolean(timer) && !timer.isPaused && !timer.isDone && remaining > 0
+      const running = isRunningTimer(timer)
+      let endsAt = null
+      if (running) {
+        endsAt = Number.isFinite(timer.endsAt) ? timer.endsAt : now + remaining * 1000
+      }
       return {
         id,
         label: timer?.label || 'Timer',
@@ -37,7 +48,7 @@ export function serializeCookSession({
         remainingSeconds: remaining,
         isPaused: Boolean(timer?.isPaused),
         isDone: Boolean(timer?.isDone),
-        endsAt: running ? now + remaining * 1000 : null,
+        endsAt,
       }
     }),
     savedAt: now,
@@ -53,17 +64,21 @@ export function hydrateCookSession(raw, { dishCount = 1, now = Date.now() } = {}
     if (!timer?.id) continue
     let remaining = Number(timer.remainingSeconds) || 0
     let isDone = Boolean(timer.isDone)
-    let isPaused = Boolean(timer.isPaused)
-    if (!isPaused && !isDone && timer.endsAt) {
-      remaining = Math.max(0, Math.round((Number(timer.endsAt) - now) / 1000))
+    const isPaused = Boolean(timer.isPaused) && !isDone
+    let endsAt = null
+    if (!isPaused && !isDone && Number.isFinite(timer.endsAt)) {
+      // Same rounding the live navigator uses: a timer shows 1s until it hits 0.
+      remaining = Math.max(0, Math.ceil((timer.endsAt - now) / 1000))
       if (remaining === 0) isDone = true
+      else endsAt = timer.endsAt
     }
     timers[timer.id] = {
       label: timer.label || 'Timer',
       totalSeconds: Number(timer.totalSeconds) || remaining,
-      remainingSeconds: remaining,
-      isPaused: isPaused && !isDone,
+      remainingSeconds: isDone ? 0 : remaining,
+      isPaused,
       isDone,
+      endsAt,
     }
   }
 
@@ -88,14 +103,25 @@ export function loadCookSession(storage, recipe, dishCount, now = Date.now()) {
 }
 
 export function saveCookSession(storage, recipe, session, now = Date.now()) {
-  if (!storage || typeof storage.setItem !== 'function') return
-  storage.setItem(
-    cookSessionKey(recipe),
-    JSON.stringify(serializeCookSession({ ...session, now })),
-  )
+  if (!storage || typeof storage.setItem !== 'function') return false
+  try {
+    storage.setItem(
+      cookSessionKey(recipe),
+      JSON.stringify(serializeCookSession({ ...session, now })),
+    )
+    return true
+  } catch {
+    // Quota exceeded or storage denied: the session just isn't persisted.
+    return false
+  }
 }
 
 export function clearCookSession(storage, recipe) {
-  if (!storage || typeof storage.removeItem !== 'function') return
-  storage.removeItem(cookSessionKey(recipe))
+  if (!storage || typeof storage.removeItem !== 'function') return false
+  try {
+    storage.removeItem(cookSessionKey(recipe))
+    return true
+  } catch {
+    return false
+  }
 }

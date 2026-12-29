@@ -197,4 +197,110 @@ describe('RecipeEditor', () => {
     await user.click(screen.getByRole('dialog'))
     expect(onClose).not.toHaveBeenCalled()
   })
+
+  it('preserves structured ingredient quantities, units, explicit headers, and section properties', () => {
+    const form = recipeToForm({
+      name: 'Glazed Tofu',
+      ingredients: [
+        { isHeader: true, label: 'For the tofu' },
+        { quantity: 14, unit: 'oz', name: 'firm tofu' },
+        { amount: 2, unit: 'tbsp', ingredient: 'soy sauce', section: 'For the sauce' },
+        { quantity: 1, unit: 'tsp', name: 'sesame oil', section: 'For the sauce' },
+        { type: 'section', title: 'Garnish' },
+        { raw: '2 scallions, sliced' },
+      ],
+      instructions: ['Press tofu.', 'Whisk sauce.'],
+    })
+
+    expect(form.ingredients).toEqual([
+      'For the tofu:',
+      '14 oz firm tofu',
+      'For the sauce:',
+      '2 tbsp soy sauce',
+      '1 tsp sesame oil',
+      'Garnish:',
+      '2 scallions, sliced',
+    ])
+  })
+
+  it('refuses to save when ingredients only contain section headers or are empty', async () => {
+    const user = userEvent.setup()
+    const { onSave } = renderEditor({ ingredients: ['For the sauce:'] })
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Add at least one ingredient.')
+    expect(onSave).not.toHaveBeenCalled()
+  })
+
+  it('refuses to save when there are no instruction steps', async () => {
+    const user = userEvent.setup()
+    const { onSave } = renderEditor({ instructions: [''] })
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Add at least one instruction step.')
+    expect(onSave).not.toHaveBeenCalled()
+  })
+
+  it('focuses the new row on Add ingredient and Add step', async () => {
+    const user = userEvent.setup()
+    renderEditor()
+
+    await user.click(screen.getByRole('button', { name: 'Add ingredient' }))
+    expect(screen.getByLabelText('Ingredient 3')).toHaveFocus()
+
+    await user.click(screen.getByRole('button', { name: 'Add step' }))
+    expect(screen.getByLabelText('Step 3')).toHaveFocus()
+  })
+
+  it('inserts and focuses a new ingredient row on Enter instead of submitting the form', async () => {
+    const user = userEvent.setup()
+    const { onSave } = renderEditor()
+
+    const firstInput = screen.getByLabelText('Ingredient 1')
+    await user.click(firstInput)
+    await user.keyboard('{Enter}')
+
+    expect(onSave).not.toHaveBeenCalled()
+    expect(screen.getByLabelText('Ingredient 2')).toHaveFocus()
+    expect(screen.getByLabelText('Ingredient 2')).toHaveValue('')
+    expect(screen.getByLabelText('Ingredient 3')).toHaveValue('3 tbsp miso')
+  })
+
+  it('keeps keyboard focus with a moved item across ↑ and ↓ clicks', async () => {
+    const user = userEvent.setup()
+    renderEditor({ ingredients: ['a', 'b', 'c'] })
+
+    await user.click(screen.getByRole('button', { name: 'Move ingredient 3 up' }))
+    expect(screen.getByRole('button', { name: 'Move ingredient 2 up' })).toHaveFocus()
+
+    await user.click(screen.getByRole('button', { name: 'Move ingredient 2 up' }))
+    expect(screen.getByRole('button', { name: 'Move ingredient 1 down' })).toHaveFocus()
+
+    await user.click(screen.getByRole('button', { name: 'Move ingredient 1 down' }))
+    expect(screen.getByRole('button', { name: 'Move ingredient 2 down' })).toHaveFocus()
+
+    await user.click(screen.getByRole('button', { name: 'Move ingredient 2 down' }))
+    expect(screen.getByRole('button', { name: 'Move ingredient 3 up' })).toHaveFocus()
+  })
+
+  it('blocks closing via ×, Cancel, or backdrop while a save is in flight', async () => {
+    const user = userEvent.setup()
+    let resolveSave
+    const onSave = jest.fn(() => new Promise((resolve) => { resolveSave = resolve }))
+    const onClose = jest.fn()
+    render(<RecipeEditor recipe={baseRecipe} onSave={onSave} onClose={onClose} />)
+
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+    expect(screen.getByRole('button', { name: 'Saving…' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Close editor' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled()
+
+    await user.click(screen.getByRole('button', { name: 'Close editor' }))
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    await user.click(screen.getByRole('dialog').parentElement)
+    expect(onClose).not.toHaveBeenCalled()
+
+    resolveSave()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save changes' })).not.toBeDisabled())
+  })
 })
