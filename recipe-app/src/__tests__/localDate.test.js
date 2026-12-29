@@ -22,20 +22,19 @@ describe('buildWeekDays', () => {
   })
 })
 
-describe('next-day key (leftovers scheduling)', () => {
-  // Mirrors CookingNavigator's "schedule leftovers for tomorrow" computation.
-  function tomorrowKey(now) {
-    const tomorrow = new Date(now)
-    tomorrow.setDate(tomorrow.getDate() + 1)
-    return toLocalDateString(tomorrow)
-  }
-
-  test('an evening meal scheduled for tomorrow lands on the next calendar day', () => {
-    expect(tomorrowKey(new Date(2026, 11, 7, 20, 0))).toBe('2026-12-08')
+describe('buildWeekDays across the local day boundary (#694)', () => {
+  test('an evening session keys tomorrow under tomorrow, not today', () => {
+    // 20:00 Monday in a UTC-8 zone is already Tuesday in UTC. The day label and
+    // the storage key must both stay on the local calendar day.
+    const days = buildWeekDays(new Date(2026, 11, 7, 20, 0))
+    expect(days[0]).toEqual({ day: 'Monday', date: 'Dec 7', dateString: '2026-12-07' })
+    expect(days[1]).toEqual({ day: 'Tuesday', date: 'Dec 8', dateString: '2026-12-08' })
   })
 
-  test('rolls over month and year boundaries', () => {
-    expect(tomorrowKey(new Date(2026, 11, 31, 21, 0))).toBe('2027-01-01')
-    expect(tomorrowKey(new Date(2026, 1, 28, 22, 0))).toBe('2026-03-01')
+  test('rolls over month and year boundaries without drifting', () => {
+    const newYears = buildWeekDays(new Date(2026, 11, 31, 21, 0))
+    expect(newYears[1]).toEqual({ day: 'Friday', date: 'Jan 1', dateString: '2027-01-01' })
+    const leapFeb = buildWeekDays(new Date(2028, 1, 28, 22, 0))
+    expect(leapFeb[1]).toEqual({ day: 'Tuesday', date: 'Feb 29', dateString: '2028-02-29' })
   })
 })
