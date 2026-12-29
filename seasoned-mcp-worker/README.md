@@ -150,10 +150,10 @@ connect to `http://localhost:8787/mcp` with a bearer token.
 grant that includes the new scope gets a token without it. Generation tools
 would then refuse, because they can't read the saved allergies.
 
-Live `AUTH_WORKER` must bind the top-level Workers Builds script `auth-worker`,
-not `auth-worker-production` (the custom-domain env for `auth.seasonedapp.com`).
-Those are different Cloudflare scripts; updating only one leaves the other
-stale.
+Live `AUTH_WORKER` must bind `auth-worker-production` (the script behind
+`auth.seasonedapp.com`), because that is where `MCP_INTERNAL_TOKEN` is set. It
+and the top-level `auth-worker` are different Cloudflare scripts; Workers Builds
+deploys both on every push to `main`.
 
 Each environment pairs with the user-management-worker of the same
 environment (see `wrangler.toml`). The deployed app talks to the **top-level**
