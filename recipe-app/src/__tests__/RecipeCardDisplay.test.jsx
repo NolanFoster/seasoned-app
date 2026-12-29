@@ -54,6 +54,20 @@ describe('RecipeCardDisplay', () => {
     expect(screen.getByText(/1 hr 30 min/)).toBeInTheDocument()
   })
 
+  test('offers Cook for a method-less recipe that has ingredients', () => {
+    const onCookClick = jest.fn()
+    const noMethod = { ...baseRecipe, instructions: [], ingredients: ['1 loaf bread'] }
+    render(<RecipeCardDisplay recipe={noMethod} onCookClick={onCookClick} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Start step-by-step cooking mode' }))
+    expect(onCookClick).toHaveBeenCalledTimes(1)
+  })
+
+  test('hides Cook when there are neither steps nor ingredients', () => {
+    const empty = { ...baseRecipe, instructions: [], ingredients: [] }
+    render(<RecipeCardDisplay recipe={empty} onCookClick={jest.fn()} />)
+    expect(screen.queryByRole('button', { name: 'Start step-by-step cooking mode' })).not.toBeInTheDocument()
+  })
+
   test('calls onCookClick when Cook button is clicked', () => {
     const onCookClick = jest.fn()
     render(<RecipeCardDisplay recipe={baseRecipe} onCookClick={onCookClick} />)

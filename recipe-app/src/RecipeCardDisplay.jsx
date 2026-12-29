@@ -799,7 +799,9 @@ export default function RecipeCardDisplay({
   const safetyFlagged = pinAllergen || pinProcess || showProcessWarning
   const ingredientSections = groupIngredientsBySection(recipe.ingredients || [])
   const hasIngredients = ingredientSections.length > 0
-  const showCookAction = Boolean(onCookClick && instructions.length > 0)
+  // Offer Cook when there are steps, or when there are ingredients to work from
+  // (a method-less recipe still opens the cook overlay so it can be finished).
+  const showCookAction = Boolean(onCookClick && (instructions.length > 0 || recipe.ingredients?.length > 0))
   const hasPrimaryActions = showCookAction || Boolean(primaryActions)
   const hasHeaderActions = hasPrimaryActions || Boolean(utilityActions)
   const hasMeta = Boolean(

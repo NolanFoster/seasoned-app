@@ -1328,3 +1328,20 @@ describe('CookingNavigator — wall-clock timers, shared AudioContext & notifica
     expect(screen.getByRole('button', { name: '2 tbsp soy sauce' })).toHaveClass('cn-ingredient-chip--active')
   })
 })
+
+describe('recipe with no instructions', () => {
+  test('can be finished instead of trapping the cook on mise en place', () => {
+    const onClose = jest.fn()
+    render(
+      <CookingNavigator
+        recipe={{ id: 'no-method', name: 'Family stuffing', ingredients: ['1 loaf bread'], instructions: [] }}
+        onClose={onClose}
+      />
+    )
+    expect(screen.getByText(/no method steps/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Start cooking' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Finish Cooking' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Finish cooking' }))
+    expect(onClose).toHaveBeenCalled()
+  })
+})
