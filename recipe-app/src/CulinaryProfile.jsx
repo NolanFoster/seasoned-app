@@ -6,8 +6,13 @@ const DIET_OPTIONS = [
   ['vegetarian', 'Vegetarian'],
   ['vegan', 'Vegan'],
   ['pescatarian', 'Pescatarian'],
+  ['flexitarian', 'Flexitarian'],
   ['halal', 'Halal'],
   ['kosher', 'Kosher'],
+  ['keto', 'Keto'],
+  ['paleo', 'Paleo'],
+  ['mediterranean', 'Mediterranean'],
+  ['low_carb', 'Low carb'],
   ['gluten_free', 'Gluten-free'],
   ['dairy_free', 'Dairy-free'],
 ]
@@ -34,6 +39,8 @@ const EQUIPMENT_OPTIONS = [
   ['slow_cooker', 'Slow cooker'],
   ['grill', 'Grill'],
   ['blender', 'Blender'],
+  ['food_processor', 'Food processor'],
+  ['microwave', 'Microwave'],
   ['cast_iron', 'Cast iron'],
   ['dutch_oven', 'Dutch oven'],
   ['sous_vide', 'Sous vide'],
@@ -79,14 +86,19 @@ function toggleValue(values, value) {
   return values.includes(value) ? values.filter((item) => item !== value) : [...values, value]
 }
 
-export default function CulinaryProfile({ open, profile, loading, saving, error, onSave, onClose }) {
+export default function CulinaryProfile({ open, profile, loading, saving, error, inferredPreferences, onClearLearnedActivity, onSave, onClose }) {
   const [form, setForm] = useState(() => toFormState(profile))
+  const [clearState, setClearState] = useState('idle')
   const flagAppetiteGentle = useFlag('lifestyle-appetite-gentle')
   const flagBudget = useFlag('budget-constraints')
 
   useEffect(() => {
     if (open && profile) setForm(toFormState(profile))
   }, [open, profile])
+
+  useEffect(() => {
+    if (!open) setClearState('idle')
+  }, [open])
 
   if (!open) return null
 
@@ -211,6 +223,16 @@ export default function CulinaryProfile({ open, profile, loading, saving, error,
             </fieldset>
 
             <div className="culinary-profile-grid">
+              <label>Spice level
+                <select value={form.spice_level} onChange={(event) => setField('spice_level', event.target.value)}>
+                  <option value="0">0 — No heat</option>
+                  <option value="1">1 — Mild</option>
+                  <option value="2">2 — Medium-mild</option>
+                  <option value="3">3 — Medium</option>
+                  <option value="4">4 — Hot</option>
+                  <option value="5">5 — Very hot</option>
+                </select>
+              </label>
               <label>Cooking skill
                 <select value={form.skill_level} onChange={(event) => setField('skill_level', event.target.value)}>
                   <option value="beginner">Beginner</option>
@@ -317,6 +339,38 @@ export default function CulinaryProfile({ open, profile, loading, saving, error,
                   Share anonymized recipe evaluations for quality improvement
                 </label>
               </div>
+              {inferredPreferences?.total_events > 0 && (
+                <div className="culinary-profile-learned">
+                  <p>Based on {inferredPreferences.total_events} recorded {inferredPreferences.total_events === 1 ? 'activity' : 'activities'}.</p>
+                  {inferredPreferences.top_cuisines?.length > 0 && <p>Top cuisines: {inferredPreferences.top_cuisines.slice(0, 3).map((item) => item.name).join(', ')}</p>}
+                  {inferredPreferences.top_ingredients?.length > 0 && <p>Top ingredients: {inferredPreferences.top_ingredients.slice(0, 3).map((item) => item.name).join(', ')}</p>}
+                </div>
+              )}
+              {onClearLearnedActivity && (
+                <div className="culinary-profile-clear">
+                  <p>Clear recorded activity from your account and this device. Other devices may still have queued activity. Learning remains on if enabled.</p>
+                  {clearState === 'confirm' ? (
+                    <div className="culinary-profile-clear-actions">
+                      <button type="button" className="culinary-profile-secondary" onClick={() => setClearState('idle')}>Cancel</button>
+                      <button type="button" className="culinary-profile-secondary" onClick={async () => {
+                        setClearState('clearing')
+                        try {
+                          await onClearLearnedActivity()
+                          setClearState('success')
+                        } catch {
+                          setClearState('error')
+                        }
+                      }}>Confirm clear history</button>
+                    </div>
+                  ) : (
+                    <button type="button" className="culinary-profile-secondary" disabled={clearState === 'clearing'} onClick={() => setClearState('confirm')}>
+                      {clearState === 'clearing' ? 'Clearing…' : 'Clear learned taste history'}
+                    </button>
+                  )}
+                  {clearState === 'success' && <p role="status">Learned taste history cleared.</p>}
+                  {clearState === 'error' && <p className="culinary-profile-error" role="alert">Could not clear history. Please try again.</p>}
+                </div>
+              )}
             </fieldset>
 
             <label className="culinary-profile-field">Avoids and dislikes
@@ -324,6 +378,12 @@ export default function CulinaryProfile({ open, profile, loading, saving, error,
             </label>
             <label className="culinary-profile-field">Favorite cuisines
               <input value={form.cuisine_likes_text} onChange={(event) => setField('cuisine_likes_text', event.target.value)} placeholder="Thai, Mexican" />
+            </label>
+            <label className="culinary-profile-field">Disliked cuisines
+              <input value={form.cuisine_dislikes_text} onChange={(event) => setField('cuisine_dislikes_text', event.target.value)} placeholder="Cuisines to avoid, comma separated" />
+            </label>
+            <label className="culinary-profile-field">Excluded ingredients
+              <input value={form.exclude_ingredients_text} onChange={(event) => setField('exclude_ingredients_text', event.target.value)} placeholder="Ingredients to exclude, comma separated" />
             </label>
             <label className="culinary-profile-field">Chef notes
               <textarea value={form.notes_freeform} maxLength="500" onChange={(event) => setField('notes_freeform', event.target.value)} placeholder="Anything useful to your future self" rows="2" />

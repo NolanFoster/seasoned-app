@@ -75,3 +75,12 @@ export async function flushSyncQueue(handler, options = {}) {
   writeSyncQueue(remaining)
   return { flushed, remaining: remaining.length }
 }
+
+/** Remove only this user's queued actions of a given type after a successful reset. */
+export function removeQueuedSyncActions(type, userId) {
+  const targetUserId = normalizeUserId(userId)
+  const queue = readSyncQueue()
+  const remaining = queue.filter((item) => !(item.type === type && normalizeUserId(item.userId) === targetUserId))
+  if (typeof localStorage === 'undefined') throw new Error('Local history is unavailable')
+  localStorage.setItem(QUEUE_KEY, JSON.stringify(remaining))
+}

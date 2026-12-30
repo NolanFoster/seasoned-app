@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { enqueueSyncAction, flushSyncQueue } from './utils/offlineSyncQueue.js'
+import { enqueueSyncAction, flushSyncQueue, removeQueuedSyncActions } from './utils/offlineSyncQueue.js'
 
 const USER_MANAGEMENT_URL = import.meta.env.VITE_USER_MANAGEMENT_URL
 
@@ -17,7 +17,7 @@ export const EMPTY_INFERRED_PREFERENCES = {
   recent_events_count: 0,
 }
 
-export function useCulinaryEvents(token, enabled = true, consentGiven = true, apiUrl = USER_MANAGEMENT_URL, userId = null) {
+export function useCulinaryEvents(token, enabled = true, consentGiven = false, apiUrl = USER_MANAGEMENT_URL, userId = null) {
   const normalizedUserId = userId ? String(userId).trim() || null : null
   const [inferredPreferences, setInferredPreferences] = useState(EMPTY_INFERRED_PREFERENCES)
   const [loading, setLoading] = useState(false)
@@ -25,6 +25,18 @@ export function useCulinaryEvents(token, enabled = true, consentGiven = true, ap
   tokenRef.current = token
   const userIdRef = useRef(normalizedUserId)
   userIdRef.current = normalizedUserId
+  const allowedRef = useRef(false)
+  allowedRef.current = enabled && consentGiven === true
+  const clearingRef = useRef(false)
+  const inFlightRef = useRef(new Set())
+  const flushRef = useRef(null)
+  const inferenceVersionRef = useRef(0)
+
+  const track = useCallback((promise) => {
+    inFlightRef.current.add(promise)
+    promise.finally(() => inFlightRef.current.delete(promise)).catch(() => {})
+    return promise
+  }, [])
 
   const postEvent = useCallback(async (payload, activeToken) => {
     const res = await fetch(`${apiUrl}/me/culinary-events`, {
@@ -38,22 +50,34 @@ export function useCulinaryEvents(token, enabled = true, consentGiven = true, ap
     if (!res.ok) throw new Error(`Culinary event failed: ${res.status}`)
   }, [apiUrl])
 
-  const flushQueuedEvents = useCallback(async () => {
+  const flushQueuedEvents = useCallback(() => {
     const activeToken = tokenRef.current
     const activeUserId = userIdRef.current
-    if (!activeToken || !enabled || !consentGiven || !apiUrl) return
+    if (!activeToken || !allowedRef.current || clearingRef.current || !apiUrl) return
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return
-    await flushSyncQueue(async (item) => {
-      if (tokenRef.current !== activeToken || userIdRef.current !== activeUserId) return false
+    if (flushRef.current) {
+      return flushRef.current.then(() => {
+        if (tokenRef.current === activeToken && userIdRef.current === activeUserId && allowedRef.current && !clearingRef.current) {
+          return flushQueuedEvents()
+        }
+      })
+    }
+    const work = flushSyncQueue(async (item) => {
+      if (!allowedRef.current || clearingRef.current || tokenRef.current !== activeToken || userIdRef.current !== activeUserId) return false
       if (item.type !== 'culinary_event') return false
       await postEvent(item.payload, activeToken)
       return true
     }, { userId: activeUserId })
-  }, [apiUrl, enabled, consentGiven, normalizedUserId, postEvent])
+    flushRef.current = work
+    work.finally(() => { if (flushRef.current === work) flushRef.current = null }).catch(() => {})
+    return track(work)
+  }, [apiUrl, enabled, consentGiven, normalizedUserId, postEvent, track])
 
   const fetchInferred = useCallback(async () => {
-    if (!token || !enabled || !consentGiven || !apiUrl) {
+    const version = ++inferenceVersionRef.current
+    if (!token || !allowedRef.current || clearingRef.current || !apiUrl) {
       setInferredPreferences(EMPTY_INFERRED_PREFERENCES)
+      setLoading(false)
       return
     }
     const requestToken = token
@@ -64,14 +88,14 @@ export function useCulinaryEvents(token, enabled = true, consentGiven = true, ap
         headers: { Authorization: `Bearer ${requestToken}` },
       })
       const data = await res.json().catch(() => ({}))
-      if (tokenRef.current !== requestToken || userIdRef.current !== requestUserId) return
+      if (version !== inferenceVersionRef.current || !allowedRef.current || clearingRef.current || tokenRef.current !== requestToken || userIdRef.current !== requestUserId) return
       if (res.ok && data.success && data.data) {
         setInferredPreferences(data.data)
       }
     } catch {
       // Best-effort
     } finally {
-      if (tokenRef.current === requestToken && userIdRef.current === requestUserId) {
+      if (version === inferenceVersionRef.current && tokenRef.current === requestToken && userIdRef.current === requestUserId) {
         setLoading(false)
       }
     }
@@ -93,7 +117,7 @@ export function useCulinaryEvents(token, enabled = true, consentGiven = true, ap
   }, [flushQueuedEvents, fetchInferred])
 
   const recordEvent = useCallback(async (eventType, recipe, features = {}) => {
-    if (!token || !enabled || !consentGiven || !apiUrl) return
+    if (!token || !allowedRef.current || clearingRef.current || !apiUrl) return
 
     const activeUserId = userIdRef.current
     const cuisines = []
@@ -125,24 +149,40 @@ export function useCulinaryEvents(token, enabled = true, consentGiven = true, ap
       return
     }
 
-    try {
-      await postEvent(payload, token)
-    } catch {
-      // Queue for retry once connectivity is restored
-      enqueueSyncAction({ type: 'culinary_event', userId: activeUserId, payload })
-    }
-  }, [apiUrl, token, enabled, consentGiven, postEvent])
+    const work = (async () => {
+      try {
+        await postEvent(payload, token)
+      } catch {
+        // Do not queue activity after consent has been withdrawn or history is being cleared.
+        if (allowedRef.current && !clearingRef.current && tokenRef.current === token && userIdRef.current === activeUserId) {
+          enqueueSyncAction({ type: 'culinary_event', userId: activeUserId, payload })
+        }
+      }
+    })()
+    await track(work)
+  }, [apiUrl, token, enabled, consentGiven, postEvent, track])
 
   const clearEvents = useCallback(async () => {
-    if (!token || !apiUrl) return
+    if (!token || !apiUrl || clearingRef.current) throw new Error('Cannot clear history right now')
+    const activeUserId = userIdRef.current
+    clearingRef.current = true
+    inferenceVersionRef.current += 1
+    setLoading(false)
     try {
-      await fetch(`${apiUrl}/me/culinary-events`, {
+      // Finish any already-started uploads before deleting server history.
+      await Promise.allSettled([...inFlightRef.current])
+      if (tokenRef.current !== token || userIdRef.current !== activeUserId) throw new Error('Account changed')
+      const response = await fetch(`${apiUrl}/me/culinary-events`, {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${token}` },
       })
-      setInferredPreferences(EMPTY_INFERRED_PREFERENCES)
-    } catch {
-      // Best-effort
+      if (!response.ok) throw new Error(`Unable to clear history: ${response.status}`)
+      removeQueuedSyncActions('culinary_event', activeUserId)
+      if (tokenRef.current === token && userIdRef.current === activeUserId) {
+        setInferredPreferences(EMPTY_INFERRED_PREFERENCES)
+      }
+    } finally {
+      clearingRef.current = false
     }
   }, [apiUrl, token])
 

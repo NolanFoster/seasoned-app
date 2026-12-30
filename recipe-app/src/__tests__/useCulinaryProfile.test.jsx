@@ -59,4 +59,20 @@ describe('useCulinaryProfile', () => {
       expect(result.current.error).toBe('Server error')
     })
   })
+
+  it('does not reuse or accept a prior account profile after the token changes', async () => {
+    let resolveA
+    global.fetch = jest.fn().mockImplementation((_url, options) => {
+      if (options.headers.Authorization === 'Bearer a') {
+        return new Promise((resolve) => { resolveA = resolve })
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ success: true, data: { consent_flags: { learn_from_activity: false } } }) })
+    })
+    const { result, rerender } = renderHook(({ token }) => useCulinaryProfile(token, true), { initialProps: { token: 'a' } })
+    rerender({ token: 'b' })
+    await waitFor(() => expect(result.current.profile?.consent_flags?.learn_from_activity).toBe(false))
+    await act(async () => { resolveA({ ok: true, json: async () => ({ success: true, data: { consent_flags: { learn_from_activity: true } } }) }) })
+    expect(result.current.profile.consent_flags.learn_from_activity).toBe(false)
+  })
+
 })
