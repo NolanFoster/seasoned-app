@@ -1869,6 +1869,7 @@ export default {
               method,
               status: auth.status,
               reason: auth.reason || 'unknown',
+              upstreamStatus: auth.upstreamStatus,
             });
             return new Response(JSON.stringify(auth.body), {
               status: auth.status,
@@ -1931,6 +1932,7 @@ export default {
             method,
             status: auth.status,
             reason: auth.reason || 'unknown',
+            upstreamStatus: auth.upstreamStatus,
           });
           return new Response(JSON.stringify(auth.body), {
             status: auth.status,

@@ -110,15 +110,16 @@ export async function verifyViaAuthWorker(token, authWorker) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ token }),
     }));
-    if (res.status >= 500) {
-      return { outcome: 'unavailable', reason: 'auth_worker_unavailable', status: res.status };
-    }
-    if (!res.ok) {
+    if ([400, 401, 403].includes(res.status)) {
       return { outcome: 'rejected', reason: 'token_rejected', status: res.status };
     }
-    const body = await res.json().catch(() => null);
-    if (!body?.valid || !body?.user?.id) {
-      return { outcome: 'rejected', reason: 'token_rejected' };
+    const body = res.ok ? await res.json().catch(() => null) : null;
+    if (body?.valid === false) {
+      return { outcome: 'rejected', reason: 'token_rejected', status: res.status };
+    }
+    // Only an explicit verdict is a rejection; any other reply is a service fault.
+    if (body?.valid !== true || !body.user?.id) {
+      return { outcome: 'unavailable', reason: 'auth_worker_unavailable', status: res.status };
     }
 
     const { scopes, actor } = claimsFromToken(token);
@@ -143,11 +144,12 @@ function unauthorized(reason = 'token_rejected') {
   };
 }
 
-function authUnavailable(reason = 'auth_worker_unavailable') {
+function authUnavailable(reason, upstreamStatus) {
   return {
     ok: false,
     status: 503,
     reason,
+    upstreamStatus,
     body: {
       error: 'Authentication service is temporarily unavailable. Retry shortly.',
       code: reason,
@@ -192,7 +194,7 @@ export async function authorizeWriteRequest(request, env) {
     if (hasAuthWorker) {
       const result = await verifyViaAuthWorker(token, env.AUTH_WORKER);
       if (result.outcome === 'unavailable') {
-        return authUnavailable(result.reason);
+        return authUnavailable(result.reason, result.status);
       }
       if (result.outcome !== 'ok') {
         return unauthorized(result.reason || 'token_rejected');

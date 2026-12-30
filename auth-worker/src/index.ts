@@ -35,13 +35,23 @@ function hasAgentInternalAuth(c: AuthContext): boolean {
   return false;
 }
 
-async function getActiveUser(env: Env, userId: string): Promise<boolean> {
+// 'unavailable' means the lookup itself failed, which says nothing about the
+// user. Only a 404 or a non-ACTIVE record makes an account inactive.
+async function lookupUserStatus(env: Env, userId: string): Promise<'active' | 'inactive' | 'unavailable'> {
   const response = await fetchUserManagement(env, `/users/${encodeURIComponent(userId)}`, {
     headers: userManagementHeaders(env),
   });
-  if (!response.ok) return false;
+  if (response.status === 404) return 'inactive';
+  if (!response.ok) {
+    console.error('User lookup failed:', response.status);
+    return 'unavailable';
+  }
   const body = await response.json() as { success?: boolean; data?: { status?: string } };
-  return body.success === true && body.data?.status === 'ACTIVE';
+  return body.success === true && body.data?.status === 'ACTIVE' ? 'active' : 'inactive';
+}
+
+async function getActiveUser(env: Env, userId: string): Promise<boolean> {
+  return (await lookupUserStatus(env, userId)) === 'active';
 }
 
 // Usernameless passkey sign-in resolves an account from its user handle and
@@ -440,8 +450,11 @@ app.post('/auth/validate', async (c) => {
       const result = await jwtService.verifyToken(token);
       
       if (result.success && result.payload) {
-        const active = await getActiveUser(c.env, result.payload.sub);
-        if (!active) {
+        const status = await lookupUserStatus(c.env, result.payload.sub);
+        if (status === 'unavailable') {
+          return c.json({ success: false, message: 'Token validation is temporarily unavailable' }, 503);
+        }
+        if (status === 'inactive') {
           return c.json({ success: false, valid: false, message: 'Authentication failed' });
         }
         return c.json({
@@ -465,9 +478,8 @@ app.post('/auth/validate', async (c) => {
       console.error('Error validating JWT token:', jwtError);
       return c.json({
         success: false,
-        valid: false,
-        message: 'Token validation failed'
-      });
+        message: 'Token validation is temporarily unavailable'
+      }, 503);
     }
   } catch (error) {
     console.error('Error in token validation endpoint:', error);

@@ -447,6 +447,18 @@ describe('recipe-save-worker write authentication (R1)', () => {
     });
     expect(clientError).toMatchObject({ outcome: 'rejected', reason: 'token_rejected', status: 400 });
 
+    for (const response of [
+      new Response('<html>not json</html>', { status: 200 }),
+      new Response(JSON.stringify({ valid: true }), { status: 200 }),
+      new Response(JSON.stringify({ error: 'Not Found' }), { status: 404 }),
+      new Response('slow down', { status: 429 }),
+    ]) {
+      expect(await verifyViaAuthWorker('tok', { fetch: async () => response })).toMatchObject({
+        outcome: 'unavailable',
+        status: response.status,
+      });
+    }
+
     expect(await verifyViaAuthWorker('', { fetch: vi.fn() })).toMatchObject({
       outcome: 'rejected',
       reason: 'token_rejected',
