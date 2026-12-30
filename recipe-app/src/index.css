@@ -4670,6 +4670,31 @@ textarea:focus-visible {
   color: var(--error);
   font-size: 0.82rem;
 }
+
+.culinary-profile-learned,
+.culinary-profile-clear {
+  margin-top: 12px;
+  color: var(--text-muted);
+  font-size: 0.82rem;
+  line-height: 1.5;
+}
+.culinary-profile-clear button {
+  min-height: 44px;
+  margin-top: 8px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  font: inherit;
+  cursor: pointer;
+}
+.culinary-profile-clear button:disabled {
+  cursor: wait;
+}
+.culinary-profile-clear-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .culinary-profile-actions {
   display: flex;
   justify-content: flex-end;

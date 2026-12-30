@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 const USER_MANAGEMENT_URL = import.meta.env.VITE_USER_MANAGEMENT_URL
 
@@ -33,10 +33,16 @@ export function useCulinaryProfile(token, enabled = true) {
   const [loading, setLoading] = useState(Boolean(token && enabled && USER_MANAGEMENT_URL))
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  const profileTokenRef = useRef(null)
+  const currentAuthRef = useRef({ token, enabled })
+  currentAuthRef.current = { token, enabled }
+  const requestVersionRef = useRef(0)
 
   const refreshProfile = useCallback(async ({ silent = false } = {}) => {
+    const version = ++requestVersionRef.current
     if (!token || !enabled || !USER_MANAGEMENT_URL) {
       setLoading(false)
+      profileTokenRef.current = null
       setProfile(null)
       return
     }
@@ -46,11 +52,13 @@ export function useCulinaryProfile(token, enabled = true) {
       const response = await fetch(profileUrl(), { headers: { Authorization: `Bearer ${token}` } })
       const data = await response.json().catch(() => ({}))
       if (!response.ok || !data.success) throw new Error(data.message || 'Unable to load kitchen profile')
+      if (version !== requestVersionRef.current || currentAuthRef.current.token !== token || !currentAuthRef.current.enabled) return
+      profileTokenRef.current = token
       setProfile({ ...EMPTY_CULINARY_PROFILE, ...(data.data || {}) })
     } catch (reason) {
-      setError(reason.message || 'Unable to load kitchen profile')
+      if (version === requestVersionRef.current && currentAuthRef.current.token === token) setError(reason.message || 'Unable to load kitchen profile')
     } finally {
-      if (!silent) setLoading(false)
+      if (version === requestVersionRef.current && currentAuthRef.current.token === token) setLoading(false)
     }
   }, [token, enabled])
 
@@ -92,7 +100,12 @@ export function useCulinaryProfile(token, enabled = true) {
       const data = await response.json().catch(() => ({}))
       if (!response.ok || !data.success) throw new Error(data.message || 'Unable to save kitchen profile')
       const saved = { ...EMPTY_CULINARY_PROFILE, ...(data.data || nextProfile) }
-      setProfile(saved)
+      if (currentAuthRef.current.token === token && currentAuthRef.current.enabled) {
+        requestVersionRef.current += 1
+        profileTokenRef.current = token
+        setProfile(saved)
+        setLoading(false)
+      }
       return saved
     } catch (reason) {
       const message = reason.message || 'Unable to save kitchen profile'
@@ -103,5 +116,5 @@ export function useCulinaryProfile(token, enabled = true) {
     }
   }, [token])
 
-  return { profile, setProfile, loading, saving, error, saveProfile, available: Boolean(USER_MANAGEMENT_URL) }
+  return { profile: enabled && token && profileTokenRef.current === token ? profile : null, setProfile, loading, saving, error, saveProfile, available: Boolean(USER_MANAGEMENT_URL) }
 }

@@ -9,6 +9,7 @@ import { useAuth } from './useAuth.js'
 import { useMealPlan } from './MealPlanContext.jsx'
 import { syncFlagglyUser, useFlag } from './flaggly.js'
 import CulinaryProfile from './CulinaryProfile.jsx'
+import CulinaryProfileSummary from './CulinaryProfileSummary.jsx'
 import McpSetupModal from './McpSetupModal.jsx'
 import GenerationComposer from './GenerationComposer.jsx'
 import AutoFillMealPlan from './AutoFillMealPlan.jsx'
@@ -420,10 +421,11 @@ export default function App() {
   const planMigrationEnabled = useFlag('plan_migration_v1')
   const pantryUserId = auth.user?.id || auth.user?.user_id || auth.user?.email || ''
   const activeUserId = auth.isAuthenticated ? pantryUserId : ''
+  const learningConsent = culinaryProfileEnabled && culinaryProfile.profile?.consent_flags?.learn_from_activity === true
   const culinaryEvents = useCulinaryEvents(
     auth.token,
     preferenceLearningEnabled,
-    culinaryProfile.profile?.consent_flags?.learn_from_activity !== false,
+    learningConsent,
     undefined,
     activeUserId
   )
@@ -888,7 +890,7 @@ export default function App() {
         // Hard-allergen enforcement is safety-critical and must not depend on
         // the optional Tune/composer flag.
         profile: culinaryProfileEnabled ? culinaryProfile.profile : null,
-        inferredPreferences: preferenceLearningEnabled && culinaryProfile.profile?.consent_flags?.learn_from_activity !== false
+        inferredPreferences: preferenceLearningEnabled && learningConsent
           ? culinaryEvents.inferredPreferences
           : null,
         overrides,
@@ -1629,17 +1631,8 @@ export default function App() {
           <span className="brand-tagline">Clip, Organize, Season Every Recipe to Your Taste</span>
         </div>
 
-        {culinaryProfileEnabled && culinaryProfile.available && culinaryProfile.profile && (
-          <button type="button" className="culinary-profile-summary" onClick={() => setProfileOpen(true)}>
-            <span className="culinary-profile-summary-label">Kitchen profile</span>
-            {culinaryProfile.profile.diet_tags.slice(0, 3).map((tag) => (
-              <span key={tag} className="culinary-profile-chip">{tag.replace(/_/g, ' ')}</span>
-            ))}
-            {culinaryProfile.profile.hard_allergens.length > 0 && (
-              <span className="culinary-profile-chip culinary-profile-chip--safety">{culinaryProfile.profile.hard_allergens.length} allergen{culinaryProfile.profile.hard_allergens.length === 1 ? '' : 's'} saved</span>
-            )}
-            <span className="culinary-profile-summary-edit">Edit</span>
-          </button>
+        {culinaryProfileEnabled && culinaryProfile.available && (culinaryProfile.loading || culinaryProfile.profile) && (
+          <CulinaryProfileSummary profile={culinaryProfile.profile} loading={culinaryProfile.loading && !culinaryProfile.profile} onOpen={() => setProfileOpen(true)} />
         )}
 
         <div className="omnibox">
@@ -2003,6 +1996,8 @@ export default function App() {
           loading={culinaryProfile.loading}
           saving={culinaryProfile.saving}
           error={culinaryProfile.error}
+          inferredPreferences={culinaryEvents.inferredPreferences}
+          onClearLearnedActivity={culinaryEvents.available ? culinaryEvents.clearEvents : undefined}
           onSave={culinaryProfile.saveProfile}
           onClose={() => setProfileOpen(false)}
         />
