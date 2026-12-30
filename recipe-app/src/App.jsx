@@ -1622,6 +1622,28 @@ export default function App() {
           </button>
         )}
 
+        {pantryEnabled && pantry.available && (
+          <button
+            type="button"
+            className="pantry-home-entry"
+            onClick={() => setPantryOpen(true)}
+            aria-haspopup="dialog"
+            data-testid="home-pantry-entry"
+          >
+            <svg className="pantry-home-entry-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+              <rect x="4" y="3" width="16" height="18" rx="2" />
+              <path d="M4 9h16M4 15h16" />
+              <path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01" />
+            </svg>
+            <span className="pantry-home-entry-label">My pantry</span>
+            {pantryPlanningAvailable && (
+              <span className="pantry-home-entry-count">
+                {usablePantryItems.length} item{usablePantryItems.length === 1 ? '' : 's'}
+              </span>
+            )}
+          </button>
+        )}
+
         <div className="omnibox">
           <div className={`omnibox-inner ${busy ? 'busy' : ''} ${status === 'error' ? 'has-error' : ''}`}>
             <label className="sr-only" htmlFor="recipe-omnibox-input">

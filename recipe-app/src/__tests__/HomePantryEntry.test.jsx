@@ -1,0 +1,106 @@
+import React from 'react';
+import { fireEvent, render, screen } from '@testing-library/react';
+import App from '../App';
+import { MealPlanProvider } from '../MealPlanContext.jsx';
+
+// The home-screen Pantry entry is gated on pantry.available, which needs a
+// configured user-management URL. Mock the hook so the entry point renders.
+const mockPantryState = {
+  available: true,
+  items: [
+    { id: 1, name: 'chickpeas', quantity: 2, unit: 'cans', location: 'pantry' },
+    { id: 2, name: 'oats', quantity: 1, unit: 'kg', location: 'pantry' },
+  ],
+};
+
+jest.mock('../usePantry.js', () => ({
+  ...jest.requireActual('../usePantry.js'),
+  usePantry: () => ({
+    get items() { return mockPantryState.items; },
+    loading: false,
+    syncError: '',
+    get available() { return mockPantryState.available; },
+    get ledgerAvailable() { return mockPantryState.available; },
+    addItem: jest.fn(),
+    updateItem: jest.fn(),
+    removeItem: jest.fn(),
+    recordWaste: jest.fn(),
+    scanPhoto: jest.fn(),
+    lookupBarcode: jest.fn(),
+    confirmDebit: jest.fn(),
+    proposeDebit: jest.fn(),
+    refresh: jest.fn(),
+  }),
+}));
+
+jest.mock('../flaggly.js', () => ({
+  useFlag: () => true,
+  flaggly: {},
+  syncFlagglyUser: jest.fn(),
+}));
+
+jest.mock('../useAuth', () => ({
+  useAuth: () => ({
+    user: { id: 'test-user', email: 'test@example.com' },
+    token: 'mock-jwt-token',
+    loading: false,
+    isAuthenticated: true,
+    requestOTP: jest.fn(),
+    verifyOTP: jest.fn(),
+    signOut: jest.fn(),
+  }),
+}));
+
+function renderApp() {
+  return render(<MealPlanProvider><App /></MealPlanProvider>);
+}
+
+describe('Home screen pantry entry', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    global.fetch.mockClear();
+    mockPantryState.available = true;
+    mockPantryState.items = [
+      { id: 1, name: 'chickpeas', quantity: 2, unit: 'cans', location: 'pantry' },
+      { id: 2, name: 'oats', quantity: 1, unit: 'kg', location: 'pantry' },
+    ];
+  });
+
+  test('is hidden when the pantry is unavailable', () => {
+    mockPantryState.available = false;
+    renderApp();
+    expect(screen.queryByRole('button', { name: /my pantry/i })).not.toBeInTheDocument();
+  });
+
+  test('uses singular and zero-item count copy', () => {
+    mockPantryState.items = [{ id: 1, name: 'salt', quantity: 1, unit: 'jar', location: 'pantry' }];
+    const { unmount } = renderApp();
+    expect(screen.getByRole('button', { name: /my pantry/i })).toHaveTextContent('1 item');
+    expect(screen.getByRole('button', { name: /my pantry/i })).not.toHaveTextContent('1 items');
+    unmount();
+
+    mockPantryState.items = [];
+    renderApp();
+    expect(screen.getByRole('button', { name: /my pantry/i })).toHaveTextContent('0 items');
+  });
+
+  test('shows My pantry on the home screen with the usable item count', () => {
+    renderApp();
+    const entry = screen.getByRole('button', { name: /my pantry/i });
+    expect(entry).toHaveAttribute('aria-haspopup', 'dialog');
+    expect(entry).toHaveTextContent('2 items');
+  });
+
+  test('opens the pantry dialog from the home-screen entry', () => {
+    renderApp();
+    fireEvent.click(screen.getByRole('button', { name: /my pantry/i }));
+    expect(screen.getByRole('dialog', { name: 'My pantry' })).toBeInTheDocument();
+  });
+
+  test('keeps the account-menu My pantry item working', () => {
+    renderApp();
+    fireEvent.click(screen.getByRole('button', { name: 'Account menu' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /my pantry/i }));
+    expect(screen.getByRole('dialog', { name: 'My pantry' })).toBeInTheDocument();
+  });
+});

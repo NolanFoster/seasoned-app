@@ -4504,6 +4504,47 @@ textarea:focus-visible {
   text-decoration: underline;
   text-underline-offset: 2px;
 }
+/* Home-screen entry point to the pantry (replaces the buried user-menu-only path as the primary route). */
+.pantry-home-entry {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 auto;
+  min-height: 44px; /* touch target */
+  padding: 8px 14px 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: rgb(var(--color-surface-rgb) / 0.8);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.2s ease, color 0.2s ease;
+}
+.pantry-home-entry:hover,
+.pantry-home-entry:focus-visible {
+  border-color: var(--accent);
+  color: var(--accent);
+  outline: none;
+}
+.pantry-home-entry-icon {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+  color: var(--accent);
+}
+.pantry-home-entry-count {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--surface2);
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  font-weight: 500;
+}
 .culinary-profile-backdrop {
   position: fixed;
   inset: 0;
