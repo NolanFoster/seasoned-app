@@ -180,6 +180,9 @@ export function MealPlanProvider({ children, apiUrl = USER_MANAGEMENT_URL }) {
   const [mealPlan, setMealPlan] = useState(() => initial.plan.mealPlan);
   const [upNext, setUpNext] = useState(() => initial.plan.upNext);
   const [activeRecipe, setActiveRecipe] = useState(null);
+  // The account whose plan is loaded. Changing accounts clears the open recipe,
+  // so anything restoring one must wait for this to match.
+  const [loadedUserId, setLoadedUserId] = useState(null);
 
   // ── Grocery list state ───────────────────────────────────────────────────
   const [groceryList, setGroceryListState] = useState(() => initial.grocery.items);
@@ -422,6 +425,7 @@ export function MealPlanProvider({ children, apiUrl = USER_MANAGEMENT_URL }) {
       setListGenerationError(null);
       prevIdentityUserIdRef.current = userId;
     }
+    setLoadedUserId(userId);
 
     // A push queued for the previous account must not fire against this one.
     if (planTimerRef.current) {
@@ -1297,6 +1301,7 @@ export function MealPlanProvider({ children, apiUrl = USER_MANAGEMENT_URL }) {
       generateGroceryListError,
       // Cross-device sync & offline status
       setSyncIdentity,
+      loadedUserId,
       syncStatus,
       syncError,
       syncConflict,
@@ -1313,7 +1318,7 @@ export function MealPlanProvider({ children, apiUrl = USER_MANAGEMENT_URL }) {
       setGroceryList, addCustomItem, toggleItemCompletion, editItem, deleteItem,
       clearCompletedItems, clearGroceryList, restoreGroceryItems, clearMealPlan, restoreMealPlan,
       generateGroceryListStart, generateGroceryListError,
-      setSyncIdentity, syncStatus, syncError, syncConflict, dismissSyncConflict, syncAvailable, hasPendingSync, isOnline, retrySync,
+      setSyncIdentity, loadedUserId, syncStatus, syncError, syncConflict, dismissSyncConflict, syncAvailable, hasPendingSync, isOnline, retrySync,
     ]
   );
 

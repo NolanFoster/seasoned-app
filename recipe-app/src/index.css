@@ -4274,6 +4274,7 @@ textarea:focus-visible {
   white-space: normal;
   text-align: left;
 }
+.planner-feedback--label-check,
 .planner-feedback--uncertainty-blocked {
   background: var(--surface2);
   border: 1px solid rgb(var(--color-tertiary-rgb) / 0.65);
@@ -7309,6 +7310,9 @@ button.generation-composer-check[aria-pressed="true"] {
   background: transparent;
   color: var(--text);
   font: inherit;
+  cursor: pointer;
+}
+
 /* ── Culinary Elevation Composer & Highlights ────────────────────────────── */
 .elevate-style-grid {
   display: grid;
@@ -7508,10 +7512,159 @@ button.generation-composer-check[aria-pressed="true"] {
   margin: 0;
   color: var(--text-muted);
   font-size: 0.85rem;
+}
+
 .elevation-revert-btn:hover,
 .elevation-revert-btn:focus-visible {
   border-color: var(--color-primary);
   color: var(--color-primary);
+}
+
+/* ── Allergen label check ─────────────────────────────────────────────────── */
+.recipe-allergen-ack {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-sm);
+  margin-top: var(--spacing-sm);
+}
+
+.recipe-allergen-ack-btn {
+  min-height: 44px;
+  padding: var(--spacing-sm) var(--spacing-md);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.recipe-allergen-ack-btn:focus-visible,
+.home-link-btn:focus-visible,
+.home-recipe:focus-visible,
+.generating-cancel:focus-visible,
+.dropdown-generate-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ── Search empty state and generation cancel ─────────────────────────────── */
+.dropdown-generate-btn,
+.generating-cancel {
+  min-height: 44px;
+  padding: var(--spacing-sm) var(--spacing-md);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.dropdown-generate-btn {
+  display: block;
+  max-width: 100%;
+  margin-top: var(--spacing-sm);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+/* ── Home overview: today, use soon, my recipes ───────────────────────────── */
+.home-overview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-lg);
+}
+
+.home-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-sm);
+  min-height: 44px;
+}
+
+.home-section-header h2 {
+  color: var(--text);
+  font-size: var(--fs-lg);
+  line-height: var(--lh-tight);
+}
+
+.home-section-note {
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+}
+
+.home-link-btn {
+  min-height: 44px;
+  padding: 0 var(--spacing-sm);
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.home-recipe-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 210px), 1fr));
+  gap: var(--spacing-sm);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.home-recipe {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  width: 100%;
+  min-height: 72px;
+  padding: var(--spacing-sm);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.home-recipe:hover {
+  border-color: var(--accent);
+}
+
+.home-recipe-image {
+  flex: 0 0 56px;
+  width: 56px;
+  height: 56px;
+  border-radius: var(--radius-sm);
+  background: var(--surface2);
+  object-fit: cover;
+}
+
+.home-recipe-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.home-recipe-name {
+  overflow-wrap: anywhere;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+
+.home-recipe-meta {
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
 }
 
 /* ── Print: the method and ingredients, not the app chrome (#644) ── */
@@ -7548,6 +7701,7 @@ button.generation-composer-check[aria-pressed="true"] {
   .recipe-card .cook-btn,
   .recipe-card button,
   .planner-feedback,
+  .recipe-card .recipe-scale,
   .recipe-card .recipe-checks,
   .recipe-card .elevation-highlights,
   .recipe-card .recipe-image,

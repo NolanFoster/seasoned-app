@@ -8,7 +8,7 @@ const KITCHEN_PHRASES = [
   'Plating up…',
 ]
 
-export default function GeneratingCard({ dishName }) {
+export default function GeneratingCard({ dishName, onCancel }) {
   const [phraseIndex, setPhraseIndex] = useState(0)
 
   useEffect(() => {
@@ -32,6 +32,9 @@ export default function GeneratingCard({ dishName }) {
         {KITCHEN_PHRASES[phraseIndex]}
       </p>
       <p className="generating-hint">AI recipes take about 15 seconds</p>
+      {onCancel && (
+        <button type="button" className="generating-cancel" onClick={onCancel}>Cancel</button>
+      )}
     </div>
   )
 }

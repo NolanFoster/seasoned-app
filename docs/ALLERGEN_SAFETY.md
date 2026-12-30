@@ -62,7 +62,12 @@ positive safety clearance.
 
 When a hard-allergen warning is active, the same notice is shown on the recipe
 card and at cooking-mode entry. A recipe with an unresolved failed check cannot
-be added to the meal planner. Clipped recipes are annotated for the current
+be added to the meal planner. When the only open question is an opaque
+ingredient, the cook can resolve it by confirming they checked the label for
+their saved allergens. That confirmation lasts while the recipe is open and is
+asked for again if the recipe or the saved allergens change. A detected
+allergen, missing ingredient data, or an unmapped custom allergen cannot be
+confirmed away. Clipped recipes are annotated for the current
 profile and remain explicitly subject to label and cross-contact verification;
 clipping does not turn a graph result into a medical or product-level guarantee.
 

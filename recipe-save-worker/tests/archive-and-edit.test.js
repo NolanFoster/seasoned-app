@@ -68,7 +68,9 @@ describe('recipe archive, restore and edit', () => {
     const operations = new Map();
     const state = {
       id: { toString: () => 'do-test' },
-      storage: { get: async (key) => operations.get(key), put: async (key, value) => { operations.set(key, value); } },
+      storage: { get: async (key) => operations.get(key), put: async (key, value) => { operations.set(key, value); },
+        list: async ({ prefix }) => new Map([...operations].filter(([key]) => key.startsWith(prefix)))
+      },
       blockConcurrencyWhile: async (fn) => fn()
     };
     env = {
@@ -90,6 +92,78 @@ describe('recipe archive, restore and edit', () => {
     env.RECIPE_SAVER = { idFromName: vi.fn(() => 'do'), get: vi.fn(() => ({ fetch: (request) => saver.fetch(request) })) };
     alice = await userToken('alice');
     bob = await userToken('bob');
+  });
+
+  describe('my recipes', () => {
+    const mine = async (token, query = '', headers) => json(await call(`/api/my-recipes${query}`, { method: 'GET', token, headers }));
+    const ids = (result) => result.body.recipes.map((recipe) => recipe.id);
+
+    it('lists only what the signed-in user saved, newest first, without private fields', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        await saveAs(alice, 'https://example.com/first');
+        vi.advanceTimersByTime(1000);
+        await saveAs(alice, 'https://example.com/second');
+        await saveAs(bob, 'https://example.com/bobs');
+      } finally {
+        vi.useRealTimers();
+      }
+
+      const result = await mine(alice);
+      expect(result.status).toBe(200);
+      expect(ids(result)).toEqual(['id-second', 'id-first']);
+      expect(result.body.nextOffset).toBeNull();
+      expect(result.body.recipes[0].title).toBe('Classic Sloppy Joe');
+      expect(result.body.recipes[0].ownerId).toBeUndefined();
+    });
+
+    it('lists a recipe someone else had already saved', async () => {
+      await saveAs(alice, 'https://example.com/shared');
+      expect((await saveAs(bob, 'https://example.com/shared')).body.success).toBe(false);
+
+      expect(ids(await mine(bob))).toEqual(['id-shared']);
+      expect(stored('id-shared').ownerId).toBe('alice');
+    });
+
+    it('hides archived and deleted recipes, and shows restored ones again', async () => {
+      await saveAs(alice, 'https://example.com/kept');
+      await saveAs(alice, 'https://example.com/gone');
+      kv.delete('id-gone');
+      await call('/recipe/archive', { token: alice, body: { recipeId: 'id-kept' } });
+      expect(ids(await mine(alice))).toEqual([]);
+
+      await call('/recipe/restore', { token: alice, body: { recipeId: 'id-kept' } });
+      expect(ids(await mine(alice))).toEqual(['id-kept']);
+    });
+
+    it('pages through the list', async () => {
+      for (const name of ['a', 'b', 'c']) await saveAs(alice, `https://example.com/${name}`);
+
+      const first = await mine(alice, '?limit=2');
+      const second = await mine(alice, `?limit=2&offset=${first.body.nextOffset}`);
+      expect(first.body.nextOffset).toBe(2);
+      expect(second.body.nextOffset).toBeNull();
+      expect([...ids(first), ...ids(second)].sort()).toEqual(['id-a', 'id-b', 'id-c']);
+    });
+
+    it('requires sign-in and never trusts a client-supplied identity', async () => {
+      await saveAs(alice, 'https://example.com/private');
+      const spoof = { 'X-Seasoned-User': 'alice' };
+
+      expect((await mine(undefined, '', spoof)).status).toBe(401);
+      expect((await json(await call('/recipe/mine', { method: 'GET', headers: spoof }))).status).toBe(401);
+      expect(ids(await mine(bob, '', spoof))).toEqual([]);
+    });
+
+    it('still saves the recipe when the list entry cannot be written', async () => {
+      const put = saver.state.storage.put;
+      saver.state.storage.put = async (key, value) => {
+        if (key.startsWith('saved:')) throw new Error('storage down');
+        return put(key, value);
+      };
+      expect((await saveAs(alice, 'https://example.com/resilient')).body.success).toBe(true);
+      expect(kv.has('id-resilient')).toBe(true);
+    });
   });
 
   describe('ownership', () => {

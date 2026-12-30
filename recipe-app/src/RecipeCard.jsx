@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect, useId } from 'react'
 import { createPortal } from 'react-dom'
 import CookingNavigator from './CookingNavigator.jsx'
 import { useFlag } from './flaggly.js'
-import RecipeCardDisplay, { parseDuration } from './RecipeCardDisplay.jsx'
+import RecipeCardDisplay, { canConfirmAllergenLabels, parseDuration } from './RecipeCardDisplay.jsx'
 import DaySelector from './DaySelector.jsx'
 import { useMealPlan } from './MealPlanContext.jsx'
 import usePairedSides from './usePairedSides.js'
@@ -43,6 +43,9 @@ export default function RecipeCard({
   onDepletePantry,
   onProposePantry,
   onRegenerateImage,
+  // Pass both to let the host own cooking mode (it is part of the URL).
+  cooking = false,
+  onCookingChange,
 }) {
   const elevateRecipeEnabled = useFlag('elevate-recipe')
   const recipeAdaptEnabled = useFlag('recipe-adapt')
@@ -54,7 +57,10 @@ export default function RecipeCard({
   const aiPairingsEnabled = useFlag('complete-meal-ai-pairings')
   const pairings = usePairedSides(recipe, completeMealEnabled && aiPairingsEnabled)
   const [shareCopied, setShareCopied] = useState(false)
-  const [isCooking, setIsCooking] = useState(false)
+  const [localCooking, setLocalCooking] = useState(false)
+  const setIsCooking = onCookingChange || setLocalCooking
+  // The label check the cook confirmed, as a key naming exactly what was checked.
+  const [confirmedLabelCheck, setConfirmedLabelCheck] = useState(null)
   const [multiCookRecipes, setMultiCookRecipes] = useState(null)
   const [viewingSideRecipe, setViewingSideRecipe] = useState(null)
   const [cookBlocked, setCookBlocked] = useState(false)
@@ -81,23 +87,36 @@ export default function RecipeCard({
   const wakeLockTimerRef = useRef(null)
   const menuContainerRef = useRef(null)
   const menuTriggerRef = useRef(null)
+  const labelCheckRef = useRef(null)
   const menuIdPrefix = useId()
 
   const mealPlanContext = useMealPlan()
   const hardAllergens = recipe?.appliedConstraints?.hardAllergens
     || recipe?.appliedConstraints?.hard_allergens
     || []
+  // Opaque ingredients such as stock can be cleared by reading the label. A
+  // detected allergen cannot, and changing the recipe, its uncertain
+  // ingredients, or the saved allergens asks again.
+  const canConfirmLabels = canConfirmAllergenLabels(recipe?.allergenSummary, hardAllergens)
+  const labelCheckKey = canConfirmLabels
+    ? JSON.stringify([recipe.id, recipe.allergenSummary.may_contain_uncertain, hardAllergens])
+    : null
+  const labelsConfirmed = canConfirmLabels && confirmedLabelCheck === labelCheckKey
   const hasUnresolvedAllergenConflict = hardAllergens.length > 0
     && recipe?.allergenSummary
     && recipe.allergenSummary.safe === false
+    && !labelsConfirmed
   // A blocked or template-gated technique cannot be cooked from these
   // instructions, so it cannot be planned as a meal either.
   const processCookGate = recipe?.processSafetySummary?.cook_gate || 'allow'
   const hasBlockedProcessHazard = processCookGate === 'block'
+  // A cooking URL must not open instructions the safety check blocks.
+  const isCooking = onCookingChange ? cooking && !hasBlockedProcessHazard : localCooking
+  const needsLabelCheck = canConfirmLabels && !labelsConfirmed
   const allergenUncertaintyLevel = recipe?.uncertaintySummary?.dimensions?.allergen_coverage?.level
   const processUncertaintyLevel = recipe?.uncertaintySummary?.dimensions?.process_safety?.level
   const uncertainSafety = uncertaintyGuardsEnabled
-    && [allergenUncertaintyLevel, processUncertaintyLevel].some((level) => ['low', 'abstain'].includes(level))
+    && [labelsConfirmed ? 'high' : allergenUncertaintyLevel, processUncertaintyLevel].some((level) => ['low', 'abstain'].includes(level))
   const canAddToPlanner = Boolean(
     mealPlannerEnabled
       && mealPlanContext
@@ -106,6 +125,11 @@ export default function RecipeCard({
       && !hasUnresolvedAllergenConflict
       && !hasBlockedProcessHazard
       && !uncertainSafety
+  )
+
+  // Only the label check stands in the way: offer it instead of a dead button.
+  const canCheckLabelsToPlan = Boolean(
+    needsLabelCheck && mealPlannerEnabled && mealPlanContext && recipe?.id && recipe?.name && !hasBlockedProcessHazard
   )
 
   // Both actions address a recipe by id in a backing store, so they only make
@@ -278,6 +302,16 @@ export default function RecipeCard({
     plannerFeedbackTimerRef.current = setTimeout(() => setPlannerFeedback(null), 2500)
   }
 
+  function showLabelCheck() {
+    closeMenu()
+    const button = labelCheckRef.current
+    button?.scrollIntoView?.({ block: 'center' })
+    button?.focus()
+    setPlannerFeedback('label-check')
+    clearTimeout(plannerFeedbackTimerRef.current)
+    plannerFeedbackTimerRef.current = setTimeout(() => setPlannerFeedback(null), 4000)
+  }
+
   function closeMenu({ restoreFocus = false } = {}) {
     setMenuOpen(false)
     if (restoreFocus) menuTriggerRef.current?.focus()
@@ -376,11 +410,20 @@ export default function RecipeCard({
               type="button"
               className="action-menu-item"
               role="menuitem"
-              onClick={() => { closeMenu({ restoreFocus: true }); setShowDaySelector(true) }}
-              disabled={!canAddToPlanner}
+              onClick={() => {
+                if (canCheckLabelsToPlan) {
+                  showLabelCheck()
+                  return
+                }
+                closeMenu({ restoreFocus: true })
+                setShowDaySelector(true)
+              }}
+              disabled={!canAddToPlanner && !canCheckLabelsToPlan}
               title={
                 canAddToPlanner
                   ? 'Add to meal planner'
+                  : canCheckLabelsToPlan
+                    ? 'Check the ingredient labels first'
                   : hasUnresolvedAllergenConflict
                     ? 'Resolve the allergen warning before adding to the planner'
                     : hasBlockedProcessHazard
@@ -707,6 +750,8 @@ export default function RecipeCard({
               </svg>
               <span>Added to planner</span>
             </>
+          ) : plannerFeedback === 'label-check' ? (
+            <span>Check the ingredient label, then add it to the planner</span>
           ) : plannerFeedback === 'blocked' ? (
             <>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" width="16" height="16" aria-hidden="true">
@@ -778,6 +823,9 @@ export default function RecipeCard({
 
       <RecipeCardDisplay
         recipe={displayRecipe}
+        labelsConfirmed={labelsConfirmed}
+        onLabelsConfirmedChange={(confirmed) => setConfirmedLabelCheck(confirmed ? labelCheckKey : null)}
+        labelCheckRef={labelCheckRef}
         onCookClick={handleCookClick}
         onRevertElevation={onRevertElevation}
         primaryActions={primaryActions}
