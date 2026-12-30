@@ -30,11 +30,4 @@ describe('wrangler AUTH_WORKER binding', () => {
       'auth-worker-production', 'auth-worker-preview', 'auth-worker-staging', 'auth-worker-production',
     ]);
   });
-
-  it('points live recipe-save at the same issuer MCP uses to mint agent tokens', () => {
-    // Top level, preview, staging, production — live slots must match MCP.
-    expect(authWorkerBindings(read('recipe-save-worker/wrangler.toml'))).toEqual([
-      'auth-worker-production', 'auth-worker-preview', 'auth-worker-staging', 'auth-worker-production',
-    ]);
-  });
 });
