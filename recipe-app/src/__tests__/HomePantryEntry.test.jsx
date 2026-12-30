@@ -33,8 +33,10 @@ jest.mock('../usePantry.js', () => ({
   }),
 }));
 
+const mockFlags = {};
+
 jest.mock('../flaggly.js', () => ({
-  useFlag: () => true,
+  useFlag: (name) => (name in mockFlags ? mockFlags[name] : true),
   flaggly: {},
   syncFlagglyUser: jest.fn(),
 }));
@@ -60,6 +62,7 @@ describe('Home screen pantry entry', () => {
     localStorage.clear();
     global.fetch.mockClear();
     mockPantryState.available = true;
+    for (const key of Object.keys(mockFlags)) delete mockFlags[key];
     mockPantryState.items = [
       { id: 1, name: 'chickpeas', quantity: 2, unit: 'cans', location: 'pantry' },
       { id: 2, name: 'oats', quantity: 1, unit: 'kg', location: 'pantry' },
@@ -82,6 +85,14 @@ describe('Home screen pantry entry', () => {
     mockPantryState.items = [];
     renderApp();
     expect(screen.getByRole('button', { name: 'My pantry, 0 items' })).toBeInTheDocument();
+  });
+
+  test('falls back to a plain label when pantry planning is off', () => {
+    mockFlags['pantry-planner'] = false;
+    renderApp();
+    const entry = screen.getByRole('button', { name: 'My pantry' });
+    expect(entry).toHaveClass('pantry-home-entry');
+    expect(screen.queryByRole('button', { name: /items?$/ })).not.toBeInTheDocument();
   });
 
   test('shows a top-right pantry button with the usable item count in its accessible name', () => {
