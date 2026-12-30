@@ -15,5 +15,12 @@ export interface Env {
   MCP_INTERNAL_TOKEN?: string;
   /** Canonical MCP resource URL advertised in RFC 9728 metadata. */
   MCP_RESOURCE_URL?: string;
+  /**
+   * Public base URL of recipe-view-worker (no trailing slash), used to build
+   * human-openable share links like `${RECIPE_VIEW_BASE_URL}/recipe/:id`.
+   * Production uses https://recipe.seasonedapp.com; preview/staging must point
+   * at their own view worker, not production.
+   */
+  RECIPE_VIEW_BASE_URL?: string;
   ENVIRONMENT?: string;
 }

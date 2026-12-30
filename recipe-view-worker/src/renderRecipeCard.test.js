@@ -130,6 +130,24 @@ describe('renderRecipeCard', () => {
     expect(html).not.toContain('source-link');
   });
 
+  it('should hide seasoned.app storage identifiers and mcp_agent source links', () => {
+    const mcp = renderRecipeCard({
+      name: 'Agent recipe',
+      source: 'mcp_agent',
+      source_url: 'https://seasoned.app/mcp/agent-recipe-abc123',
+    });
+    expect(mcp).not.toContain('source-link');
+    expect(mcp).not.toContain('https://seasoned.app/mcp/agent-recipe-abc123');
+    expect(mcp).toContain('From agent');
+
+    const orphanIdentifier = renderRecipeCard({
+      name: 'Odd source',
+      source: 'clipped',
+      source_url: 'https://seasoned.app/mcp/odd-abc',
+    });
+    expect(orphanIdentifier).not.toContain('source-link');
+  });
+
   it('should show source link for clipped recipes', () => {
     const html = renderRecipeCard({
       name: 'Clipped',
@@ -138,6 +156,12 @@ describe('renderRecipeCard', () => {
     });
     expect(html).toContain('source-link');
     expect(html).toContain('https://example.com/original');
+  });
+
+  it('should include an accessible share control', () => {
+    const html = renderRecipeCard({ name: 'Shareable' });
+    expect(html).toContain('id="share-btn"');
+    expect(html).toContain('aria-label="Share recipe"');
   });
 });
 

@@ -126,6 +126,28 @@ describe('Recipe View Worker', () => {
       expect(html).toContain('Recipe not found');
     });
 
+    it('should return 404 when recipe is archived', async () => {
+      const mockRecipeId = 'archived-recipe';
+      global.fetch.mockResolvedValueOnce(
+        new Response(JSON.stringify({
+          id: mockRecipeId,
+          title: 'Hidden Soup',
+          archivedAt: '2026-02-01T00:00:00.000Z',
+          ingredients: ['water'],
+          instructions: ['Boil.'],
+        }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        })
+      );
+
+      const response = await worker.fetch(new Request(`https://test.com/recipe/${mockRecipeId}`), mockEnv);
+      expect(response.status).toBe(404);
+      const html = await response.text();
+      expect(html).toContain('Recipe archived');
+      expect(html).not.toContain('Hidden Soup');
+    });
+
     it('should handle recipe data wrapped in data property', async () => {
       const mockRecipeId = 'test-recipe-456';
       const mockRecipe = {

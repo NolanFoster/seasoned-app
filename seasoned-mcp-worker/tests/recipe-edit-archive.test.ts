@@ -258,12 +258,56 @@ describe('recipe_get', () => {
     const read = await callTool(live, 'recipe_get', { id: 'r1' });
     expect(read.data.version).toBe(3);
     expect(read.data.archived).toBeUndefined();
+    expect(read.data.share_url).toBe('https://recipe.example.test/recipe/r1');
     expect(read.summary).toBe('Classic Sloppy Joe: 1 ingredient(s), 1 step(s).');
 
     const gone = await connect(makeEnv({ RECIPE_SAVE: recipeService({}, ARCHIVED).binding }));
     const archived = await callTool(gone, 'recipe_get', { id: 'r1' });
     expect(archived.data).toMatchObject({ archived: true, archived_at: '2026-02-01T00:00:00.000Z' });
+    expect(archived.data.share_url).toBeUndefined();
     expect(archived.summary).toContain('archived');
+  });
+});
+
+describe('recipe_share_link', () => {
+  it('returns a human-openable view URL and refuses archived or missing recipes', async () => {
+    const live = await connect(makeEnv({ RECIPE_SAVE: recipeService().binding }));
+    const shared = await callTool(live, 'recipe_share_link', { id: 'r1' });
+    expect(shared.isError).toBe(false);
+    expect(shared.data).toMatchObject({
+      recipe_id: 'r1',
+      name: 'Classic Sloppy Joe',
+      share_url: 'https://recipe.example.test/recipe/r1',
+      human_in_the_loop: true,
+    });
+    expect(shared.summary).toContain('Give this link to the user');
+    expect(shared.data.guidance).toContain('seasoned.app/mcp');
+
+    const archived = await callTool(
+      await connect(makeEnv({ RECIPE_SAVE: recipeService({}, ARCHIVED).binding })),
+      'recipe_share_link',
+      { id: 'r1' },
+    );
+    expect(archived.isError).toBe(true);
+    expect(archived.data.error.code).toBe('conflict');
+    expect(archived.summary).toContain('archived');
+
+    const missing = await callTool(live, 'recipe_share_link', { id: 'missing' });
+    expect(missing.isError).toBe(true);
+    expect(missing.data.error.code).toBe('not_found');
+
+    const unconfigured = await callTool(
+      await connect(makeEnv({ RECIPE_SAVE: recipeService().binding, RECIPE_VIEW_BASE_URL: undefined })),
+      'recipe_share_link',
+      { id: 'r1' },
+    );
+    expect(unconfigured.isError).toBe(true);
+    expect(unconfigured.data.error.code).toBe('unavailable');
+  });
+
+  it('is available with recipes:read alone', async () => {
+    expect(isToolAllowed('recipe_share_link', ['recipes:read'])).toBe(true);
+    expect(isToolAllowed('recipe_share_link', ['recipes:write'])).toBe(false);
   });
 });
 
@@ -293,6 +337,7 @@ describe('permissions', () => {
   it('hides the write tools from an OAuth client that only granted read access', async () => {
     const names = await toolsFor(['recipes:read']);
     expect(names).toContain('recipe_get');
+    expect(names).toContain('recipe_share_link');
     for (const hidden of ['recipe_update', 'recipe_archive', 'recipe_restore']) expect(names).not.toContain(hidden);
   });
 

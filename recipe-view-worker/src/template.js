@@ -62,6 +62,69 @@ export function generateRecipeHTML(recipe) {
   </div>
   
   <script>
+    // Share / copy — human action on this page; agents only hand out the URL.
+    (function() {
+      var btn = document.getElementById('share-btn');
+      if (!btn) return;
+      var status = document.createElement('span');
+      status.className = 'share-status';
+      status.setAttribute('role', 'status');
+      status.setAttribute('aria-live', 'polite');
+      btn.insertAdjacentElement('afterend', status);
+
+      function announce(message) {
+        status.textContent = message;
+        window.setTimeout(function() {
+          if (status.textContent === message) status.textContent = '';
+        }, 2000);
+      }
+
+      function copyLink(url) {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          return navigator.clipboard.writeText(url).then(function() {
+            announce('Link copied');
+          });
+        }
+        return new Promise(function(resolve, reject) {
+          try {
+            var input = document.createElement('textarea');
+            input.value = url;
+            input.setAttribute('readonly', '');
+            input.style.position = 'fixed';
+            input.style.left = '-9999px';
+            document.body.appendChild(input);
+            input.select();
+            var ok = document.execCommand('copy');
+            document.body.removeChild(input);
+            if (ok) {
+              announce('Link copied');
+              resolve();
+            } else {
+              reject(new Error('copy failed'));
+            }
+          } catch (err) {
+            reject(err);
+          }
+        });
+      }
+
+      btn.addEventListener('click', function() {
+        var url = window.location.href;
+        var title = ${JSON.stringify(name)};
+        if (navigator.share) {
+          navigator.share({ title: title, url: url }).catch(function() {
+            copyLink(url).catch(function() {
+              announce('Could not copy link');
+            });
+          });
+          return;
+        }
+        copyLink(url).catch(function() {
+          announce('Could not copy link');
+        });
+      });
+    })();
+
     // Wake Lock
     (function() {
       var btn = document.getElementById('wake-lock-btn');
@@ -798,23 +861,48 @@ function generateStyles() {
       box-shadow: 0 0 12px rgba(255, 200, 0, 0.4);
     }
 
-    /* ── Cook Button ── */
+    /* ── Share / Cook ── */
+    .share-btn,
     .cook-btn {
-      display: flex;
+      display: inline-flex;
       align-items: center;
       gap: 6px;
+      margin-left: auto;
       padding: 7px 14px;
-      background: rgba(91,184,122,0.12);
-      border: 1px solid rgba(91,184,122,0.3);
       border-radius: var(--radius-sm);
-      color: #5bb87a;
       font-size: 0.875rem;
       font-weight: 600;
       cursor: pointer;
       transition: background 0.15s;
     }
-    .cook-btn:hover {
+    .share-btn {
+      background: rgba(122, 162, 200, 0.12);
+      border: 1px solid rgba(122, 162, 200, 0.35);
+      color: #7aa2c8;
+    }
+    .share-btn:hover,
+    .share-btn:focus-visible {
+      background: rgba(122, 162, 200, 0.22);
+      outline: none;
+    }
+    .share-btn + .cook-btn {
+      margin-left: 0;
+    }
+    .share-status {
+      align-self: center;
+      font-size: 0.8rem;
+      color: var(--text-muted);
+      min-width: 4.5rem;
+    }
+    .cook-btn {
+      background: rgba(91,184,122,0.12);
+      border: 1px solid rgba(91,184,122,0.3);
+      color: #5bb87a;
+    }
+    .cook-btn:hover,
+    .cook-btn:focus-visible {
       background: rgba(91,184,122,0.22);
+      outline: none;
     }
 
     /* ── CookingNavigator ── */

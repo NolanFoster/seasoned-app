@@ -182,6 +182,21 @@ describe('generateRecipeHTML', () => {
     expect(html).not.toContain('https://seasoned.app/ai/ai-1773098213967');
   });
 
+  it('should not show seasoned.app/mcp storage identifiers as source links', () => {
+    const recipe = {
+      name: 'MCP Recipe',
+      source: 'mcp_agent',
+      source_url: 'https://seasoned.app/mcp/mcp-recipe-abc123'
+    };
+
+    const html = generateRecipeHTML(recipe);
+
+    expect(html).not.toContain('class="source-link"');
+    expect(html).not.toContain('https://seasoned.app/mcp/mcp-recipe-abc123');
+    expect(html).toContain('id="share-btn"');
+    expect(html).toContain('navigator.share');
+  });
+
   it('should show source link for clipped recipes', () => {
     const recipe = {
       name: 'Clipped Recipe',
@@ -193,6 +208,7 @@ describe('generateRecipeHTML', () => {
 
     expect(html).toContain('class="source-link"');
     expect(html).toContain('https://example.com/original-recipe');
+    expect(html).toContain('id="share-btn"');
   });
 
   it('should generate valid HTML structure', () => {

@@ -21,10 +21,14 @@ Returns a full HTML page for the specified recipe ID.
 **Parameters:**
 - `id` - The recipe ID to display
 
-**Example:**
+**Example (production):**
 ```
-https://recipe-view-worker.recipesage2.workers.dev/recipe/abc123def456
+https://recipe.seasonedapp.com/recipe/abc123def456
 ```
+
+Production is the custom domain on this worker (`recipe.seasonedapp.com`), matching
+`recipe-app`'s `VITE_RECIPE_VIEW_URL`. Preview/staging use the matching
+`preview-recipe-view-worker` / `staging-recipe-view-worker` workers.dev hosts.
 
 ## Development
 

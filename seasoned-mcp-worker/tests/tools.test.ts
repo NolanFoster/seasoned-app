@@ -1094,9 +1094,19 @@ describe('recipe tools', () => {
 
     const first = await callTool(client, 'recipe_save', args);
     expect(first.isError).toBe(false);
-    expect(first.data).toMatchObject({ recipe_id: 'saved-id-1', already_saved: false, name: 'Weeknight Miso Udon', feedback_recorded: true });
+    expect(first.data).toMatchObject({
+      recipe_id: 'saved-id-1',
+      already_saved: false,
+      name: 'Weeknight Miso Udon',
+      feedback_recorded: true,
+      share_url: 'https://recipe.example.test/recipe/saved-id-1',
+    });
+    expect(first.data.url).toMatch(/^https:\/\/seasoned\.app\/mcp\//);
+    expect(first.summary).toContain('Give this link to the user');
     expect(recipeSave.calls[0].authorization).toMatch(/^Bearer /);
     expect((recipeSave.calls[0].body as any).options).toEqual({ overwrite: false });
+    // Storage identifier stays seasoned.app for id stability; agents must not open it.
+    expect((recipeSave.calls[0].body as any).recipe.url).toMatch(/^https:\/\/seasoned\.app\/mcp\//);
     expect(gen.calls).toHaveLength(1);
     expect(gen.calls[0]).toMatchObject({
       path: '/feedback',
