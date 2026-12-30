@@ -1,8 +1,13 @@
 // Authentication helpers for recipe-save-worker write routes.
 // Accepts either:
-//   1. A Seasoned JWT (HS256 signed with JWT_SECRET by auth-worker) in Authorization: Bearer <token>
-//      (if carrying an `act` agent claim, requires the `recipes:write` scope), OR
-//   2. A shared internal service token (INTERNAL_API_TOKEN) in X-Internal-Auth (used by clipper).
+//   1. A Seasoned JWT in Authorization: Bearer <token>, verified by the bound
+//      AUTH_WORKER (/auth/validate) whenever that binding is present. Local
+//      JWT_SECRET is only a fallback for environments without AUTH_WORKER
+//      (tests/dev). Preferring the binding avoids rejecting tokens signed by
+//      auth-worker when a stale local secret is set. Agent tokens carrying
+//      `act` still require the `recipes:write` scope. OR
+//   2. A shared internal service token (INTERNAL_API_TOKEN) in X-Internal-Auth
+//      (used by clipper).
 
 export const JWT_ISSUER = 'auth-worker.nolanfoster.workers.dev';
 export const JWT_AUDIENCE = 'seasoned-app';
@@ -38,6 +43,16 @@ function decodeJsonSegment(segment) {
   }
 }
 
+function claimsFromToken(token) {
+  const parts = typeof token === 'string' ? token.split('.') : [];
+  const payload = parts.length === 3 ? decodeJsonSegment(parts[1]) : null;
+  const scopes = typeof payload?.scope === 'string'
+    ? payload.scope.split(/\s+/).filter(Boolean)
+    : [];
+  const actor = typeof payload?.act?.sub === 'string' && payload.act.sub ? payload.act.sub : null;
+  return { scopes, actor };
+}
+
 export async function verifySeasonedJwt(token, secret, nowSeconds = Math.floor(Date.now() / 1000)) {
   if (!token || !secret || typeof token !== 'string' || token.length > 4096) return null;
   const parts = token.split('.');
@@ -71,10 +86,7 @@ export async function verifySeasonedJwt(token, secret, nowSeconds = Math.floor(D
   if (typeof payload.exp !== 'number' || payload.exp <= nowSeconds) return null;
   if (typeof payload.nbf === 'number' && payload.nbf > nowSeconds) return null;
 
-  const scopes = typeof payload.scope === 'string'
-    ? payload.scope.split(/\s+/).filter(Boolean)
-    : [];
-  const actor = typeof payload.act?.sub === 'string' && payload.act.sub ? payload.act.sub : null;
+  const { scopes, actor } = claimsFromToken(token);
 
   return {
     userId: payload.sub,
@@ -83,9 +95,14 @@ export async function verifySeasonedJwt(token, secret, nowSeconds = Math.floor(D
   };
 }
 
-async function verifyViaAuthWorker(token, authWorker) {
+/**
+ * Ask the bound auth-worker to validate a Bearer token.
+ * Distinguishes rejected tokens from auth-worker outages so callers can return
+ * 401 vs retryable 503 without logging the token.
+ */
+export async function verifyViaAuthWorker(token, authWorker) {
   if (!token || typeof token !== 'string' || token.length > 4096 || typeof authWorker?.fetch !== 'function') {
-    return null;
+    return { outcome: 'rejected', reason: 'token_rejected' };
   }
   try {
     const res = await authWorker.fetch(new Request('https://auth-worker.internal/auth/validate', {
@@ -93,31 +110,57 @@ async function verifyViaAuthWorker(token, authWorker) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ token }),
     }));
-    if (!res.ok) return null;
-    const body = await res.json().catch(() => null);
-    if (!body?.valid || !body?.user?.id) return null;
+    if ([400, 401, 403].includes(res.status)) {
+      return { outcome: 'rejected', reason: 'token_rejected', status: res.status };
+    }
+    const body = res.ok ? await res.json().catch(() => null) : null;
+    if (body?.valid === false) {
+      return { outcome: 'rejected', reason: 'token_rejected', status: res.status };
+    }
+    // Only an explicit verdict is a rejection; any other reply is a service fault.
+    if (body?.valid !== true || !body.user?.id) {
+      return { outcome: 'unavailable', reason: 'auth_worker_unavailable', status: res.status };
+    }
 
-    // Signature was cryptographically verified by auth-worker; read optional act/scope claims.
-    const parts = token.split('.');
-    const payload = parts.length === 3 ? decodeJsonSegment(parts[1]) : null;
-    const scopes = typeof payload?.scope === 'string'
-      ? payload.scope.split(/\s+/).filter(Boolean)
-      : [];
-    const actor = typeof payload?.act?.sub === 'string' && payload.act.sub ? payload.act.sub : null;
-
+    const { scopes, actor } = claimsFromToken(token);
     return {
+      outcome: 'ok',
+      reason: 'auth_worker',
       userId: String(body.user.id),
       actor,
       scopes,
     };
   } catch {
-    return null;
+    return { outcome: 'unavailable', reason: 'auth_worker_unavailable' };
   }
+}
+
+function unauthorized(reason = 'token_rejected') {
+  return {
+    ok: false,
+    status: 401,
+    reason,
+    body: { error: 'Invalid or expired authentication token', code: reason },
+  };
+}
+
+function authUnavailable(reason, upstreamStatus) {
+  return {
+    ok: false,
+    status: 503,
+    reason,
+    upstreamStatus,
+    body: {
+      error: 'Authentication service is temporarily unavailable. Retry shortly.',
+      code: reason,
+    },
+  };
 }
 
 /**
  * Authorize a write request on recipe-save-worker.
- * Returns `{ ok: true, mode, userId?, actor? }` or `{ ok: false, status, body }`.
+ * Returns `{ ok: true, mode, userId?, actor?, reason? }` or
+ * `{ ok: false, status, reason, body }`.
  */
 export async function authorizeWriteRequest(request, env) {
   const hasJwtSecret = typeof env?.JWT_SECRET === 'string' && env.JWT_SECRET.length > 0;
@@ -126,37 +169,49 @@ export async function authorizeWriteRequest(request, env) {
 
   if (!hasJwtSecret && !hasAuthWorker && !hasInternalToken) {
     if (env?.ENVIRONMENT === 'test') {
-      return { ok: true, mode: 'test-bypass' };
+      return { ok: true, mode: 'test-bypass', reason: 'test_bypass' };
     }
     return {
       ok: false,
       status: 503,
-      body: { error: 'Authentication is not configured on this deployment' },
+      reason: 'auth_unconfigured',
+      body: { error: 'Authentication is not configured on this deployment', code: 'auth_unconfigured' },
     };
   }
 
   const internalHeader = request.headers.get('X-Internal-Auth') || '';
   if (hasInternalToken && internalHeader && timingSafeEqual(internalHeader, env.INTERNAL_API_TOKEN)) {
-    return { ok: true, mode: 'internal' };
+    return { ok: true, mode: 'internal', reason: 'internal_token' };
   }
 
   const authHeader = request.headers.get('Authorization') || '';
-  if ((hasJwtSecret || hasAuthWorker) && authHeader.startsWith('Bearer ')) {
+  if ((hasAuthWorker || hasJwtSecret) && authHeader.startsWith('Bearer ')) {
     const token = authHeader.slice('Bearer '.length).trim();
-    const verified = hasJwtSecret
-      ? await verifySeasonedJwt(token, env.JWT_SECRET)
-      : await verifyViaAuthWorker(token, env.AUTH_WORKER);
-    if (!verified) {
-      return {
-        ok: false,
-        status: 401,
-        body: { error: 'Invalid or expired authentication token' },
-      };
+
+    // Bound AUTH_WORKER is the authority whenever present, even if a local
+    // JWT_SECRET is also set (that secret may be stale relative to the issuer).
+    let verified = null;
+    if (hasAuthWorker) {
+      const result = await verifyViaAuthWorker(token, env.AUTH_WORKER);
+      if (result.outcome === 'unavailable') {
+        return authUnavailable(result.reason, result.status);
+      }
+      if (result.outcome !== 'ok') {
+        return unauthorized(result.reason || 'token_rejected');
+      }
+      verified = result;
+    } else {
+      verified = await verifySeasonedJwt(token, env.JWT_SECRET);
+      if (!verified) {
+        return unauthorized('token_rejected');
+      }
     }
+
     if (verified.actor && !verified.scopes.includes(REQUIRED_WRITE_SCOPE)) {
       return {
         ok: false,
         status: 403,
+        reason: 'forbidden_scope',
         body: {
           error: `Missing required scope: ${REQUIRED_WRITE_SCOPE}`,
           code: 'forbidden_scope',
@@ -164,12 +219,19 @@ export async function authorizeWriteRequest(request, env) {
         },
       };
     }
-    return { ok: true, mode: 'jwt', userId: verified.userId, actor: verified.actor };
+    return {
+      ok: true,
+      mode: 'jwt',
+      reason: hasAuthWorker ? 'auth_worker' : 'local_jwt',
+      userId: verified.userId,
+      actor: verified.actor,
+    };
   }
 
   return {
     ok: false,
     status: 401,
-    body: { error: 'Authentication required' },
+    reason: 'authentication_required',
+    body: { error: 'Authentication required', code: 'authentication_required' },
   };
 }
