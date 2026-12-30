@@ -5,9 +5,11 @@ compatibility_date = "2024-01-01"
 # Worker configuration
 workers_dev = true
 
-# Bind the Workers Builds auth-worker script (same as seasoned-mcp-worker).
+# Bind the same auth script that seasoned-mcp-worker uses to mint agent tokens
+# (auth-worker-production). Validating against a different script rejects every
+# write when JWT secrets diverge.
 services = [
-  { binding = "AUTH_WORKER", service = "auth-worker" }
+  { binding = "AUTH_WORKER", service = "auth-worker-production" }
 ]
 
 # Environment variables
@@ -74,7 +76,7 @@ class_name = "RecipeSaver"
 [env.production]
 name = "recipe-save-worker"
 services = [
-  { binding = "AUTH_WORKER", service = "auth-worker" }
+  { binding = "AUTH_WORKER", service = "auth-worker-production" }
 ]
 [env.production.ai]
 binding = "AI"

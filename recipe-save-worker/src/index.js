@@ -1863,6 +1863,13 @@ export default {
         if (method !== 'GET') {
           auth = await authorizeWriteRequest(request, env);
           if (!auth.ok) {
+            log('warn', 'Write authorization failed', {
+              requestId,
+              path,
+              method,
+              status: auth.status,
+              reason: auth.reason || 'unknown',
+            });
             return new Response(JSON.stringify(auth.body), {
               status: auth.status,
               headers: {
@@ -1918,6 +1925,13 @@ export default {
       if (path === '/batch' && method === 'POST') {
         const auth = await authorizeWriteRequest(request, env);
         if (!auth.ok) {
+          log('warn', 'Write authorization failed', {
+            requestId,
+            path,
+            method,
+            status: auth.status,
+            reason: auth.reason || 'unknown',
+          });
           return new Response(JSON.stringify(auth.body), {
             status: auth.status,
             headers: {
