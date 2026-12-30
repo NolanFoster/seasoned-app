@@ -1,4 +1,4 @@
-import { formatIngredientLine, parseIngredientHeader, renderRecipeCard } from './renderRecipeCard.js';
+import { formatIngredientLine, isHttpUrl, parseIngredientHeader, renderRecipeCard } from './renderRecipeCard.js';
 
 // Generate the HTML template for the recipe page
 export function generateRecipeHTML(recipe) {
@@ -20,7 +20,8 @@ export function generateRecipeHTML(recipe) {
   const cookTime = normalised.cook_time;
   const ingredients = normalised.ingredients || [];
   const instructions = normalised.instructions || [];
-  const videoUrl = recipe.video_url || recipe.videoUrl || '';
+  const rawVideoUrl = recipe.video_url || recipe.videoUrl || '';
+  const videoUrl = isHttpUrl(rawVideoUrl) ? rawVideoUrl : '';
 
   // Compute total cook duration for wake lock auto-off
   const recipeDurationMins = parseDurationToMinutes(prepTime) + parseDurationToMinutes(cookTime);
@@ -110,9 +111,11 @@ export function generateRecipeHTML(recipe) {
 
       btn.addEventListener('click', function() {
         var url = window.location.href;
-        var title = ${JSON.stringify(name)};
+        var title = ${scriptJson(name)};
         if (navigator.share) {
-          navigator.share({ title: title, url: url }).catch(function() {
+          navigator.share({ title: title, url: url }).catch(function(err) {
+            // Closing the share sheet is a decision not to share, not a failure.
+            if (err && err.name === 'AbortError') return;
             copyLink(url).catch(function() {
               announce('Could not copy link');
             });
@@ -193,12 +196,12 @@ export function generateRecipeHTML(recipe) {
       var cookBtn = document.getElementById('cook-btn');
       if (!cookBtn) return;
 
-      var rawIngredients = ${JSON.stringify(
+      var rawIngredients = ${scriptJson(
         ingredients
           .filter(ing => ing != null && !parseIngredientHeader(ing))
           .map(ing => formatIngredientLine(ing))
       )};
-      var rawInstructions = ${JSON.stringify(
+      var rawInstructions = ${scriptJson(
         instructions.map(inst => typeof inst === 'string' ? inst : (inst.text || inst.name || String(inst)))
       )};
 
@@ -562,6 +565,15 @@ function parseDurationToMinutes(val) {
   return mins;
 }
 
+// JSON for an inline <script>. The HTML parser ends the script at "</script>"
+// even inside a string literal, so "<" must never appear in the output.
+function scriptJson(value) {
+  return JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
 // Server-side HTML escaping
 function escapeHtml(text) {
   if (!text) return '';
@@ -880,12 +892,15 @@ function generateStyles() {
       border: 1px solid rgba(122, 162, 200, 0.35);
       color: #7aa2c8;
     }
-    .share-btn:hover,
-    .share-btn:focus-visible {
+    .share-btn:hover {
       background: rgba(122, 162, 200, 0.22);
-      outline: none;
     }
-    .share-btn + .cook-btn {
+    .share-btn:focus-visible,
+    .cook-btn:focus-visible {
+      outline: 2px solid currentColor;
+      outline-offset: 2px;
+    }
+    .share-btn ~ .cook-btn {
       margin-left: 0;
     }
     .share-status {
@@ -899,10 +914,8 @@ function generateStyles() {
       border: 1px solid rgba(91,184,122,0.3);
       color: #5bb87a;
     }
-    .cook-btn:hover,
-    .cook-btn:focus-visible {
+    .cook-btn:hover {
       background: rgba(91,184,122,0.22);
-      outline: none;
     }
 
     /* ── CookingNavigator ── */

@@ -464,3 +464,61 @@ describe('generateRecipeHTML', () => {
     expect(html).toContain('<h4 class="recipe-ingredient-subheading">Toppings</h4>');
   });
 });
+
+describe('untrusted recipe text and links', () => {
+  const payload = '</script><script>globalThis.pwned = true</script>';
+
+  it.each([
+    ['name', { name: payload, instructions: ['Stir.'] }],
+    ['ingredient', { name: 'Soup', ingredients: [payload], instructions: ['Stir.'] }],
+    ['instruction', { name: 'Soup', instructions: [payload] }],
+  ])('cannot close the inline script from the %s', (_field, recipe) => {
+    const html = generateRecipeHTML(recipe);
+    expect(html).not.toContain(payload);
+    expect(html.match(/<\/script>/g)).toHaveLength(1);
+    const script = html.match(/<script>([\s\S]*)<\/script>/)[1];
+    expect(() => new vm.Script(script)).not.toThrow();
+    expect(script).toContain('\\u003c/script>');
+  });
+
+  it('drops source and video links that are not http(s)', () => {
+    const html = generateRecipeHTML({
+      name: 'Soup', source: 'clipped', source_url: 'javascript:alert(1)', video_url: 'javascript:alert(2)',
+    });
+    expect(html).not.toContain('javascript:alert');
+  });
+});
+
+describe('share button behavior', () => {
+  async function clickShare(navigator) {
+    const html = generateRecipeHTML({ name: 'Soup' });
+    const script = html.match(/<script>([\s\S]*)<\/script>/)[1];
+    let onClick;
+    const status = { setAttribute() {}, textContent: '' };
+    const button = { insertAdjacentElement() {}, addEventListener: (_type, fn) => { onClick = fn; } };
+    vm.runInNewContext(script, {
+      navigator,
+      window: { location: { href: 'https://recipe.test/recipe/r1' }, setTimeout() {} },
+      document: { getElementById: (id) => (id === 'share-btn' ? button : null), createElement: () => status, addEventListener() {} },
+    });
+    onClick();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    return status.textContent;
+  }
+
+  it('copies nothing when the person cancels the share sheet', async () => {
+    const writeText = vi.fn().mockResolvedValue();
+    const share = vi.fn().mockRejectedValue(Object.assign(new Error('cancelled'), { name: 'AbortError' }));
+    expect(await clickShare({ share, clipboard: { writeText } })).toBe('');
+    expect(share).toHaveBeenCalledWith({ title: 'Soup', url: 'https://recipe.test/recipe/r1' });
+    expect(writeText).not.toHaveBeenCalled();
+  });
+
+  it('copies the link when sharing is unavailable or fails', async () => {
+    const writeText = vi.fn().mockResolvedValue();
+    expect(await clickShare({ clipboard: { writeText } })).toBe('Link copied');
+    const share = vi.fn().mockRejectedValue(new Error('not allowed'));
+    expect(await clickShare({ share, clipboard: { writeText } })).toBe('Link copied');
+    expect(writeText).toHaveBeenCalledTimes(2);
+  });
+});

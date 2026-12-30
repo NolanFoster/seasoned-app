@@ -30,17 +30,20 @@ const sourceBadgeMap = {
   mcp_agent: { label: 'From agent', color: '#7aa2c8' },
 };
 
-/** External source links only — not seasoned.app storage identifiers. */
-export function shouldShowSourceLink(recipe) {
-  if (!recipe?.source_url) return false;
-  if (recipe.source === 'ai_generated' || recipe.source === 'mcp_agent') return false;
+/** Recipe links are user-supplied, so schemes like javascript: must not reach an href. */
+export function isHttpUrl(value) {
   try {
-    const host = new URL(String(recipe.source_url)).hostname.replace(/^www\./, '');
-    if (host === 'seasoned.app') return false;
+    return ['http:', 'https:'].includes(new URL(String(value)).protocol);
   } catch {
     return false;
   }
-  return true;
+}
+
+/** External source links only — not seasoned.app storage identifiers. */
+export function shouldShowSourceLink(recipe) {
+  if (!isHttpUrl(recipe?.source_url)) return false;
+  if (recipe.source === 'ai_generated' || recipe.source === 'mcp_agent') return false;
+  return new URL(String(recipe.source_url)).hostname.replace(/^www\./, '') !== 'seasoned.app';
 }
 
 function renderUncertaintyNotice(recipe) {

@@ -159,7 +159,7 @@ export const registerRecipeTools: RegisterTools = (server, { env, user, recipes,
     }
     const shareUrl = requireShareUrl(id);
     return ok(
-      `Share link for ${recipe.name}. ${SHARE_LINK_GUIDANCE}`,
+      `Share link for ${recipe.name}: ${shareUrl} ${SHARE_LINK_GUIDANCE}`,
       {
         recipe_id: id,
         name: recipe.name,
@@ -306,11 +306,19 @@ export const registerRecipeTools: RegisterTools = (server, { env, user, recipes,
         feedbackRecorded = false;
       }
     }
-    const shareUrl = buildRecipeShareUrl(env.RECIPE_VIEW_BASE_URL, saved.id);
+    // An existing recipe may have been archived since, and its page would not open.
+    // The save itself is settled, so a failed check only leaves the link out.
+    let shareable = true;
+    if (saved.alreadySaved) {
+      try {
+        shareable = !(await recipes.get(saved.id)).archivedAt;
+      } catch {
+        shareable = false;
+      }
+    }
+    const shareUrl = shareable ? buildRecipeShareUrl(env.RECIPE_VIEW_BASE_URL, saved.id) : null;
     return ok(
-      saved.alreadySaved
-        ? `${name} is already saved in Seasoned.${shareUrl ? ` ${SHARE_LINK_GUIDANCE}` : ''}`
-        : `Saved ${name} to Seasoned.${shareUrl ? ` ${SHARE_LINK_GUIDANCE}` : ''}`,
+      `${saved.alreadySaved ? `${name} is already saved in Seasoned.` : `Saved ${name} to Seasoned.`}${shareUrl ? ` Share link: ${shareUrl} ${SHARE_LINK_GUIDANCE}` : ''}`,
       {
         recipe_id: saved.id,
         already_saved: saved.alreadySaved,

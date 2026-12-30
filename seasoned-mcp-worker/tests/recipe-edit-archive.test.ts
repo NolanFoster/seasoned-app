@@ -281,6 +281,7 @@ describe('recipe_share_link', () => {
       human_in_the_loop: true,
     });
     expect(shared.summary).toContain('Give this link to the user');
+    expect(shared.summary).toContain('https://recipe.example.test/recipe/r1'); // some clients show only the text
     expect(shared.data.guidance).toContain('seasoned.app/mcp');
 
     const archived = await callTool(
@@ -303,6 +304,22 @@ describe('recipe_share_link', () => {
     );
     expect(unconfigured.isError).toBe(true);
     expect(unconfigured.data.error.code).toBe('unavailable');
+  });
+
+  it.each([
+    ['live', () => stored, 'https://recipe.example.test/recipe/r1'],
+    ['archived', () => ({ ...stored, archivedAt: '2026-02-01T00:00:00.000Z' }), undefined],
+    ['unreadable', () => jsonResponse({ error: 'down' }, 500), undefined],
+  ])('recipe_save on an already saved, %s recipe only links to a page that opens', async (_state, read, expected) => {
+    const save = fakeService({
+      'POST /recipe/save': () => jsonResponse({ error: 'Recipe already exists', id: 'r1' }, 409),
+      'GET /api/recipes/r1': read,
+    });
+    const client = await connect(makeEnv({ RECIPE_SAVE: save.binding }));
+    const res = await callTool(client, 'recipe_save', { name: 'Classic Sloppy Joe', ingredients: ['1 lb beef'], instructions: ['Brown the beef.'] });
+    expect(res.isError).toBe(false);
+    expect(res.data.already_saved).toBe(true);
+    expect(res.data.share_url).toBe(expected);
   });
 
   it('is available with recipes:read alone', async () => {
