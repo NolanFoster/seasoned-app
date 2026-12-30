@@ -4504,46 +4504,43 @@ textarea:focus-visible {
   text-decoration: underline;
   text-underline-offset: 2px;
 }
-/* Home-screen entry point to the pantry (replaces the buried user-menu-only path as the primary route). */
+/* Top-right pantry button, placed to the left of the meal planner toggle.
+   Same 44px round control as .user-avatar-btn and .meal-planner-toggle.
+   Offset: avatar (16px) + 44px + 12px gap + 44px meal toggle + 12px gap. */
 .pantry-home-entry {
-  display: inline-flex;
+  position: fixed;
+  top: calc(16px + var(--safe-top));
+  right: calc(128px + var(--safe-right));
+  z-index: var(--z-drawer-control);
+  display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  width: fit-content;
-  max-width: 100%;
-  margin: 0 auto;
-  min-height: 44px; /* touch target */
-  padding: 8px 14px 8px 12px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: rgb(var(--color-surface-rgb) / 0.8);
-  color: var(--text);
-  font: inherit;
-  font-size: 0.9rem;
-  font-weight: 600;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--surface2);
+  border: 1.5px solid var(--border);
+  color: var(--text-muted);
   cursor: pointer;
-  transition: border-color 0.2s ease, color 0.2s ease;
+  transition: border-color 0.2s ease, color 0.2s ease, background 0.2s ease;
 }
-.pantry-home-entry:hover,
-.pantry-home-entry:focus-visible {
+.pantry-home-entry:hover {
   border-color: var(--accent);
   color: var(--accent);
-  outline: none;
+}
+.pantry-home-entry:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.pantry-home-entry:active {
+  background: var(--surface);
+  transform: scale(0.95);
 }
 .pantry-home-entry-icon {
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
   flex: 0 0 auto;
-  color: var(--accent);
-}
-.pantry-home-entry-count {
-  padding: 1px 8px;
-  border-radius: 999px;
-  background: var(--surface2);
-  color: var(--text-muted);
-  font-size: 0.8rem;
-  font-weight: 500;
 }
 .culinary-profile-backdrop {
   position: fixed;

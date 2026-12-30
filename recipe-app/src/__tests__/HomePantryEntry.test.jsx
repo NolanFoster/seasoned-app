@@ -75,20 +75,29 @@ describe('Home screen pantry entry', () => {
   test('uses singular and zero-item count copy', () => {
     mockPantryState.items = [{ id: 1, name: 'salt', quantity: 1, unit: 'jar', location: 'pantry' }];
     const { unmount } = renderApp();
-    expect(screen.getByRole('button', { name: /my pantry/i })).toHaveTextContent('1 item');
-    expect(screen.getByRole('button', { name: /my pantry/i })).not.toHaveTextContent('1 items');
+    expect(screen.getByRole('button', { name: 'My pantry, 1 item' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'My pantry, 1 items' })).not.toBeInTheDocument();
     unmount();
 
     mockPantryState.items = [];
     renderApp();
-    expect(screen.getByRole('button', { name: /my pantry/i })).toHaveTextContent('0 items');
+    expect(screen.getByRole('button', { name: 'My pantry, 0 items' })).toBeInTheDocument();
   });
 
-  test('shows My pantry on the home screen with the usable item count', () => {
+  test('shows a top-right pantry button with the usable item count in its accessible name', () => {
     renderApp();
-    const entry = screen.getByRole('button', { name: /my pantry/i });
+    const entry = screen.getByRole('button', { name: 'My pantry, 2 items' });
     expect(entry).toHaveAttribute('aria-haspopup', 'dialog');
-    expect(entry).toHaveTextContent('2 items');
+    expect(entry).toHaveAttribute('title', 'My pantry');
+    expect(entry).toHaveClass('pantry-home-entry');
+  });
+
+  test('is rendered outside the brand block, next to the meal planner toggle', () => {
+    renderApp();
+    const entry = screen.getByRole('button', { name: 'My pantry, 2 items' });
+    const planner = screen.getByTestId('open-meal-planner-btn');
+    expect(entry.closest('.brand')).toBeNull();
+    expect(planner).toBeInTheDocument();
   });
 
   test('opens the pantry dialog from the home-screen entry', () => {
