@@ -123,6 +123,36 @@ describe('JWT Endpoints', () => {
       expect(result.valid).toBe(false);
     });
 
+    const validate = async (env = mockEnv) => {
+      const { JWTService } = await import('../../src/services/jwt-service');
+      const { token } = await new JWTService(mockEnv).createToken('test-user-id', 'test@example.com');
+      const response = await app.fetch(new Request('http://localhost/auth/validate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token }),
+      }), env);
+      return { status: response.status, body: await response.json() as any };
+    };
+
+    it('should reject valid tokens for users that no longer exist', async () => {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}', { status: 404 })));
+      expect(await validate()).toMatchObject({ status: 200, body: { success: false, valid: false } });
+    });
+
+    it('should answer 503 without a verdict when validation cannot be completed', async () => {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}', { status: 500 })));
+      const lookupFailed = await validate();
+      vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('network down')));
+      const lookupThrew = await validate();
+      const unconfigured = await validate({ ...mockEnv, JWT_SECRET: undefined as any });
+
+      for (const result of [lookupFailed, lookupThrew, unconfigured]) {
+        expect(result.status).toBe(503);
+        expect(result.body.success).toBe(false);
+        expect(result.body).not.toHaveProperty('valid');
+      }
+    });
+
     it('should reject expired JWT tokens', async () => {
       // Create a token that expires in 1 second
       const { JWTService } = await import('../../src/services/jwt-service');
