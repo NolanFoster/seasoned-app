@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useDragContext } from './useDragContext.js'
 import { useMealPlan } from './MealPlanContext.jsx'
 import GroceryListModal from './GroceryListModal.jsx'
@@ -176,9 +176,11 @@ export default function MealPlannerDrawer({
   recentRecipes = [],
   planMigrationEnabled = false,
   hardAllergens = [],
+  stackedModalOpen = false,
 }) {
   const { isDragging } = useDragContext()
   const [isGroceryModalOpen, setIsGroceryModalOpen] = useState(false)
+  const closeGroceryModal = useCallback(() => setIsGroceryModalOpen(false), [])
   const [planUndo, setPlanUndo] = useState(null)
   const planUndoTimerRef = useRef(null)
   const [isPlanInterchangeOpen, setIsPlanInterchangeOpen] = useState(false)
@@ -188,17 +190,20 @@ export default function MealPlannerDrawer({
   const onCloseRef = useRef(onClose)
   useEffect(() => { onCloseRef.current = onClose }, [onClose])
 
-  // Keep keyboard focus inside the drawer while it is modal, then restore the
-  // calendar toggle (or whichever control opened it) when it closes.
+  // Record the opener only when the drawer actually opens. Suspending the
+  // trap for a child dialog must not overwrite it or steal the child's focus.
   useEffect(() => {
-    if (isPlanInterchangeOpen) return undefined
-    if (!isOpen) {
-      const previous = previousFocusRef.current
-      if (previous && document.contains(previous) && !drawerRef.current?.contains(previous)) previous.focus()
-      return undefined
-    }
+    if (!isOpen) return undefined
     previousFocusRef.current = document.activeElement
     closeButtonRef.current?.focus()
+    return () => {
+      const previous = previousFocusRef.current
+      if (previous && document.contains(previous)) previous.focus()
+    }
+  }, [isOpen])
+
+  useEffect(() => {
+    if (!isOpen || isPlanInterchangeOpen || isGroceryModalOpen || stackedModalOpen) return undefined
     function getFocusable() {
       return [...(drawerRef.current?.querySelectorAll(
         'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
@@ -225,7 +230,7 @@ export default function MealPlannerDrawer({
     }
     document.addEventListener('keydown', handleKeyDown)
     return () => document.removeEventListener('keydown', handleKeyDown)
-  }, [isOpen, isPlanInterchangeOpen])
+  }, [isOpen, isPlanInterchangeOpen, isGroceryModalOpen, stackedModalOpen])
 
   const {
     mealPlan,
@@ -563,7 +568,7 @@ export default function MealPlannerDrawer({
 
       <GroceryListModal
         isOpen={isGroceryModalOpen}
-        onClose={() => setIsGroceryModalOpen(false)}
+        onClose={closeGroceryModal}
         pantryItems={pantryPlannerEnabled ? pantryItems : []}
         pantryPlannerEnabled={pantryPlannerEnabled}
       />

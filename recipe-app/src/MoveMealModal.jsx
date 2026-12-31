@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react'
 import { useMealPlan } from './MealPlanContext.jsx'
+import { useModalFocus } from './useModalFocus.js'
 import { MEAL_TYPES, MEAL_TYPE_DISPLAY } from './utils/mealPlanMigration.js'
 import { toLocalDateString } from './utils/localDate.js'
 
@@ -54,6 +55,7 @@ export default function MoveMealModal({
   const [step, setStep] = useState(STEP_DATE)
   const [selectedDate, setSelectedDate] = useState(null)
   const days = useMemo(() => generateUpcomingDays(DAY_COUNT), [])
+  const dialogRef = useRef(null)
   const firstBtnRef = useRef(null)
   const listRef = useRef(null)
   const modalId = 'move-meal-modal-title'
@@ -65,6 +67,8 @@ export default function MoveMealModal({
       setSelectedDate(null)
     }
   }, [isOpen])
+
+  useModalFocus(isOpen, dialogRef, firstBtnRef)
 
   // Focus the first list item when the step changes
   useEffect(() => {
@@ -126,6 +130,8 @@ export default function MoveMealModal({
 
   return (
     <div
+      ref={dialogRef}
+      tabIndex={-1}
       className="move-meal-modal__backdrop"
       onClick={handleBackdropClick}
       role="dialog"

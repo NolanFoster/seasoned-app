@@ -116,6 +116,7 @@ export default function MealPlanner({
   recentRecipes = [],
   planMigrationEnabled = false,
   hardAllergens = [],
+  stackedModalOpen = false,
 }) {
   return (
     <DragProvider>
@@ -133,6 +134,7 @@ export default function MealPlanner({
         recentRecipes={recentRecipes}
         planMigrationEnabled={planMigrationEnabled}
         hardAllergens={hardAllergens}
+        stackedModalOpen={stackedModalOpen}
       />
     </DragProvider>
   )
@@ -159,7 +161,9 @@ function MealPlannerContent({
   recentRecipes,
   planMigrationEnabled,
   hardAllergens,
+  stackedModalOpen,
 }) {
+  const [moveModalOpen, setMoveModalOpen] = React.useState(false)
   const { setDragging, clearDrag } = useDragContext()
   const { mealPlan, removeMeal, moveMeal } = useMealPlan()
   const weekDays = buildWeekDays()
@@ -234,6 +238,7 @@ function MealPlannerContent({
         recentRecipes={recentRecipes}
         planMigrationEnabled={planMigrationEnabled}
         hardAllergens={hardAllergens}
+        stackedModalOpen={stackedModalOpen || moveModalOpen}
       >
         {/* Single DragDropContext covers both UpNextCard and DayCards so recipes
             can be dragged between the staging area and any date/meal slot. */}
@@ -250,6 +255,7 @@ function MealPlannerContent({
                 date={date}
                 dateString={dateString}
                 meals={mealPlan[dateString] || createEmptyDay()}
+                onMovingChange={setMoveModalOpen}
                 onRemoveMeal={(mealType, recipeId) => {
                   if (mealType && recipeId) removeMeal(dateString, mealType, recipeId)
                 }}
