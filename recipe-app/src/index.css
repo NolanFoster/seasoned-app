@@ -6517,6 +6517,11 @@ button.generation-composer-check[aria-pressed="true"] {
   border-style: dashed;
 }
 
+.recipe-uncertainty-heading h3 {
+  margin: 0;
+  font: inherit;
+}
+
 .recipe-uncertainty-heading {
   display: flex;
   align-items: center;

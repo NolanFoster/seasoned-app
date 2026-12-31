@@ -1,4 +1,4 @@
-import React from 'react'
+import React, { useId } from 'react'
 
 const DIMENSION_LABELS = {
   nutrition: 'Nutrition',
@@ -64,6 +64,7 @@ function dimensionMessage(dimension, detail) {
  * dimension safe or cleared.
  */
 export default function UncertaintyBanner({ summary, className = '' }) {
+  const headingId = useId()
   if (!summary?.checked || !summary.dimensions) return null
 
   const concerns = Object.entries(summary.dimensions)
@@ -90,10 +91,10 @@ export default function UncertaintyBanner({ summary, className = '' }) {
   ].filter(Boolean).join(' ')
 
   return (
-    <section className={noticeClass} role={safetyConcern ? 'alert' : 'note'} aria-label="Recipe uncertainty">
+    <section className={noticeClass} role="note" aria-labelledby={headingId}>
       <div className="recipe-uncertainty-heading">
-        <strong>{heading}</strong>
-        <span className="recipe-uncertainty-level">{levelLabel(summary.level)}</span>
+        <h3 id={headingId}>{heading}</h3>
+        <span className="recipe-uncertainty-level">{levelLabel(concerns[0][1]?.level)}</span>
       </div>
       <p>
         Seasoned is showing what it could not verify. This is not a safety clearance or a medical
