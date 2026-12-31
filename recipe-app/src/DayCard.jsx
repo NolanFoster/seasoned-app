@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { Droppable, Draggable } from '@hello-pangea/dnd'
 import EmptyDropZone from './EmptyDropZone.jsx'
 import DragPortal from './DragPortal.jsx'
@@ -69,9 +69,16 @@ export function encodeDroppableId(dateString, mealType) {
  * @param {Object}   meals         - Shape: { breakfast: [], lunch: [], dinner: [], snack: [] }
  * @param {function} onRemoveMeal  - Called with (mealType, recipeId) when a recipe is removed
  */
-export default function DayCard({ day, date, dateString, meals, onRemoveMeal }) {
+export default function DayCard({ day, date, dateString, meals, onRemoveMeal, onMovingChange }) {
   const { setActiveRecipe, moveMeal } = useMealPlan()
   const [movingMeal, setMovingMeal] = useState(null) // { recipe, mealType, index } | null
+
+  // Let the drawer yield keyboard ownership to the nested move dialog.
+  useEffect(() => {
+    if (!movingMeal || !onMovingChange) return undefined
+    onMovingChange(true)
+    return () => onMovingChange(false)
+  }, [movingMeal, onMovingChange])
 
   const todayCard = checkIsToday(date)
 

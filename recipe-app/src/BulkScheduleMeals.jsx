@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useModalFocus } from './useModalFocus.js';
 import { MEAL_TYPES, MEAL_TYPE_DISPLAY } from './utils/mealPlanMigration.js';
 import { useMealPlan } from './MealPlanContext.jsx';
 import { buildWeekDays } from './useFillMealPlan.js';
@@ -45,6 +46,9 @@ export default function BulkScheduleMeals({ open, onClose }) {
     () => countOpenSlots(mealPlan, dates, selectedMealTypes),
     [mealPlan, dates, selectedMealTypes]
   );
+
+  const dialogRef = useRef(null);
+  useModalFocus(open, dialogRef);
 
   // Escape closes the modal (matches AutoFillMealPlan).
   useEffect(() => {
@@ -93,6 +97,8 @@ export default function BulkScheduleMeals({ open, onClose }) {
     >
       <section
         className="autofill-sheet"
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby="bulk-schedule-title"

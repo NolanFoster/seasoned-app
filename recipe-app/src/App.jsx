@@ -1568,6 +1568,7 @@ export default function App() {
           onOpenAutofill={() => setAutofillOpen(true)}
           bulkScheduleEnabled={mealPlanBulkScheduleEnabled}
           onOpenBulkSchedule={() => setBulkScheduleOpen(true)}
+          stackedModalOpen={autofillOpen || bulkScheduleOpen}
           recentRecipes={recentRecipes}
           planMigrationEnabled={planMigrationEnabled}
           hardAllergens={culinaryProfileEnabled ? culinaryProfile.profile?.hard_allergens || [] : []}

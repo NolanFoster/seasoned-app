@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useModalFocus } from './useModalFocus.js';
 import { MEAL_TYPES, MEAL_TYPE_DISPLAY } from './utils/mealPlanMigration.js';
 import { useMealPlan } from './MealPlanContext.jsx';
 import { buildWeekDays, getEmptySlots, useFillMealPlan } from './useFillMealPlan.js';
@@ -44,6 +45,9 @@ export default function AutoFillMealPlan({
       .filter((slot) => selectedMealTypes.includes(slot.split('::')[1])),
     [mealPlan, selectedDays, selectedMealTypes]
   );
+
+  const dialogRef = useRef(null);
+  useModalFocus(open, dialogRef);
 
   // Escape closes the modal.
   useEffect(() => {
@@ -124,6 +128,8 @@ export default function AutoFillMealPlan({
     >
       <section
         className="autofill-sheet"
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby="autofill-title"
