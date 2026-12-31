@@ -29,6 +29,22 @@ describe('design tokens in stylesheets (#287)', () => {
     }
   }
 
+  // An unclosed rule is valid nested CSS, so the build accepts it and silently
+  // scopes every later rule to it. That once disabled Elevate and print styles.
+  it.each(cssFiles)('%s closes every rule before the next top-level one', (file) => {
+    let depth = 0;
+    const nestedAtLineStart = [];
+    contents[file].split('\n').forEach((line, index) => {
+      if (depth > 0 && /^[.#@:a-z*][^;]*\{\s*$/.test(line)) nestedAtLineStart.push(`${index + 1}: ${line}`);
+      for (const char of line) {
+        if (char === '{') depth += 1;
+        if (char === '}') depth -= 1;
+      }
+    });
+    expect(nestedAtLineStart).toEqual([]);
+    expect(depth).toBe(0);
+  });
+
   it('defines core color, elevation, spacing, typography, radius, and z-index tokens in index.css', () => {
     const indexCss = contents['index.css'];
     const requiredTokens = [

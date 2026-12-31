@@ -69,6 +69,22 @@ export function allergenNeedsReview(summary, hardAllergens = []) {
 }
 
 /**
+ * True when the only open question is an opaque ingredient ("chicken stock")
+ * whose label the cook can read. Never true for a detected allergen, a recipe
+ * without ingredient data, or a custom allergen the graph cannot check.
+ */
+export function canConfirmAllergenLabels(summary, hardAllergens = []) {
+  return Boolean(
+    summary
+      && hardAllergens.length > 0
+      && summary.ingredient_data_available !== false
+      && !summary.blocked?.length
+      && !summary.unknown_hard_allergens?.length
+      && summary.may_contain_uncertain?.length > 0
+  )
+}
+
+/**
  * Classify an allergen check for layout/placement decisions without duplicating
  * the rendering logic in <AllergenSafetyNotice>. Keep these branches in sync
  * with that component. Returns 'blocked' | 'review' | 'info' | null.
@@ -103,7 +119,14 @@ export function processNoticeSeverity(summary) {
  * The same notice is rendered in the recipe card and cooking navigator so the
  * warning remains visible when a user moves from browsing to cooking.
  */
-export function AllergenSafetyNotice({ summary, hardAllergens = [], className = '' }) {
+export function AllergenSafetyNotice({
+  summary,
+  hardAllergens = [],
+  className = '',
+  labelsConfirmed = false,
+  onLabelsConfirmedChange,
+  labelCheckRef,
+}) {
   if (!summary && hardAllergens.length === 0) return null
 
   const blocked = summary?.blocked || []
@@ -142,6 +165,21 @@ export function AllergenSafetyNotice({ summary, hardAllergens = [], className = 
         <p>Review these ingredients or preparation notes: {uncertain.join('; ')}.</p>
       )}
       <p>AI can miss allergens and cross-contact; verify labels and preparation conditions.</p>
+      {onLabelsConfirmedChange && canConfirmAllergenLabels(summary, hardAllergens) && (
+        <div className="recipe-allergen-ack">
+          {labelsConfirmed && (
+            <span role="status">You checked the labels for {hardAllergens.map(allergenLabel).join(', ')}.</span>
+          )}
+          <button
+            ref={labelCheckRef}
+            type="button"
+            className="recipe-allergen-ack-btn"
+            onClick={() => onLabelsConfirmedChange(!labelsConfirmed)}
+          >
+            {labelsConfirmed ? 'Undo' : `I checked the labels for ${hardAllergens.map(allergenLabel).join(', ')}`}
+          </button>
+        </div>
+      )}
     </div>
   )
 }
@@ -747,6 +785,9 @@ export default function RecipeCardDisplay({
   pairedSides,
   pairingsPending = false,
   pairingsSectionRef,
+  labelsConfirmed = false,
+  onLabelsConfirmedChange,
+  labelCheckRef,
 }) {
   const completeMealComposerEnabled = useFlag('complete-meal-composer')
   const leftoverTransformCascadeEnabled = useFlag('leftover-transform-cascade')
@@ -861,7 +902,13 @@ export default function RecipeCardDisplay({
       {/* Blocking / needs-review safety states stay pinned above the fold so a
           dangerous recipe is never hidden behind the collapsed checks. */}
       {pinAllergen && (
-        <AllergenSafetyNotice summary={allergenSummary} hardAllergens={hardAllergens} />
+        <AllergenSafetyNotice
+          summary={allergenSummary}
+          hardAllergens={hardAllergens}
+          labelsConfirmed={labelsConfirmed}
+          onLabelsConfirmedChange={onLabelsConfirmedChange}
+          labelCheckRef={labelCheckRef}
+        />
       )}
       {pinProcess && (
         <ProcessSafetyNotice summary={recipe.processSafetySummary} />

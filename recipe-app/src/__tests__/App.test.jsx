@@ -353,7 +353,7 @@ describe('Search behaviour', () => {
     pressEnter();
 
     await waitFor(() =>
-      expect(screen.getByText(/Search failed: 500/i)).toBeInTheDocument()
+      expect(screen.getByText(/couldn’t search right now/i)).toBeInTheDocument()
     );
     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
   });
@@ -695,7 +695,7 @@ describe('Clip behaviour', () => {
     pressEnter();
 
     await waitFor(() =>
-      expect(screen.getByText(/Clip failed: 422/i)).toBeInTheDocument()
+      expect(screen.getByText(/couldn’t get a recipe from that link/i)).toBeInTheDocument()
     );
     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
   });
@@ -858,7 +858,7 @@ describe('Generate behaviour', () => {
     fireEvent.click(screen.getByText('Generate'));
 
     await waitFor(() =>
-      expect(screen.getByText(/Generation failed: 503/i)).toBeInTheDocument()
+      expect(screen.getByText(/couldn’t create that recipe/i)).toBeInTheDocument()
     );
   });
 
@@ -885,7 +885,7 @@ describe('Generate behaviour', () => {
     fireEvent.click(screen.getByText('Generate'));
 
     await waitFor(() =>
-      expect(screen.getByText(/AI unavailable/i)).toBeInTheDocument()
+      expect(screen.getByText(/couldn’t create that recipe/i)).toBeInTheDocument()
     );
   });
 });
@@ -1135,7 +1135,7 @@ describe('Elevate behaviour', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Elevate recipe' }));
 
     await waitFor(() =>
-      expect(screen.getByText(/Elevation failed: 500/i)).toBeInTheDocument()
+      expect(screen.getByText(/couldn’t elevate this recipe/i)).toBeInTheDocument()
     );
 
     // Retry with sparse response to exercise fallback fields
@@ -1219,7 +1219,7 @@ describe('Recipe card lifecycle', () => {
     setInputValue('omelette');
     fireEvent.click(screen.getByText('Generate'));
 
-    await waitFor(() => screen.getByText(/Generation failed: 503/i));
+    await waitFor(() => screen.getByText(/couldn’t create that recipe/i));
 
     // Re-type and start a new successful generation — the error should clear
     mockFetchOk(GENERATE_RESPONSE);
@@ -1227,7 +1227,7 @@ describe('Recipe card lifecycle', () => {
     fireEvent.click(screen.getByText('Generate'));
 
     await waitFor(() => screen.getByRole('heading', { name: /AI Omelette/i }));
-    expect(screen.queryByText(/Generation failed/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/couldn’t create that recipe/i)).not.toBeInTheDocument();
   });
 });
 

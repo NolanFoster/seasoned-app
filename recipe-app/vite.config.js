@@ -69,6 +69,12 @@ export default defineConfig(({ mode }) => {
         globIgnores: ['mediapipe/**'],
         runtimeCaching: [
           {
+            // Per-account response on a shared URL: caching it could show one
+            // person's list to the next person who signs in on this browser.
+            urlPattern: /\/api\/my-recipes/i,
+            handler: 'NetworkOnly'
+          },
+          {
             urlPattern: /\/api\/(recipes|search)/i,
             handler: 'StaleWhileRevalidate',
             options: {

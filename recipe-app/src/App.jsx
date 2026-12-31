@@ -27,7 +27,13 @@ import { withAllergenSummary } from '../../shared/allergen-graph.js'
 import { analyzeProcessSafety } from '../../shared/food-process-safety.js'
 import { getExpiringPantryItems, isPantryItemExpired } from '../../shared/pantry-planning.js'
 import { buildRecipeUncertainty, refreshUncertaintyNutrition } from '../../shared/uncertainty.js'
-import { cacheRecipe, cacheRecipes, collectPlannedRecipes, searchCachedRecipes } from './utils/offlineRecipeCache.js'
+import { cacheRecipe, cacheRecipes, collectPlannedRecipes, getCachedRecipes, searchCachedRecipes } from './utils/offlineRecipeCache.js'
+import { isTemporaryRecipeId, normalizeCatalogRecipe } from './utils/catalogRecipe.js'
+import { describeRequestError, requestError } from './utils/requestError.js'
+import { toLocalDateString } from './utils/localDate.js'
+import { clearRoute, useAppRoute } from './useAppRoute.js'
+import { useMyRecipes } from './useMyRecipes.js'
+import HomeOverview from './HomeOverview.jsx'
 
 const SEARCH_DB_URL = import.meta.env.VITE_SEARCH_DB_URL
 const CLIPPER_API_URL = import.meta.env.VITE_CLIPPER_API_URL
@@ -89,9 +95,49 @@ function useDebounce(fn, delay) {
   return [schedule, cancel]
 }
 
+/** Opacity for the floating top-right buttons, which fade as the page scrolls. */
+function useScrollFade() {
+  const [opacity, setOpacity] = useState(1)
+  useEffect(() => {
+    function handleScroll() {
+      setOpacity(Math.max(0, 1 - window.scrollY / 150))
+    }
+    window.addEventListener('scroll', handleScroll, { passive: true })
+    return () => window.removeEventListener('scroll', handleScroll)
+  }, [])
+  return opacity
+}
+
+/** `hidden` while the planner is open: the button would cover "Clear plan". */
+function PantryHomeButton({ label, hidden, onClick }) {
+  const opacity = useScrollFade()
+  return (
+    <button
+      type="button"
+      className="pantry-home-entry"
+      onClick={onClick}
+      aria-haspopup="dialog"
+      aria-label={label}
+      title="My pantry"
+      data-testid="home-pantry-entry"
+      style={{
+        opacity,
+        pointerEvents: opacity === 0 ? 'none' : undefined,
+        visibility: hidden ? 'hidden' : undefined,
+      }}
+    >
+      <svg className="pantry-home-entry-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+        <rect x="4" y="3" width="16" height="18" rx="2" />
+        <path d="M4 9h16M4 15h16" />
+        <path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01" />
+      </svg>
+    </button>
+  )
+}
+
 function UserMenu({ user, onSignOut, onRegisterPasskey, onOpenProfile, onOpenPantry, onOpenMcp }) {
   const [open, setOpen] = useState(false)
-  const [opacity, setOpacity] = useState(1)
+  const opacity = useScrollFade()
   const [passkeyStatus, setPasskeyStatus] = useState('idle')
   const menuRef = useRef(null)
   const triggerRef = useRef(null)
@@ -134,15 +180,6 @@ function UserMenu({ user, onSignOut, onRegisterPasskey, onOpenProfile, onOpenPan
           : (currentIndex <= 0 ? items.length - 1 : currentIndex - 1)
     items[nextIndex].focus()
   }
-
-  useEffect(() => {
-    function handleScroll() {
-      const y = window.scrollY
-      setOpacity(Math.max(0, 1 - y / 150))
-    }
-    window.addEventListener('scroll', handleScroll, { passive: true })
-    return () => window.removeEventListener('scroll', handleScroll)
-  }, [])
 
   const initial = user?.email ? user.email[0] : '?'
   const resolvedOpacity = open ? 1 : opacity
@@ -397,7 +434,7 @@ export function annotateRecipeForProfile(recipe, profile, uncertaintyEnabled = f
 
 export default function App() {
   const auth = useAuth()
-  const { activeRecipe, setActiveRecipe, clearActiveRecipe, setSyncIdentity, mealPlan, upNext, updateMealImage } = useMealPlan()
+  const { activeRecipe, setActiveRecipe, clearActiveRecipe, setSyncIdentity, loadedUserId, mealPlan, upNext, updateMealImage } = useMealPlan()
   const mealPlannerEnabled = useFlag('meal-planner')
   const culinaryProfileEnabled = useFlag('culinary-profile')
   const constraintGenerateEnabled = useFlag('constraint-generate')
@@ -453,6 +490,7 @@ export default function App() {
   }, [activeRecipe, pantry.confirmDebit, pantry.removeItem, pantry.updateItem, pantryLedgerAvailable])
   const recipeEditingEnabled = useFlag('recipe-editing')
   const recipeNotesEnabled = useFlag('recipe-notes')
+  const myRecipes = useMyRecipes(auth.token, activeUserId, useFlag('my-recipes'))
   const [editorOpen, setEditorOpen] = useState(false)
   // { recipeId, name, status: 'archived' | 'restoring' | 'restored' | 'restore-failed' } | null
   const [archiveNotice, setArchiveNotice] = useState(null)
@@ -487,10 +525,12 @@ export default function App() {
     setSyncIdentity?.(auth.token && pantryUserId ? { token: auth.token, userId: pantryUserId } : null)
   }, [auth.loading, auth.token, pantryUserId, setSyncIdentity])
   const [isDrawerOpen, setIsDrawerOpen] = useState(false)
+  const [isCooking, setIsCooking] = useState(false)
+  const [libraryOpen, setLibraryOpen] = useState(false)
   const [autofillOpen, setAutofillOpen] = useState(false)
   const [bulkScheduleOpen, setBulkScheduleOpen] = useState(false)
   const [input, setInput] = useState('')
-  const [status, setStatus] = useState('idle') // idle | searching | clipping | generating | elevating | adapting | error
+  const [status, setStatus] = useState('idle') // idle | searching | opening | clipping | generating | elevating | adapting | error
   const [errorMsg, setErrorMsg] = useState('')
   const [retryAction, setRetryAction] = useState(null)
   const [searchResults, setSearchResults] = useState([])
@@ -506,6 +546,12 @@ export default function App() {
   const cookedReportedTraceRef = useRef(null)
   const [generatingName, setGeneratingName] = useState('')
   const [clippingFromYouTube, setClippingFromYouTube] = useState(false)
+  // { controller, input, saveState } for the generation in flight, so it can be
+  // cancelled (or fail) without losing what was typed or the recipe's saved state.
+  const generationRef = useRef(null)
+  const openRequestRef = useRef(0)
+  // Focus set by the app should not drop the suggestions over the home screen.
+  const programmaticFocusRef = useRef(false)
   const inputRef = useRef(null)
   const dropdownRef = useRef(null)
   const listboxId = useId()
@@ -562,7 +608,7 @@ export default function App() {
     setActiveOptionKey(null)
     try {
       const res = await fetch(`${SEARCH_DB_URL}/api/search?q=${encodeURIComponent(normalizedQuery)}&type=recipe&limit=10`)
-      if (!res.ok) throw new Error(`Search failed: ${res.status}`)
+      if (!res.ok) throw await requestError('Search', res)
       const data = await res.json()
 
       // Fetch full recipe data for each result
@@ -572,26 +618,7 @@ export default function App() {
             const r = await fetch(`${API_URL}/api/recipes/${node.id}`)
             if (!r.ok) return null
             const full = await r.json()
-            const d = full.data || full
-            const searchRecipe = {
-              id: node.id,
-              name: d.name || d.title || 'Untitled',
-              description: d.description || '',
-              image: d.image || d.imageUrl || d.image_url || '',
-              prep_time: d.prepTime || d.prep_time || null,
-              cook_time: d.cookTime || d.cook_time || null,
-              total_time: d.totalTime || d.total_time || null,
-              recipe_yield: d.servings || d.recipeYield || d.recipe_yield || null,
-              ingredients: d.ingredients || d.recipeIngredient || [],
-              instructions: d.instructions || d.recipeInstructions || [],
-              source_url: d.url || d.source_url || '',
-              allergenSummary: d.allergenSummary || null,
-              uncertaintySummary: d.uncertaintySummary || null,
-              // The save worker calculates nutrition, so the uncertainty
-              // summary rebuilt below must see it or it reports none.
-              nutrition: d.nutrition || null,
-              nutritionProvenance: d.nutritionProvenance || d.nutrition_provenance || null,
-            }
+            const searchRecipe = normalizeCatalogRecipe(node.id, full.data || full)
             return annotateRecipeForProfile(searchRecipe, culinaryProfile.profile, uncertaintyGuardsEnabled)
           } catch {
             return null
@@ -620,8 +647,7 @@ export default function App() {
       setShowDropdown(false)
       setActiveOptionKey(null)
       setRetryAction({ mode: 'search', query: normalizedQuery })
-      setErrorMsg(e.message)
-      setStatus('error')
+      showRequestError('search', e)
       return
     }
     if (requestId === searchRequestIdRef.current) setStatus('idle')
@@ -638,8 +664,13 @@ export default function App() {
   const resetSessionUiState = useCallback(() => {
     authGenerationRef.current += 1
     invalidateSearch()
+    generationRef.current?.controller.abort()
+    generationRef.current = null
+    openRequestRef.current += 1
     latestInputRef.current = ''
     clearActiveRecipe()
+    setIsCooking(false)
+    setLibraryOpen(false)
     setPreElevationRecipe(null)
     setSavedRecipeId(null)
     savedFromIdRef.current = null
@@ -672,6 +703,7 @@ export default function App() {
   const handleSignOut = useCallback(() => {
     resetSessionUiState()
     setSyncIdentity?.(null)
+    clearRoute()
     auth.signOut()
   }, [auth.signOut, resetSessionUiState, setSyncIdentity])
 
@@ -689,17 +721,24 @@ export default function App() {
     return () => document.removeEventListener('mousedown', handleClick)
   }, [cancelDebouncedSearch])
 
-  const busy = status === 'searching' || status === 'clipping' || status === 'generating' || status === 'elevating' || status === 'adapting'
+  const busy = status === 'searching' || status === 'opening' || status === 'clipping' || status === 'generating' || status === 'elevating' || status === 'adapting'
   const inputBusy = status === 'clipping' || status === 'generating' || status === 'elevating' || status === 'adapting'
 
   // Restore focus after a blocking async action completes, but don't steal focus
   // from elements the user has intentionally focused.
+  const focusInput = useCallback(() => {
+    programmaticFocusRef.current = true
+    inputRef.current?.focus()
+    programmaticFocusRef.current = false
+  }, [])
+  const signedIn = !auth.loading && auth.isAuthenticated
+
   useEffect(() => {
-    if (!inputBusy && !activeRecipe) {
+    if (signedIn && !inputBusy && !activeRecipe) {
       const active = document.activeElement
-      if (!active || active === document.body) inputRef.current?.focus()
+      if (!active || active === document.body) focusInput()
     }
-  }, [inputBusy, activeRecipe])
+  }, [signedIn, inputBusy, activeRecipe, focusInput])
 
   // When a recipe is selected from the MealPlannerDrawer (via DayCard calling
   // setActiveRecipe), automatically close the drawer so the RecipeCard is visible.
@@ -723,6 +762,21 @@ export default function App() {
     prevAuthUserIdRef.current = activeUserId
   }, [auth.loading, activeUserId, resetSessionUiState])
 
+  // A restored recipe is checked against the allergen profile, so wait for the
+  // profile to load (or fail) before opening what the URL asks for.
+  const profileSettled = !culinaryProfileEnabled || !culinaryProfile.available
+    || Boolean(culinaryProfile.profile || culinaryProfile.error)
+  const planSettled = loadedUserId === (auth.token && pantryUserId ? String(pantryUserId) : null)
+  useAppRoute({
+    ready: signedIn && profileSettled && planSettled,
+    route: isDrawerOpen
+      ? { view: 'planner' }
+      : activeRecipe?.id
+        ? { view: 'recipe', id: String(activeRecipe.id), cook: isCooking }
+        : { view: libraryOpen ? 'recipes' : 'home' },
+    onNavigate: openRoute,
+  })
+
   useEffect(() => {
     if (!mealPlannerEnabled) setIsDrawerOpen(false)
   }, [mealPlannerEnabled])
@@ -731,7 +785,9 @@ export default function App() {
   const searchResultsMatchInput = isSearchView && lastSearchQuery === input.trim()
   const isBrowseView = input.trim().length === 0
   const dropdownVisible = showDropdown && (!activeRecipe || isSearchView)
-  const isEmptyState = !activeRecipe && !busy && status !== 'error' && !input.trim() && recentRecipes.length === 0 && !dropdownVisible
+  const isHome = !activeRecipe && !busy && !input.trim()
+  const isEmptyState = isHome && !libraryOpen && status !== 'error' && !dropdownVisible
+    && !myRecipes.loading && myRecipes.recipes.length === 0
   const visibleOptions = (searchResultsMatchInput
     ? searchResults.map((recipe, index) => ({
         key: `search-${recipe.id || index}-${index}`,
@@ -792,6 +848,91 @@ export default function App() {
     return <AuthScreen onRequestOTP={auth.requestOTP} onVerifyOTP={auth.verifyOTP} onSignInWithPasskey={auth.signInWithPasskey} />
   }
 
+  /** Open the view the URL names. Returns false when it cannot be opened. */
+  async function openRoute(route) {
+    const request = ++openRequestRef.current
+    if (generationRef.current) cancelGeneration()
+    setStatus((current) => (current === 'opening' ? 'idle' : current))
+    setIsDrawerOpen(route.view === 'planner' && mealPlannerEnabled)
+    if (route.view === 'planner') {
+      setIsCooking(false)
+      return mealPlannerEnabled
+    }
+    if (route.view !== 'recipe') {
+      setLibraryOpen(route.view === 'recipes')
+      if (activeRecipe) handleClose()
+      return true
+    }
+
+    setIsCooking(route.cook)
+    if (String(activeRecipe?.id) === route.id) return true
+
+    const local = [
+      ...recentRecipes,
+      ...collectPlannedRecipes(mealPlan, upNext),
+      ...myRecipes.recipes,
+      ...getCachedRecipes(activeUserId),
+    ].find((recipe) => String(recipe?.id) === route.id)
+    if (local) {
+      openKnownRecipe(annotateRecipeForProfile(local, culinaryProfile.profile, uncertaintyGuardsEnabled))
+      return true
+    }
+
+    if (activeRecipe) handleClose()
+    try {
+      if (isTemporaryRecipeId(route.id)) throw new Error('This recipe was never saved')
+      setStatus('opening')
+      const response = await fetch(`${API_URL}/api/recipes/${encodeURIComponent(route.id)}`)
+      if (!response.ok) throw await requestError('Open', response)
+      const body = await response.json()
+      if (request !== openRequestRef.current) return true
+      openKnownRecipe(annotateRecipeForProfile(
+        normalizeCatalogRecipe(route.id, body.data || body), culinaryProfile.profile, uncertaintyGuardsEnabled
+      ))
+      setIsCooking(route.cook)
+      setStatus('idle')
+      return true
+    } catch (error) {
+      if (request !== openRequestRef.current) return true
+      setIsCooking(false)
+      setRetryAction(null)
+      showRequestError('open', error)
+      return false
+    }
+  }
+
+  function showRequestError(action, error) {
+    console.error(`Recipe ${action} failed:`, error)
+    setErrorMsg(describeRequestError(action, error))
+    setStatus('error')
+  }
+
+  /** Track a generate/adapt/elevate call so it can be cancelled. */
+  function startGeneration(typed = '') {
+    generationRef.current?.controller.abort()
+    const generation = { controller: new AbortController(), input: typed, saveState }
+    generationRef.current = generation
+    return generation
+  }
+
+  /** Put back what the generation replaced: the typed text and saved state. */
+  function restoreAfterGeneration(generation) {
+    generationRef.current = null
+    latestInputRef.current = generation.input
+    setInput(generation.input)
+    setSaveState(generation.saveState)
+    setGeneratingName('')
+  }
+
+  function cancelGeneration() {
+    const generation = generationRef.current
+    if (!generation) return
+    generation.controller.abort()
+    restoreAfterGeneration(generation)
+    setRetryAction(null)
+    setStatus('idle')
+  }
+
   function handleInputChange(e) {
     const val = e.target.value
     latestInputRef.current = val
@@ -834,7 +975,7 @@ export default function App() {
         },
         body: JSON.stringify({ url }),
       })
-      if (!res.ok) throw new Error(`Clip failed: ${res.status}`)
+      if (!res.ok) throw await requestError('Clip', res)
       const data = await res.json()
       if (sessionGen !== authGenerationRef.current) return
       const d = data.recipe || data
@@ -859,8 +1000,7 @@ export default function App() {
       setRetryAction(null)
     } catch (e) {
       if (sessionGen !== authGenerationRef.current) return
-      setErrorMsg(e.message)
-      setStatus('error')
+      showRequestError('clip', e)
       setClippingFromYouTube(false)
       return
     }
@@ -878,6 +1018,7 @@ export default function App() {
     setRetryAction({ mode: 'generate', query, options: { elevate, baseRecipe, overrides } })
     latestInputRef.current = ''
     const dishName = elevate && baseRecipe ? baseRecipe.name : query
+    const generation = startGeneration(elevate ? '' : query)
     setGeneratingName(dishName)
     setInput('')
     setStatus(elevate ? 'elevating' : 'generating')
@@ -903,10 +1044,11 @@ export default function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
+        signal: generation.controller.signal,
       })
-      if (!res.ok) throw new Error(`Generation failed: ${res.status}`)
+      if (!res.ok) throw await requestError('Generation', res)
       const data = await res.json()
-      if (sessionGen !== authGenerationRef.current) return
+      if (sessionGen !== authGenerationRef.current || generation.controller.signal.aborted) return
       if (!data.success || !data.recipe) throw new Error(data.error || 'Generation returned no recipe')
 
       const r = data.recipe
@@ -946,13 +1088,13 @@ export default function App() {
       setRetryAction(null)
       setGeneratingName('')
     } catch (e) {
-      if (sessionGen !== authGenerationRef.current) return
+      if (sessionGen !== authGenerationRef.current || generation.controller.signal.aborted) return
       void culinaryEvents.recordEvent('generate_discarded', { name: dishName })
-      setGeneratingName('')
-      setErrorMsg(e.message)
-      setStatus('error')
+      restoreAfterGeneration(generation)
+      showRequestError('generate', e)
       return
     }
+    generationRef.current = null
     setStatus('idle')
   }
 
@@ -960,6 +1102,7 @@ export default function App() {
     const sessionGen = authGenerationRef.current
     invalidateSearch()
     setRetryAction({ mode: 'adapt', recipe: baseRecipe, overrides })
+    const generation = startGeneration()
     latestInputRef.current = ''
     setGeneratingName(baseRecipe.name)
     setInput('')
@@ -976,10 +1119,11 @@ export default function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
+        signal: generation.controller.signal,
       })
-      if (!res.ok) throw new Error(`Adaptation failed: ${res.status}`)
+      if (!res.ok) throw await requestError('Adaptation', res)
       const data = await res.json()
-      if (sessionGen !== authGenerationRef.current) return
+      if (sessionGen !== authGenerationRef.current || generation.controller.signal.aborted) return
       if (!data.success || !data.recipe) throw new Error(data.error || 'Adaptation returned no recipe')
 
       const r = data.recipe
@@ -1019,12 +1163,12 @@ export default function App() {
       setRetryAction(null)
       setGeneratingName('')
     } catch (e) {
-      if (sessionGen !== authGenerationRef.current) return
-      setGeneratingName('')
-      setErrorMsg(e.message)
-      setStatus('error')
+      if (sessionGen !== authGenerationRef.current || generation.controller.signal.aborted) return
+      restoreAfterGeneration(generation)
+      showRequestError('adapt', e)
       return
     }
+    generationRef.current = null
     setStatus('idle')
   }
 
@@ -1037,6 +1181,7 @@ export default function App() {
     const sessionGen = authGenerationRef.current
     invalidateSearch()
     setRetryAction({ mode: 'elevate', recipe: baseRecipe, options })
+    const generation = startGeneration()
     latestInputRef.current = ''
     setGeneratingName(baseRecipe.name)
     setInput('')
@@ -1056,10 +1201,11 @@ export default function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
+        signal: generation.controller.signal,
       })
-      if (!res.ok) throw new Error(`Elevation failed: ${res.status}`)
+      if (!res.ok) throw await requestError('Elevation', res)
       const data = await res.json()
-      if (sessionGen !== authGenerationRef.current) return
+      if (sessionGen !== authGenerationRef.current || generation.controller.signal.aborted) return
       if (!data.success || !data.recipe) throw new Error(data.error || 'Elevation returned no recipe')
 
       const r = data.recipe
@@ -1101,12 +1247,12 @@ export default function App() {
       setRetryAction(null)
       setGeneratingName('')
     } catch (e) {
-      if (sessionGen !== authGenerationRef.current) return
-      setGeneratingName('')
-      setErrorMsg(e.message)
-      setStatus('error')
+      if (sessionGen !== authGenerationRef.current || generation.controller.signal.aborted) return
+      restoreAfterGeneration(generation)
+      showRequestError('elevate', e)
       return
     }
+    generationRef.current = null
     setStatus('idle')
   }
 
@@ -1193,14 +1339,22 @@ export default function App() {
   }
 
   function handleRecentSelect(r) {
+    setIsCooking(false)
+    openKnownRecipe(r)
+  }
+
+  /** Open a recipe this browser already has, from any list or the URL. */
+  function openKnownRecipe(r) {
     invalidateSearch()
     latestInputRef.current = ''
+    setErrorMsg('')
+    setStatus('idle')
     setActiveRecipe(r)
     setShowDropdown(false)
     setActiveOptionKey(null)
     setInput('')
-    // Only mark as saved for real DB recipes (not temporary clip-* / ai-* ids)
-    if (r.id && !r.id.startsWith('clip-') && !r.id.startsWith('ai-')) {
+    // Only mark as saved for real DB recipes, not ones still on a temporary id
+    if (r.id && !isTemporaryRecipeId(r.id)) {
       setSaveState('saved')
       setSavedRecipeId(r.id)
       savedFromIdRef.current = null
@@ -1210,6 +1364,7 @@ export default function App() {
   }
 
   function handleInputFocus() {
+    if (programmaticFocusRef.current) return
     setActiveOptionKey(null)
     if (!input.trim() && (recentRecipes.length > 0 || searchResults.length > 0)) setShowDropdown(true)
   }
@@ -1218,7 +1373,7 @@ export default function App() {
     clearRecentRecipes()
     setActiveOptionKey(null)
     if (searchResults.length === 0) setShowDropdown(false)
-    inputRef.current?.focus()
+    focusInput()
   }
 
   function renderOption(option) {
@@ -1262,7 +1417,7 @@ export default function App() {
     setRetryAction(null)
     setActiveOptionKey(null)
     setShowDropdown(false)
-    inputRef.current?.focus()
+    focusInput()
   }
 
   // --- Save & Generation Feedback ---
@@ -1339,6 +1494,7 @@ export default function App() {
             })
           }
           setSaveState('saved')
+          void myRecipes.refresh()
           return
         }
         throw new Error(body.error || `Save failed: ${res.status}`)
@@ -1375,6 +1531,7 @@ export default function App() {
         }
       }
       setSaveState('saved')
+      void myRecipes.refresh()
       void culinaryEvents.recordEvent('recipe_saved', r)
       reportGenerationFeedback(r, 'recipe_saved', { recipeId: data.id || null })
     } catch (e) {
@@ -1418,6 +1575,7 @@ export default function App() {
     reportGenerationFeedback(activeRecipe, 'recipe_edited', { recipeId: activeRecipe.id })
     setActiveRecipe(annotateRecipeForProfile({ ...activeRecipe, ...patch }, culinaryProfile.profile))
     setEditorOpen(false)
+    void myRecipes.refresh()
   }
 
   // --- Archive ---
@@ -1454,6 +1612,7 @@ export default function App() {
       return id !== storedId && id !== target?.id
     }))
     handleClose()
+    void myRecipes.refresh()
     setArchiveNotice({ recipeId: storedId, name: target.name || 'Recipe', status: 'archived' })
   }
 
@@ -1471,6 +1630,7 @@ export default function App() {
         body: JSON.stringify({ recipeId: notice.recipeId }),
       })
       setArchiveNotice({ ...notice, status: res.ok ? 'restored' : 'restore-failed' })
+      if (res.ok) void myRecipes.refresh()
     } catch {
       setArchiveNotice({ ...notice, status: 'restore-failed' })
     }
@@ -1538,6 +1698,9 @@ export default function App() {
     }
     setEditorOpen(false)
     setNotesOpen(false)
+    setIsCooking(false)
+    // Dialogs return focus to the search box, which can arm this unseen.
+    setShowDropdown(false)
     clearActiveRecipe()
     setGeneratingName('')
     setErrorMsg('')
@@ -1599,23 +1762,13 @@ export default function App() {
         onOpenMcp={auth.token ? () => setMcpOpen(true) : undefined}
       />
       {pantryEnabled && pantry.available && (
-        <button
-          type="button"
-          className="pantry-home-entry"
-          onClick={() => setPantryOpen(true)}
-          aria-haspopup="dialog"
-          aria-label={pantryPlanningAvailable
+        <PantryHomeButton
+          label={pantryPlanningAvailable
             ? `My pantry, ${usablePantryItems.length} item${usablePantryItems.length === 1 ? '' : 's'}`
             : 'My pantry'}
-          title="My pantry"
-          data-testid="home-pantry-entry"
-        >
-          <svg className="pantry-home-entry-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-            <rect x="4" y="3" width="16" height="18" rx="2" />
-            <path d="M4 9h16M4 15h16" />
-            <path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01" />
-          </svg>
-        </button>
+          hidden={isDrawerOpen}
+          onClick={() => setPantryOpen(true)}
+        />
       )}
 
       <div className="omnibox-wrapper">
@@ -1654,6 +1807,7 @@ export default function App() {
               onChange={handleInputChange}
               onKeyDown={handleKeyDown}
               onFocus={handleInputFocus}
+              onClick={handleInputFocus}
               disabled={inputBusy}
               aria-autocomplete="list"
               aria-haspopup="listbox"
@@ -1662,7 +1816,6 @@ export default function App() {
               aria-activedescendant={dropdownVisible && activeOption ? activeOption.domId : undefined}
               aria-busy={status === 'searching'}
               aria-describedby={`omnibox-instructions omnibox-helper${status === 'error' && errorMsg ? ' omnibox-error' : ''}`}
-              autoFocus
               autoComplete="off"
               spellCheck="false"
             />
@@ -1738,9 +1891,10 @@ export default function App() {
           </p>
 
           {/* Loading label — for search/clip only; generate/elevate use GeneratingCard */}
-          {busy && (status === 'searching' || status === 'clipping') && (
+          {busy && (status === 'searching' || status === 'opening' || status === 'clipping') && (
             <div className="status-label" role="status" aria-live="polite">
               {status === 'searching' && 'Searching…'}
+              {status === 'opening' && 'Opening recipe…'}
               {status === 'clipping' && (clippingFromYouTube ? 'Clipping recipe from YouTube…' : 'Clipping recipe…')}
             </div>
           )}
@@ -1837,8 +1991,13 @@ export default function App() {
               )}
 
               {status !== 'searching' && searchResultsMatchInput && visibleOptions.length === 0 && (
-                <div className="dropdown-empty" role="status">
-                  No recipes found for "{input}"
+                <div className="dropdown-empty">
+                  <span role="status">No recipes found for "{input}"</span>
+                  {!offlineSearchNotice && (
+                    <button type="button" className="dropdown-generate-btn" onClick={() => doGenerate(input.trim())}>
+                      Generate “{input.trim()}”
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -1869,6 +2028,22 @@ export default function App() {
               </button>
             </div>
           </section>
+        )}
+
+        {isHome && (
+          <HomeOverview
+            today={mealPlan?.[toLocalDateString()]}
+            expiringItems={pantryPlanningAvailable ? expiringPantryItems : []}
+            library={myRecipes}
+            showAll={libraryOpen}
+            onShowAllChange={setLibraryOpen}
+            onOpenPlanned={(recipe) => setActiveRecipe(recipe)}
+            onOpenSaved={(recipe) => handleResultSelect(
+              annotateRecipeForProfile(recipe, culinaryProfile.profile, uncertaintyGuardsEnabled)
+            )}
+            onOpenPlanner={() => setIsDrawerOpen(true)}
+            onOpenPantry={() => setPantryOpen(true)}
+          />
         )}
 
         {/* GeneratingCard — shown while generate/elevate is in-flight */}
@@ -1904,7 +2079,7 @@ export default function App() {
         />
 
         {(status === 'generating' || status === 'elevating' || status === 'adapting') && generatingName && (
-          <GeneratingCard dishName={generatingName} />
+          <GeneratingCard dishName={generatingName} onCancel={cancelGeneration} />
         )}
 
         {/* Recipe card */}
@@ -1912,6 +2087,8 @@ export default function App() {
           <RecipeCard
             recipe={activeRecipe}
             onClose={handleClose}
+            cooking={isCooking}
+            onCookingChange={setIsCooking}
             onRegenerateImage={handleRegenerateImage}
             onElevate={() => setElevateComposerOpen(true)}
             onRevertElevation={preElevationRecipe && activeRecipe?.source === 'elevated' ? handleRevertElevation : undefined}

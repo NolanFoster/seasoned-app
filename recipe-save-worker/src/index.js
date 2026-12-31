@@ -286,6 +286,14 @@ function ownershipFailure(recipe, caller) {
   return { success: false, status: 403, code: 'not_owner', error: 'Only the person who saved this recipe can change it' };
 }
 
+/** Durable Object storage prefix for the recipes one user has saved. */
+function savedRecipePrefix(userId) {
+  return `saved:${encodeURIComponent(userId)}:`;
+}
+
+const DEFAULT_SAVED_PAGE_SIZE = 24;
+const MAX_SAVED_PAGE_SIZE = 50;
+
 /** A DO result as a response: failures carry their own `status` (default 400). */
 function resultResponse(result) {
   const { status, ...body } = result;
@@ -362,6 +370,8 @@ export class RecipeSaver {
         response = await this.handleArchive(request, requestId, false);
       } else if (path === '/status' && method === 'GET') {
         response = await this.handleStatus(request, requestId);
+      } else if (path === '/mine' && method === 'GET') {
+        response = await this.handleListSaved(request, requestId);
       } else if (path === '/get' && method === 'GET') {
         response = await this.handleGet(request, requestId);
       } else {
@@ -445,6 +455,9 @@ export class RecipeSaver {
               recipeId, 
               overwrite: options.overwrite 
             });
+            // The catalog is shared, so someone else may have stored this recipe
+            // first. It still belongs in the caller's own list.
+            await this.recordSavedRecipe(request, recipeId, requestId);
             return {
               success: false,
               error: 'Recipe already exists',
@@ -511,6 +524,7 @@ export class RecipeSaver {
           log('info', 'Saving recipe to KV storage', { requestId, recipeId });
           await this.env.RECIPE_STORAGE.put(recipeId, compressedData);
           log('info', 'Recipe saved to KV storage', { requestId, recipeId });
+          await this.recordSavedRecipe(request, recipeId, requestId);
 
           // Sync with search database
           log('info', 'Syncing with search database', { requestId, recipeId });
@@ -1000,6 +1014,64 @@ export class RecipeSaver {
     });
 
     return resultResponse(result);
+  }
+
+  /**
+   * Remember that the caller saved this recipe, keeping the first save time.
+   * The recipe itself is already stored, so a failure here only costs the list
+   * entry and must not fail the save.
+   */
+  async recordSavedRecipe(request, recipeId, requestId) {
+    const { userId } = callerOf(request);
+    if (!userId) return;
+    const key = `${savedRecipePrefix(userId)}${recipeId}`;
+    try {
+      if (await this.state.storage.get(key)) return;
+      await this.state.storage.put(key, { recipeId, savedAt: new Date().toISOString() });
+    } catch (error) {
+      log('warn', 'Failed to index saved recipe', { requestId, recipeId, error: error.message });
+    }
+  }
+
+  /**
+   * One page of the caller's saved recipes, newest first. Archived and deleted
+   * recipes are left out, so a page can be shorter than `limit`; `nextOffset`
+   * (null at the end) says whether there is more.
+   */
+  async handleListSaved(request, requestId) {
+    const { userId } = callerOf(request);
+    if (!userId) {
+      return jsonResponse({ success: false, error: 'Authentication required', code: 'authentication_required' }, 401);
+    }
+
+    const params = new URL(request.url).searchParams;
+    const limit = Math.min(Math.max(Number.parseInt(params.get('limit'), 10) || DEFAULT_SAVED_PAGE_SIZE, 1), MAX_SAVED_PAGE_SIZE);
+    const offset = Math.max(Number.parseInt(params.get('offset'), 10) || 0, 0);
+
+    const entries = [...(await this.state.storage.list({ prefix: savedRecipePrefix(userId) })).values()]
+      .sort((a, b) => String(b.savedAt).localeCompare(String(a.savedAt)));
+
+    const recipes = (await Promise.all(entries.slice(offset, offset + limit).map(async ({ recipeId, savedAt }) => {
+      try {
+        const compressed = await this.env.RECIPE_STORAGE.get(recipeId);
+        if (!compressed) return null;
+        const stored = await decompressData(compressed);
+        if (stored.archivedAt) return null;
+        const recipe = getIngredientEntityMode(this.env) === 'on'
+          ? stored
+          : withIngredientEntityFeature(stored, 'off').recipe;
+        return { ...withoutPrivateFields(recipe), id: recipeId, savedAt };
+      } catch (error) {
+        log('warn', 'Skipping unreadable saved recipe', { requestId, recipeId, error: error.message });
+        return null;
+      }
+    }))).filter(Boolean);
+
+    return jsonResponse({
+      success: true,
+      recipes,
+      nextOffset: offset + limit < entries.length ? offset + limit : null
+    });
   }
 
   async handleStatus(request, requestId) {
@@ -1855,6 +1927,20 @@ export default {
         const newHeaders = new Headers(doResponse.headers);
         Object.entries(corsHeaders).forEach(([k, v]) => newHeaders.set(k, v));
         return new Response(doResponse.body, { status: doResponse.status, headers: newHeaders });
+      }
+
+      // The signed-in user's own saved recipes
+      if (path === '/api/my-recipes' && method === 'GET') {
+        const auth = await authorizeWriteRequest(request, env);
+        const headers = { ...corsHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' };
+        if (!auth.ok) {
+          return new Response(JSON.stringify(auth.body), { status: auth.status, headers });
+        }
+        const stub = env.RECIPE_SAVER.get(env.RECIPE_SAVER.idFromName('global-recipe-saver'));
+        const doUrl = new URL(request.url);
+        doUrl.pathname = '/mine';
+        const doResponse = await stub.fetch(new Request(doUrl, withCallerIdentity(request, auth)));
+        return new Response(doResponse.body, { status: doResponse.status, headers });
       }
 
       // Route to Durable Object for all recipe operations

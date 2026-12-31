@@ -38,6 +38,7 @@ const FLAG_DEFAULTS = {
   'complete-meal-composer': true,
   'complete-meal-ai-pairings': true,
   'recipe-collections': true,
+  'my-recipes': true,
   'nutrition-overtrust-friction': true,
   'living-projects': true,
   'csa-produce-intake': true,
