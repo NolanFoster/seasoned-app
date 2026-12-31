@@ -61,8 +61,9 @@ The user's downstream token is sent only to `user-management-worker`. Recipe and
 | Meal plan | `meal_plan_get` | Default: next 7 days from the user's local today, at most 31 days (`include_empty_days` optional). Returns `today` and `time_zone` |
 | | `meal_plan_add` | Snapshots recipe ingredients on the plan; call `grocery_build_from_plan` to add them to the grocery list |
 | | `meal_plan_move`, `meal_plan_remove` | |
-| Recipes | `recipes_search`, `recipes_cookable`, `recipe_get` | Search/browse catalog, rank cookable recipes against pantry/expiring items, read full recipes (with `version`, and `archived` when set) |
-| | `recipe_save` | Save idempotently (`overwrite: false`); `generation_trace_id` reports a saved generated recipe as positive feedback |
+| Recipes | `recipes_search`, `recipes_cookable`, `recipe_get` | Search/browse catalog, rank cookable recipes against pantry/expiring items, read full recipes (with `version`, and `archived` when set; `share_url` when shareable) |
+| | `recipe_share_link` | Human-in-the-loop share URL for a saved recipe (`${RECIPE_VIEW_BASE_URL}/recipe/:id`). Give the link to the user; they review and share. Refuses unknown/archived recipes. Meal plans and grocery lists are not shareable |
+| | `recipe_save` | Save idempotently (`overwrite: false`); returns `share_url` for the view page; `generation_trace_id` reports a saved generated recipe as positive feedback. The stored `url` may still be a seasoned.app/mcp/... identifier for id stability — not a page to open |
 | | `recipe_update` | Fix fields of a recipe you saved (`name`, `description`, times, `recipe_yield`, whole `ingredients` / `instructions` lists). Needs `recipes:read` + `recipes:write`. Pass `expected_version` (from `recipe_get`) to fail instead of overwriting a newer edit; archived recipes must be restored first. Meals already planned keep their ingredient snapshot |
 | | `recipe_archive`, `recipe_restore` | Reversibly hide a recipe (duplicate, test) from search, browsing and `recipes_cookable` without deleting it; `recipe_get` and planned meals still work. Idempotent; the result says if the search index could not be updated, and repeating the call repairs it. There is deliberately no permanent delete tool |
 | Recipe AI | `recipe_generate` | Generate a recipe from a dish idea, ingredients, or the pantry (expiring first), with diet, allergen, time, servings, equipment, skill and spice constraints. Uses the pantry by default only when no dish or ingredients are named |
@@ -160,6 +161,14 @@ environment (see `wrangler.toml`). The deployed app talks to the **top-level**
 `user-management-worker`, so `deploy:live` is the MCP server for real users.
 `--env production` pairs with `user-management-worker-production`, which the
 app does not call.
+
+`RECIPE_VIEW_BASE_URL` (a wrangler var, not a secret) is the public recipe-view
+host used by `recipe_share_link` / `share_url`. Production is
+`https://recipe.seasonedapp.com` (same as `recipe-app`'s `VITE_RECIPE_VIEW_URL`).
+Preview and staging point at their own `*-recipe-view-worker` hosts so they do
+not hand out production links by accident. Anyone who has a recipe share URL can
+open that catalog recipe; personal notes, pantry, and identity are not on the
+page.
 
 1. **Bring the backend's database up to date first**:
    `npm run migrate:live` in `user-management-worker` (see its README). The

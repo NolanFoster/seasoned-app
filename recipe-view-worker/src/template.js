@@ -1,4 +1,4 @@
-import { formatIngredientLine, parseIngredientHeader, renderRecipeCard } from './renderRecipeCard.js';
+import { formatIngredientLine, isHttpUrl, parseIngredientHeader, renderRecipeCard } from './renderRecipeCard.js';
 
 // Generate the HTML template for the recipe page
 export function generateRecipeHTML(recipe) {
@@ -20,7 +20,8 @@ export function generateRecipeHTML(recipe) {
   const cookTime = normalised.cook_time;
   const ingredients = normalised.ingredients || [];
   const instructions = normalised.instructions || [];
-  const videoUrl = recipe.video_url || recipe.videoUrl || '';
+  const rawVideoUrl = recipe.video_url || recipe.videoUrl || '';
+  const videoUrl = isHttpUrl(rawVideoUrl) ? rawVideoUrl : '';
 
   // Compute total cook duration for wake lock auto-off
   const recipeDurationMins = parseDurationToMinutes(prepTime) + parseDurationToMinutes(cookTime);
@@ -62,6 +63,71 @@ export function generateRecipeHTML(recipe) {
   </div>
   
   <script>
+    // Share / copy — human action on this page; agents only hand out the URL.
+    (function() {
+      var btn = document.getElementById('share-btn');
+      if (!btn) return;
+      var status = document.createElement('span');
+      status.className = 'share-status';
+      status.setAttribute('role', 'status');
+      status.setAttribute('aria-live', 'polite');
+      btn.insertAdjacentElement('afterend', status);
+
+      function announce(message) {
+        status.textContent = message;
+        window.setTimeout(function() {
+          if (status.textContent === message) status.textContent = '';
+        }, 2000);
+      }
+
+      function copyLink(url) {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          return navigator.clipboard.writeText(url).then(function() {
+            announce('Link copied');
+          });
+        }
+        return new Promise(function(resolve, reject) {
+          try {
+            var input = document.createElement('textarea');
+            input.value = url;
+            input.setAttribute('readonly', '');
+            input.style.position = 'fixed';
+            input.style.left = '-9999px';
+            document.body.appendChild(input);
+            input.select();
+            var ok = document.execCommand('copy');
+            document.body.removeChild(input);
+            if (ok) {
+              announce('Link copied');
+              resolve();
+            } else {
+              reject(new Error('copy failed'));
+            }
+          } catch (err) {
+            reject(err);
+          }
+        });
+      }
+
+      btn.addEventListener('click', function() {
+        var url = window.location.href;
+        var title = ${scriptJson(name)};
+        if (navigator.share) {
+          navigator.share({ title: title, url: url }).catch(function(err) {
+            // Closing the share sheet is a decision not to share, not a failure.
+            if (err && err.name === 'AbortError') return;
+            copyLink(url).catch(function() {
+              announce('Could not copy link');
+            });
+          });
+          return;
+        }
+        copyLink(url).catch(function() {
+          announce('Could not copy link');
+        });
+      });
+    })();
+
     // Wake Lock
     (function() {
       var btn = document.getElementById('wake-lock-btn');
@@ -130,12 +196,12 @@ export function generateRecipeHTML(recipe) {
       var cookBtn = document.getElementById('cook-btn');
       if (!cookBtn) return;
 
-      var rawIngredients = ${JSON.stringify(
+      var rawIngredients = ${scriptJson(
         ingredients
           .filter(ing => ing != null && !parseIngredientHeader(ing))
           .map(ing => formatIngredientLine(ing))
       )};
-      var rawInstructions = ${JSON.stringify(
+      var rawInstructions = ${scriptJson(
         instructions.map(inst => typeof inst === 'string' ? inst : (inst.text || inst.name || String(inst)))
       )};
 
@@ -499,6 +565,15 @@ function parseDurationToMinutes(val) {
   return mins;
 }
 
+// JSON for an inline <script>. The HTML parser ends the script at "</script>"
+// even inside a string literal, so "<" must never appear in the output.
+function scriptJson(value) {
+  return JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
 // Server-side HTML escaping
 function escapeHtml(text) {
   if (!text) return '';
@@ -798,20 +873,46 @@ function generateStyles() {
       box-shadow: 0 0 12px rgba(255, 200, 0, 0.4);
     }
 
-    /* ── Cook Button ── */
+    /* ── Share / Cook ── */
+    .share-btn,
     .cook-btn {
-      display: flex;
+      display: inline-flex;
       align-items: center;
       gap: 6px;
+      margin-left: auto;
       padding: 7px 14px;
-      background: rgba(91,184,122,0.12);
-      border: 1px solid rgba(91,184,122,0.3);
       border-radius: var(--radius-sm);
-      color: #5bb87a;
       font-size: 0.875rem;
       font-weight: 600;
       cursor: pointer;
       transition: background 0.15s;
+    }
+    .share-btn {
+      background: rgba(122, 162, 200, 0.12);
+      border: 1px solid rgba(122, 162, 200, 0.35);
+      color: #7aa2c8;
+    }
+    .share-btn:hover {
+      background: rgba(122, 162, 200, 0.22);
+    }
+    .share-btn:focus-visible,
+    .cook-btn:focus-visible {
+      outline: 2px solid currentColor;
+      outline-offset: 2px;
+    }
+    .share-btn ~ .cook-btn {
+      margin-left: 0;
+    }
+    .share-status {
+      align-self: center;
+      font-size: 0.8rem;
+      color: var(--text-muted);
+      min-width: 4.5rem;
+    }
+    .cook-btn {
+      background: rgba(91,184,122,0.12);
+      border: 1px solid rgba(91,184,122,0.3);
+      color: #5bb87a;
     }
     .cook-btn:hover {
       background: rgba(91,184,122,0.22);

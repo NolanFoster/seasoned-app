@@ -31,3 +31,20 @@ describe('wrangler AUTH_WORKER binding', () => {
     ]);
   });
 });
+
+describe('wrangler RECIPE_VIEW_BASE_URL', () => {
+  it('sets a share base for every environment and keeps preview/staging off production', () => {
+    const toml = read('seasoned-mcp-worker/wrangler.toml');
+    const section = (name: string) => {
+      const match = toml.match(new RegExp(`\\[env\\.${name}\\]([\\s\\S]*?)(?=\\n\\[env\\.|$)`));
+      expect(match, `missing [env.${name}]`).toBeTruthy();
+      return match![1];
+    };
+    expect(toml).toMatch(/^RECIPE_VIEW_BASE_URL\s*=\s*"https:\/\/recipe\.seasonedapp\.com"$/m);
+    expect(section('preview')).toContain('RECIPE_VIEW_BASE_URL = "https://preview-recipe-view-worker.nolanfoster.workers.dev"');
+    expect(section('staging')).toContain('RECIPE_VIEW_BASE_URL = "https://staging-recipe-view-worker.nolanfoster.workers.dev"');
+    expect(section('production')).toContain('RECIPE_VIEW_BASE_URL = "https://recipe.seasonedapp.com"');
+    expect(section('preview')).not.toContain('recipe.seasonedapp.com');
+    expect(section('staging')).not.toContain('recipe.seasonedapp.com');
+  });
+});

@@ -27,7 +27,24 @@ const sourceBadgeMap = {
   clipped: { label: 'Clipped', color: '#5bb87a' },
   ai_generated: { label: 'AI Generated', color: '#c8a96e' },
   elevated: { label: 'Elevated', color: '#e8c87a' },
+  mcp_agent: { label: 'From agent', color: '#7aa2c8' },
 };
+
+/** Recipe links are user-supplied, so schemes like javascript: must not reach an href. */
+export function isHttpUrl(value) {
+  try {
+    return ['http:', 'https:'].includes(new URL(String(value)).protocol);
+  } catch {
+    return false;
+  }
+}
+
+/** External source links only — not seasoned.app storage identifiers. */
+export function shouldShowSourceLink(recipe) {
+  if (!isHttpUrl(recipe?.source_url)) return false;
+  if (recipe.source === 'ai_generated' || recipe.source === 'mcp_agent') return false;
+  return new URL(String(recipe.source_url)).hostname.replace(/^www\./, '') !== 'seasoned.app';
+}
 
 function renderUncertaintyNotice(recipe) {
   const summary = recipe.uncertaintySummary;
@@ -209,9 +226,12 @@ export function renderRecipeCard(recipe) {
     ${recipe.prep_time ? `<span class="recipe-meta-pill"><strong>Prep</strong> ${escapeHtml(parseDuration(recipe.prep_time))}</span>` : ''}
     ${recipe.cook_time ? `<span class="recipe-meta-pill"><strong>Cook</strong> ${escapeHtml(parseDuration(recipe.cook_time))}</span>` : ''}
     ${recipe.recipe_yield ? `<span class="recipe-meta-pill"><strong>Serves</strong> ${escapeHtml(String(recipe.recipe_yield))}</span>` : ''}
-    ${recipe.source_url && recipe.source !== 'ai_generated' ? `<a class="source-link" href="${escapeHtml(recipe.source_url)}" target="_blank" rel="noopener noreferrer">Source ↗</a>` : ''}
-    ${instructions.length > 0 ? `<button id="cook-btn" class="cook-btn" title="Step-by-step cooking mode" style="margin-left:auto">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+    ${shouldShowSourceLink(recipe) ? `<a class="source-link" href="${escapeHtml(recipe.source_url)}" target="_blank" rel="noopener noreferrer">Source ↗</a>` : ''}
+    <button type="button" id="share-btn" class="share-btn" title="Share recipe" aria-label="Share recipe">
+      Share
+    </button>
+    ${instructions.length > 0 ? `<button type="button" id="cook-btn" class="cook-btn" title="Step-by-step cooking mode">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
         <path d="M5 3l14 9-14 9V3z"/>
       </svg>
       Cook

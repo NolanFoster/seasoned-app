@@ -1,6 +1,7 @@
 import { z } from 'zod';
-import { BackendError, type RecipeArchiveOutcome } from '../backend';
-import { fail, guard, isRecord, ok, ToolInputError } from '../result';
+import { type RecipeArchiveOutcome } from '../backend';
+import { guard, isRecord, ok, ToolInputError } from '../result';
+import { buildRecipeShareUrl } from '../share';
 import {
   decodeHtmlEntities,
   normalizeName,
@@ -11,6 +12,9 @@ import {
   truncateWords,
 } from '../text';
 import { DESTRUCTIVE, IDEMPOTENT_WRITE, READ_ONLY, WRITE, type RegisterTools } from './context';
+
+/** Tell agents not to treat the storage identifier as something to open. */
+const SHARE_LINK_GUIDANCE = 'Give this link to the user so they can open it in a browser, review the recipe, and share it themselves. Do not open, post, email, or otherwise share it for them. Do not present seasoned.app/mcp/... identifiers as links to open; those are storage keys, not public pages.';
 
 function slugify(value: string): string {
   return normalizeName(value).replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'recipe';
@@ -71,7 +75,19 @@ function archiveResult(id: string, name: string, outcome: RecipeArchiveOutcome) 
   };
 }
 
-export const registerRecipeTools: RegisterTools = (server, { user, recipes, localDate }) => {
+export const registerRecipeTools: RegisterTools = (server, { env, user, recipes, localDate }) => {
+  const requireShareUrl = (recipeId: string) => {
+    const shareUrl = buildRecipeShareUrl(env.RECIPE_VIEW_BASE_URL, recipeId);
+    if (!shareUrl) {
+      throw new ToolInputError(
+        'Recipe share links are not configured for this Seasoned MCP environment (missing RECIPE_VIEW_BASE_URL).',
+        undefined,
+        'unavailable',
+      );
+    }
+    return shareUrl;
+  };
+
   server.registerTool('recipes_search', {
     title: 'Search or browse recipes',
     description: 'Search the Seasoned recipe catalog by words in the title, ingredients or tags, or omit/leave query blank to browse recent recipes with limit and offset. '
@@ -99,19 +115,57 @@ export const registerRecipeTools: RegisterTools = (server, { user, recipes, loca
 
   server.registerTool('recipe_get', {
     title: 'Get a recipe',
-    description: 'Read one recipe in full: ingredients, steps, times and servings. Also returns its version (pass it as expected_version to recipe_update) and whether it is archived.',
+    description: 'Read one recipe in full: ingredients, steps, times and servings. Also returns its version (pass it as expected_version to recipe_update) and whether it is archived. '
+      + 'When the recipe is shareable, includes share_url (a human-openable recipe-view page). For an explicit share handoff, prefer recipe_share_link. '
+      + 'Any source_url on seasoned.app is a storage identifier, not a page to open.',
     inputSchema: { id: z.string().trim().min(1).max(200) },
     annotations: READ_ONLY,
   }, ({ id }) => guard(async () => {
     const raw = await recipes.get(id);
     const recipe = normalizeRecipe(id, raw);
     const archived = typeof raw.archivedAt === 'string' && raw.archivedAt !== '';
+    const shareUrl = !archived ? buildRecipeShareUrl(env.RECIPE_VIEW_BASE_URL, id) : null;
     return ok(
       `${recipe.name}: ${recipe.ingredients.length} ingredient(s), ${recipe.instructions.length} step(s)${archived ? ' (archived: hidden from search; recipe_restore brings it back)' : ''}.`,
       {
         recipe,
         ...(typeof raw.version === 'number' ? { version: raw.version } : {}),
         ...(archived ? { archived: true, archived_at: raw.archivedAt } : {}),
+        ...(shareUrl ? { share_url: shareUrl } : {}),
+      },
+    );
+  }));
+
+  server.registerTool('recipe_share_link', {
+    title: 'Get a human-review share link for a recipe',
+    description: 'Return a working browser link to the existing Seasoned recipe view page for a saved recipe. '
+      + 'Human-in-the-loop: give the link to the user; they open it, review the recipe, and share it themselves. '
+      + 'Do not open, post, email, or otherwise share the link for them. '
+      + 'Do not present seasoned.app/mcp/... identifiers as links to open. '
+      + 'Refuses unknown or archived recipes. Meal plans and grocery lists are not shareable.',
+    inputSchema: {
+      id: z.string().trim().min(1).max(200).describe('Catalog recipe id from recipes_search, recipe_get, or recipe_save'),
+    },
+    annotations: READ_ONLY,
+  }, ({ id }) => guard(async () => {
+    const raw = await recipes.get(id);
+    const recipe = normalizeRecipe(id, raw);
+    if (typeof raw.archivedAt === 'string' && raw.archivedAt !== '') {
+      throw new ToolInputError(
+        `${recipe.name} is archived, so it cannot be shared. Restore it with recipe_restore first if the user still wants a link.`,
+        { recipe_id: id, archived_at: raw.archivedAt },
+        'conflict',
+      );
+    }
+    const shareUrl = requireShareUrl(id);
+    return ok(
+      `Share link for ${recipe.name}: ${shareUrl} ${SHARE_LINK_GUIDANCE}`,
+      {
+        recipe_id: id,
+        name: recipe.name,
+        share_url: shareUrl,
+        human_in_the_loop: true,
+        guidance: SHARE_LINK_GUIDANCE,
       },
     );
   }));
@@ -207,7 +261,8 @@ export const registerRecipeTools: RegisterTools = (server, { user, recipes, loca
       prep_time: z.string().trim().max(80).optional(),
       cook_time: z.string().trim().max(80).optional(),
       recipe_yield: z.union([z.string().trim().min(1).max(80), z.number().positive().max(200)]).optional(),
-      source_url: z.string().url().max(500).optional().describe('Optional canonical URL; if omitted a deterministic Seasoned MCP URL is generated'),
+      source_url: z.string().url().max(500).optional()
+        .describe('Optional external source URL. If omitted, a deterministic seasoned.app/mcp/... storage identifier is generated for id stability — that identifier is not a page to open; use share_url / recipe_share_link instead'),
       tags: z.array(z.string().trim().min(1).max(60)).max(20).optional(),
       cuisine: z.string().trim().max(80).optional(),
       image: z.string().url().max(500).optional(),
@@ -216,6 +271,8 @@ export const registerRecipeTools: RegisterTools = (server, { user, recipes, loca
     },
     annotations: IDEMPOTENT_WRITE,
   }, ({ name, description, ingredients, instructions, prep_time, cook_time, recipe_yield, source_url, tags, cuisine, image, generation_trace_id }) => guard(async () => {
+    // Recipe ids are SHA-256 of this URL. Keep the seasoned.app/mcp/... form so
+    // existing saves stay stable; never treat it as a human-openable link.
     const hash = (await sha256(JSON.stringify({ name: normalizeName(name), ingredients }))).slice(0, 12);
     const url = source_url ?? `https://seasoned.app/mcp/${slugify(name)}-${hash}`;
     const saved = await recipes.save({
@@ -249,13 +306,25 @@ export const registerRecipeTools: RegisterTools = (server, { user, recipes, loca
         feedbackRecorded = false;
       }
     }
+    // An existing recipe may have been archived since, and its page would not open.
+    // The save itself is settled, so a failed check only leaves the link out.
+    let shareable = true;
+    if (saved.alreadySaved) {
+      try {
+        shareable = !(await recipes.get(saved.id)).archivedAt;
+      } catch {
+        shareable = false;
+      }
+    }
+    const shareUrl = shareable ? buildRecipeShareUrl(env.RECIPE_VIEW_BASE_URL, saved.id) : null;
     return ok(
-      saved.alreadySaved ? `${name} is already saved in Seasoned.` : `Saved ${name} to Seasoned.`,
+      `${saved.alreadySaved ? `${name} is already saved in Seasoned.` : `Saved ${name} to Seasoned.`}${shareUrl ? ` Share link: ${shareUrl} ${SHARE_LINK_GUIDANCE}` : ''}`,
       {
         recipe_id: saved.id,
         already_saved: saved.alreadySaved,
         url,
         name,
+        ...(shareUrl ? { share_url: shareUrl } : {}),
         ...(feedbackRecorded !== undefined ? { feedback_recorded: feedbackRecorded } : {}),
       },
     );

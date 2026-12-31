@@ -130,6 +130,19 @@ export default {
         // The save worker returns data nested in a 'data' property
         const recipeData = recipe.data || recipe;
 
+        if (typeof recipeData.archivedAt === 'string' && recipeData.archivedAt !== '') {
+          return new Response(
+            generateErrorPage('Recipe archived', 'This recipe has been archived and is no longer available to view or share.'),
+            {
+              status: 404,
+              headers: {
+                ...corsHeaders,
+                'Content-Type': 'text/html;charset=UTF-8'
+              }
+            }
+          );
+        }
+
         // Generate HTML page
         const html = generateRecipeHTML(recipeData);
         

@@ -50,10 +50,10 @@ This document has two parts:
     on all write and admin/debug routes (`/api/nodes` writes, `/api/edges`
     writes, `/api/migrate-kv`, `/api/cleanup`, `/api/debug*`).
   - `recipe-app` and `clipper` forward auth headers on save/update/clip writes.
-- **`seasoned-mcp-worker`:** 30 tools (pantry, grocery, meal plan, recipes —
-  including `recipes_cookable`, `pantry_plan_for_recipe`, `recipe_save`), stateless
-  Streamable HTTP, scope-filtered tool discovery, and two-step pantry debits with
-  idempotent confirms.
+- **`seasoned-mcp-worker`:** 31 tools (pantry, grocery, meal plan, recipes —
+  including `recipes_cookable`, `pantry_plan_for_recipe`, `recipe_save`,
+  `recipe_share_link`), stateless Streamable HTTP, scope-filtered tool
+  discovery, and two-step pantry debits with idempotent confirms.
 - **Recipe AI tools:** `recipe_generate`, `recipe_adapt`, `recipe_pairings` and
   `meal_plan_generate` (two-step preview/apply via a KV-stored proposal) over
   recipe-generation-worker. They share a 30-recipe hourly budget, always
@@ -294,9 +294,10 @@ Conventions:
 | Tool | Hints | Input | Backed by |
 |---|---|---|---|
 | `recipes_search` | read-only | `query`, `limit?=10`, `max_total_minutes?` | `recipe-search-db /api/search` |
-| `recipe_get` | read-only | `id` | `/api/recipes/:id`, normalized to one schema (R4) |
+| `recipe_get` | read-only | `id` | `/api/recipes/:id`, normalized to one schema (R4). Includes `share_url` when the recipe is not archived and `RECIPE_VIEW_BASE_URL` is set. |
+| `recipe_share_link` | read-only | `id` | Builds `${RECIPE_VIEW_BASE_URL}/recipe/:id` for the existing recipe-view page. Human-in-the-loop: agent gives the link to the user; the user reviews and shares. Refuses unknown/archived recipes. Not for meal plans or grocery lists. |
 | `recipes_cookable` | read-only | `query?`, `max_missing?=2`, `prefer_expiring?=true` | search + `classifyGroceryItems` against the pantry; ranks by missing-ingredient count, boosts recipes that use expiring items |
-| `recipe_save` | write, idempotent | normalized recipe; `source_url?` | `POST /recipe/save` with `overwrite:false` only. **Gated behind R1.** Until per-user libraries exist (R2) this only adds to the catalog. |
+| `recipe_save` | write, idempotent | normalized recipe; `source_url?` | `POST /recipe/save` with `overwrite:false` only. Returns `share_url` for the view page; the stored `url` may remain a seasoned.app/mcp/... id key. **Gated behind R1.** Until per-user libraries exist (R2) this only adds to the catalog. |
 | `recipe_notes_list` / `recipe_note_add` | read / write | `recipe_id`, `body` | `/me/recipe-notes`: the per-user way for an agent to "edit" a recipe |
 | `recipe_generate` (optional) | write (LLM cost) | `prompt`, `constraints?` | `recipe-generation-worker /generate`, rate-limited per user |
 

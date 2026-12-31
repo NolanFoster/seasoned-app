@@ -48,7 +48,15 @@ export function jsonResponse(body: unknown, status: number): Response {
 
 export function makeEnv(overrides: Partial<Env> = {}): Env {
   const empty = fakeService({}).binding;
-  return { USER_MGMT: empty, RECIPE_SAVE: empty, SEARCH_DB: empty, JWT_SECRET: SECRET, ENVIRONMENT: 'test', ...overrides };
+  return {
+    USER_MGMT: empty,
+    RECIPE_SAVE: empty,
+    SEARCH_DB: empty,
+    JWT_SECRET: SECRET,
+    ENVIRONMENT: 'test',
+    RECIPE_VIEW_BASE_URL: 'https://recipe.example.test',
+    ...overrides,
+  };
 }
 
 /** A real MCP client speaking Streamable HTTP to the worker's fetch handler, in-process. */

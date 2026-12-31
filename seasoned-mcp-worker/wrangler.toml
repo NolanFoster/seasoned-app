@@ -37,10 +37,12 @@ enabled = true
 [vars]
 ENVIRONMENT = "production"
 MCP_RESOURCE_URL = "https://mcp.seasonedapp.com/mcp"
+# Same host the web app uses (recipe-app VITE_RECIPE_VIEW_URL).
+RECIPE_VIEW_BASE_URL = "https://recipe.seasonedapp.com"
 
 [env.preview]
 name = "seasoned-mcp-worker-preview"
-vars = { ENVIRONMENT = "preview" }
+vars = { ENVIRONMENT = "preview", RECIPE_VIEW_BASE_URL = "https://preview-recipe-view-worker.nolanfoster.workers.dev" }
 services = [
   { binding = "AUTH_WORKER", service = "auth-worker-preview" },
   { binding = "USER_MGMT", service = "user-management-worker-preview" },
@@ -51,7 +53,7 @@ services = [
 
 [env.staging]
 name = "seasoned-mcp-worker-staging"
-vars = { ENVIRONMENT = "staging" }
+vars = { ENVIRONMENT = "staging", RECIPE_VIEW_BASE_URL = "https://staging-recipe-view-worker.nolanfoster.workers.dev" }
 services = [
   { binding = "AUTH_WORKER", service = "auth-worker-staging" },
   { binding = "USER_MGMT", service = "user-management-worker-staging" },
@@ -62,7 +64,7 @@ services = [
 
 [env.production]
 name = "seasoned-mcp-worker-production"
-vars = { ENVIRONMENT = "production", MCP_RESOURCE_URL = "https://mcp.seasonedapp.com/mcp" }
+vars = { ENVIRONMENT = "production", MCP_RESOURCE_URL = "https://mcp.seasonedapp.com/mcp", RECIPE_VIEW_BASE_URL = "https://recipe.seasonedapp.com" }
 services = [
   { binding = "AUTH_WORKER", service = "auth-worker-production" },
   { binding = "USER_MGMT", service = "user-management-worker-production" },
