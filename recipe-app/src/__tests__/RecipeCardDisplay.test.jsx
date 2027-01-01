@@ -784,3 +784,99 @@ describe('Hook-order stability across recipe transitions (#692)', () => {
     }
   })
 })
+
+
+describe('Issue #704 UI fixes in RecipeCardDisplay', () => {
+  test('renders Est. Cost disclaimer inside an accessible disclosure instead of hover-only title', () => {
+    render(<RecipeCardDisplay recipe={{
+      name: 'Simple Rice Bowl',
+      ingredients: ['1 cup rice', '1 tbsp olive oil'],
+      instructions: ['Cook rice.'],
+    }} />)
+
+    const summary = screen.getByText(/Est\. Cost/i).closest('summary')
+    expect(summary).toBeInTheDocument()
+    expect(summary).not.toHaveAttribute('title')
+    const details = summary.closest('details')
+    expect(details).not.toHaveAttribute('open')
+    fireEvent.click(summary)
+    expect(details).toHaveAttribute('open')
+    expect(screen.getByText(/Estimated cost based on regional pantry staples/i)).toBeVisible()
+  })
+
+  test('renders all Transform Tomorrow steps, filters by allergens/diet, and wires View/Plan CTAs', () => {
+    const onSelectTransform = jest.fn()
+    const onPlanTransform = jest.fn()
+
+    const { rerender } = render(<RecipeCardDisplay
+      recipe={{
+        name: 'Sunday Roast Chicken',
+        ingredients: ['1 whole chicken', 'rosemary'],
+        instructions: ['Roast chicken.'],
+      }}
+      onSelectTransform={onSelectTransform}
+      onPlanTransform={onPlanTransform}
+      plannedTransformIds={['chicken_tinga_tacos']}
+    />)
+
+    // Full steps rendered (not truncated after instructions[0])
+    expect(screen.getByText('Shred cooked chicken.')).toBeInTheDocument()
+    expect(screen.getByText(/Simmer with blended chipotle tomato sauce/i)).toBeInTheDocument()
+    expect(screen.getByText(/Serve in warm tortillas/i)).toBeInTheDocument()
+
+    // View Remix Recipe & Plan for Tomorrow buttons wired
+    const viewButtons = screen.getAllByRole('button', { name: /View Remix Recipe/i })
+    fireEvent.click(viewButtons[0])
+    expect(onSelectTransform).toHaveBeenCalledWith(expect.objectContaining({
+      id: 'remix-chicken_tinga_tacos',
+      name: 'Chicken Tinga Tacos',
+      generationMethod: 'leftover-transform',
+    }))
+
+    expect(screen.getByRole('button', { name: /Planned for Tomorrow ✓/i })).toBeInTheDocument()
+    const planButtons = screen.getAllByRole('button', { name: 'Plan for Tomorrow' })
+    fireEvent.click(planButtons[0])
+    expect(onPlanTransform).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'remix-chicken_fried_rice' }),
+      'chicken_fried_rice',
+    )
+
+    // Desserts no longer show a spurious frittata fallback
+    rerender(<RecipeCardDisplay recipe={{
+      name: 'Vegan Chocolate Mousse',
+      ingredients: ['dark chocolate', 'coconut cream'],
+      instructions: ['Whip and chill.'],
+    }} />)
+    expect(screen.queryByText('🔄 Transform Tomorrow')).not.toBeInTheDocument()
+
+    // Allergen & dietary filtering suppresses unsafe remixes
+    rerender(<RecipeCardDisplay
+      recipe={{
+        name: 'Herb Roast Turkey',
+        ingredients: ['1 whole turkey'],
+        instructions: ['Roast turkey.'],
+        appliedConstraints: { hardAllergens: ['milk', 'eggs'] },
+      }}
+    />)
+    expect(screen.getByText('Thanksgiving Turkey Stock')).toBeInTheDocument()
+    expect(screen.queryByText('Turkey Pot Pie')).not.toBeInTheDocument()
+    expect(screen.queryByText('Turkey Hash with Eggs')).not.toBeInTheDocument()
+  })
+
+  test('forwards onGoalAdaptClick into NutritionPanel', () => {
+    const onGoalAdaptClick = jest.fn()
+    render(<RecipeCardDisplay
+      recipe={{
+        name: 'Pasta',
+        ingredients: ['pasta'],
+        instructions: ['Boil.'],
+        nutrition: { calories: '400', proteinContent: '12g' },
+      }}
+      onGoalAdaptClick={onGoalAdaptClick}
+    />)
+
+    const adaptBtn = screen.getByRole('button', { name: /Align closer to nutrition goals/i })
+    fireEvent.click(adaptBtn)
+    expect(onGoalAdaptClick).toHaveBeenCalledTimes(1)
+  })
+})

@@ -574,3 +574,84 @@ describe('RecipeCard — print', () => {
     expect(css).toMatch(/\.cook-btn/)
   })
 });
+
+
+describe('RecipeCard — Transform Tomorrow & NutritionPanel goal-adapt (#704)', () => {
+  test('opens Next-Day Remix modal, cooks remix, and plans remix for tomorrow', () => {
+    const onRecipePlanned = jest.fn();
+    render(
+      <MealPlanProvider>
+        <RecipeCard
+          recipe={{
+            ...baseRecipe,
+            name: 'Sunday Roast Chicken',
+            ingredients: ['1 whole chicken', 'rosemary'],
+            instructions: ['Roast at 400F.'],
+          }}
+          onClose={jest.fn()}
+          onElevate={jest.fn()}
+          isElevating={false}
+          onRecipePlanned={onRecipePlanned}
+        />
+      </MealPlanProvider>
+    );
+
+    // Open remix modal, close with close button
+    const viewButtons = screen.getAllByRole('button', { name: /View Remix Recipe/i });
+    fireEvent.click(viewButtons[0]);
+    expect(screen.getByText('🔄 Next-Day Remix')).toBeInTheDocument();
+    expect(document.getElementById('remix-recipe-title')).toHaveTextContent('Chicken Tinga Tacos');
+    fireEvent.click(screen.getByRole('button', { name: /Close remix recipe/i }));
+    expect(screen.queryByText('🔄 Next-Day Remix')).not.toBeInTheDocument();
+
+    // Re-open, close on backdrop mouseDown
+    fireEvent.click(screen.getAllByRole('button', { name: /View Remix Recipe/i })[0]);
+    const overlay = document.querySelector('.side-recipe-modal-overlay');
+    fireEvent.mouseDown(overlay);
+    expect(screen.queryByText('🔄 Next-Day Remix')).not.toBeInTheDocument();
+
+    // Re-open, Plan for Tomorrow from inside the modal, then Escape closes it
+    fireEvent.click(screen.getAllByRole('button', { name: /View Remix Recipe/i })[0]);
+    const remixDialogForPlan = screen.getByRole('dialog', { name: /Chicken Tinga Tacos/i });
+    const modalPlanBtn = remixDialogForPlan.querySelector('.leftover-cascade-btn--plan');
+    fireEvent.click(modalPlanBtn);
+    expect(onRecipePlanned).toHaveBeenCalledWith(expect.objectContaining({
+      id: 'remix-chicken_tinga_tacos',
+      name: 'Chicken Tinga Tacos',
+    }));
+    expect(screen.getAllByRole('button', { name: /Planned for Tomorrow ✓/i }).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('Added to planner')).toBeInTheDocument();
+
+    // Escape closes remix modal
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByText('🔄 Next-Day Remix')).not.toBeInTheDocument();
+
+    // Plan second remix directly from card
+    const planButtons = screen.getAllByRole('button', { name: 'Plan for Tomorrow' });
+    fireEvent.click(planButtons[0]);
+    expect(onRecipePlanned).toHaveBeenCalledWith(expect.objectContaining({
+      id: 'remix-chicken_fried_rice',
+      name: 'Quick Chicken Fried Rice',
+    }));
+    expect(screen.getAllByRole('button', { name: /Planned for Tomorrow ✓/i })).toHaveLength(2);
+    expect(screen.getByText('Added to planner')).toBeInTheDocument();
+
+    // Re-open remix modal and launch Cook mode for the remix
+    fireEvent.click(screen.getAllByRole('button', { name: /View Remix Recipe/i })[0]);
+    const remixDialog = screen.getByRole('dialog', { name: /Chicken Tinga Tacos/i });
+    const cookBtn = remixDialog.querySelector('.cook-btn');
+    fireEvent.click(cookBtn);
+    expect(screen.queryByText('🔄 Next-Day Remix')).not.toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: /Cooking navigator/i })).toBeInTheDocument();
+  });
+
+  test('wires NutritionPanel goal-adapt button to onGoalAdapt when recipe-adapt flag is enabled', () => {
+    const onGoalAdapt = jest.fn();
+    renderCard({
+      nutrition: { calories: '450', proteinContent: '20g' },
+    }, { onGoalAdapt });
+
+    fireEvent.click(screen.getByRole('button', { name: /Align closer to nutrition goals/i }));
+    expect(onGoalAdapt).toHaveBeenCalledTimes(1);
+  });
+});

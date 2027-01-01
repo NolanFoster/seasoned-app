@@ -1499,3 +1499,41 @@ describe('offline recipe search fallback', () => {
     expect(screen.getByText(/Offline — searching saved & cached recipes/i)).toBeInTheDocument();
   });
 });
+
+
+describe('NutritionPanel goal-adapt wiring in App (#704)', () => {
+  test('opens AdaptComposer pre-seeded with nutrition focus when clicking Align closer to nutrition goals', async () => {
+    mockFetchOk({
+      results: [{ id: 'nutr-1', name: 'Pasta Primavera', ingredients: ['pasta'], instructions: ['Boil.'] }],
+    });
+    mockFetchOk({
+      id: 'nutr-1',
+      name: 'Pasta Primavera',
+      ingredients: ['2 cups pasta', '1 cup zucchini'],
+      instructions: ['Boil pasta and toss with zucchini.'],
+      nutrition: {
+        calories: '420',
+        proteinContent: '14g',
+        carbohydrateContent: '62g',
+        fatContent: '10g',
+      },
+      nutritionProvenance: { coverage_pct: 90, estimated: false },
+    });
+
+    renderApp();
+    setInputValue('pasta');
+    pressEnter();
+    await waitFor(() => screen.getByText('Pasta Primavera'));
+    fireEvent.click(screen.getByText('Pasta Primavera'));
+    await waitFor(() => screen.getByRole('heading', { name: /Pasta Primavera/i }));
+
+    fireEvent.click(screen.getByRole('button', { name: /Align closer to nutrition goals/i }));
+
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument());
+    expect(screen.getByRole('combobox', { name: /Nutrition focus/i })).toHaveValue('high_protein');
+
+    // Closing resets pre-seeded focus for subsequent regular Adapt opens
+    fireEvent.click(screen.getByRole('button', { name: /Close recipe adaptation/i }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+});

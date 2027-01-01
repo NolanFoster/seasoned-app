@@ -408,6 +408,7 @@ export default function App() {
   const [mcpOpen, setMcpOpen] = useState(false)
   const [generationComposerOpen, setGenerationComposerOpen] = useState(false)
   const [adaptComposerOpen, setAdaptComposerOpen] = useState(false)
+  const [adaptInitialNutritionFocus, setAdaptInitialNutritionFocus] = useState('')
   const [elevateComposerOpen, setElevateComposerOpen] = useState(false)
   const [preElevationRecipe, setPreElevationRecipe] = useState(null)
   const preferenceLearningEnabled = useFlag('preference-learning')
@@ -1890,7 +1891,11 @@ export default function App() {
           recipe={activeRecipe}
           profile={culinaryProfile.profile}
           busy={status === 'adapting'}
-          onClose={() => setAdaptComposerOpen(false)}
+          initialNutritionFocus={adaptInitialNutritionFocus}
+          onClose={() => {
+            setAdaptComposerOpen(false)
+            setAdaptInitialNutritionFocus('')
+          }}
           onAdapt={handleAdapt}
         />
 
@@ -1916,7 +1921,15 @@ export default function App() {
             onRegenerateImage={handleRegenerateImage}
             onElevate={() => setElevateComposerOpen(true)}
             onRevertElevation={preElevationRecipe && activeRecipe?.source === 'elevated' ? handleRevertElevation : undefined}
-            onAdapt={recipeAdaptEnabled ? () => setAdaptComposerOpen(true) : undefined}
+            onAdapt={recipeAdaptEnabled ? () => {
+              setAdaptInitialNutritionFocus('')
+              setAdaptComposerOpen(true)
+            } : undefined}
+            onGoalAdapt={recipeAdaptEnabled ? () => {
+              setAdaptInitialNutritionFocus(culinaryProfile.profile?.nutrition_goals?.focus || 'high_protein')
+              setAdaptComposerOpen(true)
+            } : undefined}
+            profileDietary={culinaryProfileEnabled ? culinaryProfile.profile?.diet_tags || [] : []}
             isElevating={status === 'elevating'}
             isAdapting={status === 'adapting'}
             onSave={() => doSave(activeRecipe)}

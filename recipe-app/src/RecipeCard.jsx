@@ -7,6 +7,7 @@ import DaySelector from './DaySelector.jsx'
 import { useMealPlan } from './MealPlanContext.jsx'
 import usePairedSides from './usePairedSides.js'
 import { parseServings, scaleRecipe } from '../../shared/recipe-scale.js'
+import { toLocalDateString } from './utils/localDate.js'
 
 export { parseDuration }
 
@@ -27,6 +28,8 @@ export default function RecipeCard({
   onElevate,
   onRevertElevation,
   onAdapt,
+  onGoalAdapt,
+  profileDietary = [],
   isElevating,
   isAdapting = false,
   onSave,
@@ -57,6 +60,8 @@ export default function RecipeCard({
   const [isCooking, setIsCooking] = useState(false)
   const [multiCookRecipes, setMultiCookRecipes] = useState(null)
   const [viewingSideRecipe, setViewingSideRecipe] = useState(null)
+  const [viewingTransformRecipe, setViewingTransformRecipe] = useState(null)
+  const [plannedTransformIds, setPlannedTransformIds] = useState([])
   const [cookBlocked, setCookBlocked] = useState(false)
   const [wakeLockActive, setWakeLockActive] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -233,7 +238,22 @@ export default function RecipeCard({
     setDisplayRecipe(recipe)
     setServingTarget(parseServings(recipe?.recipe_yield) || '')
     setScaleNotice('')
+    setViewingSideRecipe(null)
+    setViewingTransformRecipe(null)
+    setPlannedTransformIds([])
   }, [recipeContentKey, recipe])
+
+  useEffect(() => {
+    if (!viewingSideRecipe && !viewingTransformRecipe) return undefined
+    function handleModalEscape(event) {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      if (viewingTransformRecipe) setViewingTransformRecipe(null)
+      if (viewingSideRecipe) setViewingSideRecipe(null)
+    }
+    document.addEventListener('keydown', handleModalEscape)
+    return () => document.removeEventListener('keydown', handleModalEscape)
+  }, [viewingSideRecipe, viewingTransformRecipe])
 
   function applyScale() {
     const result = scaleRecipe(displayRecipe, servingTarget)
@@ -273,6 +293,25 @@ export default function RecipeCard({
       } catch {
         setPlannerFeedback('error')
       }
+    }
+    clearTimeout(plannerFeedbackTimerRef.current)
+    plannerFeedbackTimerRef.current = setTimeout(() => setPlannerFeedback(null), 2500)
+  }
+
+  function handlePlanTransform(remixRecipe, transformId) {
+    if (!canAddToPlanner || !remixRecipe) return
+    const tomorrow = new Date()
+    tomorrow.setDate(tomorrow.getDate() + 1)
+    const dateString = toLocalDateString(tomorrow)
+    try {
+      mealPlanContext.addMeal(dateString, 'dinner', remixRecipe)
+      onRecipePlanned?.(remixRecipe)
+      if (transformId) {
+        setPlannedTransformIds((prev) => (prev.includes(transformId) ? prev : [...prev, transformId]))
+      }
+      setPlannerFeedback('success')
+    } catch {
+      setPlannerFeedback('error')
     }
     clearTimeout(plannerFeedbackTimerRef.current)
     plannerFeedbackTimerRef.current = setTimeout(() => setPlannerFeedback(null), 2500)
@@ -790,10 +829,21 @@ export default function RecipeCard({
           setMultiCookRecipes(allRecipes)
           setIsCooking(true)
         }}
+        onGoalAdaptClick={recipeAdaptEnabled ? (onGoalAdapt || onAdapt) : undefined}
+        profileDietary={profileDietary}
+        onSelectTransform={(remixRecipe) => setViewingTransformRecipe(remixRecipe)}
+        onPlanTransform={canAddToPlanner ? handlePlanTransform : undefined}
+        plannedTransformIds={plannedTransformIds}
       />
 
       {viewingSideRecipe && (
-        <div className="side-recipe-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="side-recipe-title">
+        <div
+          className="side-recipe-modal-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="side-recipe-title"
+          onMouseDown={(event) => { if (event.target === event.currentTarget) setViewingSideRecipe(null) }}
+        >
           <div className="side-recipe-modal-card">
             <div className="side-recipe-modal-header">
               <div>
@@ -823,9 +873,60 @@ export default function RecipeCard({
         </div>
       )}
 
+      {viewingTransformRecipe && (() => {
+        const transformId = viewingTransformRecipe.id?.replace(/^remix-/, '')
+        const isPlanned = transformId && plannedTransformIds.includes(transformId)
+        return (
+          <div
+            className="side-recipe-modal-overlay"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="remix-recipe-title"
+            onMouseDown={(event) => { if (event.target === event.currentTarget) setViewingTransformRecipe(null) }}
+          >
+            <div className="side-recipe-modal-card">
+              <div className="side-recipe-modal-header">
+                <div>
+                  <span className="side-recipe-badge">🔄 Next-Day Remix</span>
+                  <h2 id="remix-recipe-title">{viewingTransformRecipe.name}</h2>
+                </div>
+                <button
+                  type="button"
+                  className="side-recipe-close-btn"
+                  onClick={() => setViewingTransformRecipe(null)}
+                  aria-label="Close remix recipe"
+                >
+                  ✕
+                </button>
+              </div>
+              <div className="side-recipe-modal-body">
+                <RecipeCardDisplay
+                  recipe={viewingTransformRecipe}
+                  onCookClick={() => {
+                    const target = viewingTransformRecipe
+                    setViewingTransformRecipe(null)
+                    setMultiCookRecipes([target])
+                    setIsCooking(true)
+                  }}
+                  primaryActions={canAddToPlanner ? (
+                    <button
+                      type="button"
+                      className={`leftover-cascade-btn leftover-cascade-btn--plan${isPlanned ? ' is-planned' : ''}`}
+                      onClick={() => handlePlanTransform(viewingTransformRecipe, transformId)}
+                    >
+                      {isPlanned ? 'Planned for Tomorrow ✓' : 'Plan for Tomorrow'}
+                    </button>
+                  ) : null}
+                />
+              </div>
+            </div>
+          </div>
+        )
+      })()}
+
       {isCooking && (
         <CookingNavigator
-          recipe={displayRecipe}
+          recipe={multiCookRecipes?.[0] || displayRecipe}
           recipes={multiCookRecipes || [displayRecipe]}
           onClose={() => {
             setIsCooking(false)
