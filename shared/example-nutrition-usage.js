@@ -262,8 +262,7 @@ POST /enhance-recipe
 Environment Variables Required:
 - FDC_API_KEY: Your USDA FoodData Central API key
 
-Example wrangler.toml:
-[vars]
-FDC_API_KEY = "BTC4bopPVhYCMm30a7XtTojgvd3DFQBV86dO9n0K"
+Set it as a Worker secret (never in wrangler.toml):
+wrangler secret put FDC_API_KEY
 
 */
