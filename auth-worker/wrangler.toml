@@ -1,6 +1,6 @@
 # Top-level script name is what Cloudflare Workers Builds deploys
-# (GitHub check "Workers Builds: auth-worker"). recipe-save-worker binds
-# AUTH_WORKER to this script for live traffic.
+# (GitHub check "Workers Builds: auth-worker"). Live seasoned-mcp-worker and
+# recipe-save-worker bind auth-worker-production below, not this script.
 # Do not rename without updating those service bindings and the Workers Builds
 # project together. auth.seasonedapp.com is still on [env.production] below
 # (script auth-worker-production) until that custom domain is moved here.
@@ -99,7 +99,8 @@ service = "user-management-worker-preview"
 enabled = true
 
 # Custom-domain script for https://auth.seasonedapp.com (web app login).
-# seasoned-mcp-worker also binds it. It is a separate script from the top-level
+# seasoned-mcp-worker mints agent tokens here and recipe-save-worker validates
+# them here, so both must bind it. It is a separate script from the top-level
 # one above, with its own Workers Builds project (GitHub check "Workers Builds:
 # auth-worker-production", deploy command `npx wrangler deploy --env production`).
 [env.production]
