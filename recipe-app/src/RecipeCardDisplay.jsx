@@ -25,7 +25,7 @@ const sourceBadgeMap = {
 import { estimateRecipeCost } from '../../shared/ingredient-cost-heuristics.js'
 import { composeMealSides, pairSideToRecipeObject } from '../../shared/complete-meal.js'
 import { computeTrafficLights, computeNutritionConfidence } from '../../shared/nutrition-friction.js'
-import { suggestLeftoverTransforms } from '../../shared/leftover-transforms.js'
+import { suggestLeftoverTransforms, transformToRecipeObject } from '../../shared/leftover-transforms.js'
 import { evaluateRatioIntegrity } from '../../shared/ratio-integrity.js'
 import { groupIngredientsBySection } from '../../shared/ingredient-sections.js'
 import { useFlag } from './flaggly.js'
@@ -219,6 +219,7 @@ const provenanceMethodLabels = {
   'llama-ai-recipe-adapt': 'AI adapted',
   'mock-ai': 'Local adaptation preview',
   mock: 'Local generation preview',
+  'leftover-transform': 'Leftover remix',
 }
 
 function provenanceMethodLabel(value, source) {
@@ -747,6 +748,11 @@ export default function RecipeCardDisplay({
   pairedSides,
   pairingsPending = false,
   pairingsSectionRef,
+  onGoalAdaptClick,
+  profileDietary = [],
+  onSelectTransform,
+  onPlanTransform,
+  plannedTransformIds = [],
 }) {
   const completeMealComposerEnabled = useFlag('complete-meal-composer')
   const leftoverTransformCascadeEnabled = useFlag('leftover-transform-cascade')
@@ -882,13 +888,12 @@ export default function RecipeCardDisplay({
           {hasIngredients && (() => {
             const costInfo = estimateRecipeCost(recipe)
             return (
-              <span
-                className="recipe-meta-pill recipe-meta-pill--cost"
-                title={costInfo.disclaimer}
-                style={{ cursor: 'help' }}
-              >
-                <strong>Est. Cost</strong> ${costInfo.estimatedCostPerServingUsd.toFixed(2)}/serving ({costInfo.costBand === 'low' ? '$' : costInfo.costBand === 'medium' ? '$$' : '$$$'})
-              </span>
+              <details className="recipe-meta-cost-disclosure">
+                <summary className="recipe-meta-pill recipe-meta-pill--cost">
+                  <strong>Est. Cost</strong> ${costInfo.estimatedCostPerServingUsd.toFixed(2)}/serving ({costInfo.costBand === 'low' ? '$' : costInfo.costBand === 'medium' ? '$$' : '$$$'})
+                </summary>
+                <p className="recipe-meta-cost-disclaimer">{costInfo.disclaimer}</p>
+              </details>
             )
           })()}
           {recipe.source_url && recipe.source !== 'ai_generated' && (
@@ -1011,7 +1016,7 @@ export default function RecipeCardDisplay({
                 )}
               </section>
             )}
-            <NutritionPanel recipe={recipe} />
+            <NutritionPanel recipe={recipe} onGoalAdaptClick={onGoalAdaptClick} />
           </div>
         </details>
       )}
@@ -1090,8 +1095,12 @@ export default function RecipeCardDisplay({
         )
       })()}
 
-      {leftoverTransformCascadeEnabled && (() => {
-        const transforms = suggestLeftoverTransforms(recipe)
+      {leftoverTransformCascadeEnabled && recipe.generationMethod !== 'leftover-transform' && (() => {
+        const dietary = Array.from(new Set([
+          ...(Array.isArray(recipe.appliedConstraints?.dietary) ? recipe.appliedConstraints.dietary : []),
+          ...(Array.isArray(profileDietary) ? profileDietary : []),
+        ]))
+        const transforms = suggestLeftoverTransforms(recipe, { hardAllergens, dietary })
         if (transforms.length === 0) return null
         return (
           <section className="leftover-cascade-section" aria-label="Next-day remix cascade">
@@ -1100,18 +1109,52 @@ export default function RecipeCardDisplay({
               <span className="leftover-cascade-tagline">Intentional next-day meals from these cooked components (not "leftovers again")</span>
             </div>
             <div className="leftover-cascade-grid">
-              {transforms.map((t) => (
-                <div key={t.id} className="leftover-cascade-card">
-                  <div className="leftover-cascade-card-header">
-                    <strong>{t.title}</strong>
-                    <span className="leftover-cascade-pill">~{t.effortMin}m effort</span>
+              {transforms.map((t) => {
+                const remixRecipe = transformToRecipeObject(t, recipe)
+                const isPlanned = plannedTransformIds.includes(t.id)
+                return (
+                  <div key={t.id} className="leftover-cascade-card">
+                    <div className="leftover-cascade-card-header">
+                      <strong>{t.title}</strong>
+                      <span className="leftover-cascade-pill">
+                        ~{t.effortMin}m{t.yieldServings ? ` · ${t.yieldServings} servings` : ' effort'}
+                      </span>
+                    </div>
+                    <p className="leftover-cascade-fresh">
+                      <strong>Fresh finishers needed:</strong> {t.requiresFresh.join(', ')}
+                    </p>
+                    {Array.isArray(t.instructions) && t.instructions.length > 0 && (
+                      <ol className="leftover-cascade-steps">
+                        {t.instructions.map((step, idx) => (
+                          <li key={idx}>{step}</li>
+                        ))}
+                      </ol>
+                    )}
+                    {(onSelectTransform || onPlanTransform) && (
+                      <div className="leftover-cascade-actions">
+                        {onSelectTransform && (
+                          <button
+                            type="button"
+                            className="leftover-cascade-btn"
+                            onClick={() => onSelectTransform(remixRecipe)}
+                          >
+                            View Remix Recipe ↗
+                          </button>
+                        )}
+                        {onPlanTransform && (
+                          <button
+                            type="button"
+                            className={`leftover-cascade-btn leftover-cascade-btn--plan${isPlanned ? ' is-planned' : ''}`}
+                            onClick={() => onPlanTransform(remixRecipe, t.id)}
+                          >
+                            {isPlanned ? 'Planned for Tomorrow ✓' : 'Plan for Tomorrow'}
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
-                  <p className="leftover-cascade-fresh">
-                    <strong>Fresh finishers needed:</strong> {t.requiresFresh.join(', ')}
-                  </p>
-                  <p className="leftover-cascade-inst">{t.instructions[0]}</p>
-                </div>
-              ))}
+                )
+              })}
             </div>
           </section>
         )

@@ -26,13 +26,13 @@ const QUICK_ADAPTATIONS = [
   { label: 'Kid-mild', spiceLevel: 1 },
 ]
 
-function initialForm(profile) {
+function initialForm(profile, initialNutritionFocus = '') {
   return {
     dietary: [],
     equipment: [],
     servings: profile?.default_servings ?? 4,
     maxCookTime: profile?.max_cook_time_min ?? 60,
-    nutritionFocus: '',
+    nutritionFocus: initialNutritionFocus || '',
     spiceLevel: profile?.spice_level ?? 2,
     excludeIngredients: '',
     preserveNote: '',
@@ -60,20 +60,20 @@ function isQuickAdaptationActive(form, adaptation) {
   return false
 }
 
-export default function AdaptComposer({ open, recipe, profile, busy, onClose, onAdapt }) {
-  const [form, setForm] = useState(() => initialForm(profile))
+export default function AdaptComposer({ open, recipe, profile, busy, onClose, onAdapt, initialNutritionFocus = '' }) {
+  const [form, setForm] = useState(() => initialForm(profile, initialNutritionFocus))
   const firstFieldRef = useRef(null)
 
   useEffect(() => {
     if (!open) return
-    setForm(initialForm(profile))
+    setForm(initialForm(profile, initialNutritionFocus))
     const focusFirstField = () => firstFieldRef.current?.focus()
     if (typeof window !== 'undefined' && window.requestAnimationFrame) {
       window.requestAnimationFrame(focusFirstField)
     } else {
       focusFirstField()
     }
-  }, [open, profile, recipe])
+  }, [open, profile, recipe, initialNutritionFocus])
 
   useEffect(() => {
     if (!open) return undefined
@@ -192,6 +192,7 @@ export default function AdaptComposer({ open, recipe, profile, busy, onClose, on
                 <option value="high_protein">Higher protein</option>
                 <option value="low_sodium">Lower sodium</option>
                 <option value="lower_carb">Lower carb</option>
+                <option value="heart_healthy">Heart healthy</option>
               </select>
             </label>
             <label>

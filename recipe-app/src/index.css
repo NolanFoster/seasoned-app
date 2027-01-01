@@ -1132,6 +1132,38 @@ textarea:focus-visible {
   color: var(--text);
 }
 
+.recipe-meta-cost-disclosure {
+  display: inline-block;
+  max-width: 100%;
+}
+
+.recipe-meta-pill--cost {
+  cursor: pointer;
+  list-style: none;
+}
+
+.recipe-meta-pill--cost::-webkit-details-marker {
+  display: none;
+}
+
+.recipe-meta-pill--cost::after {
+  content: 'ⓘ';
+  font-size: 0.78em;
+  opacity: 0.85;
+  margin-left: 2px;
+}
+
+.recipe-meta-cost-disclosure[open] {
+  flex-basis: 100%;
+}
+
+.recipe-meta-cost-disclaimer {
+  margin: var(--spacing-1) 0 0;
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
 .recipe-meta a {
   color: var(--accent);
   text-decoration: none;
@@ -2627,6 +2659,43 @@ textarea:focus-visible {
   font-size: var(--fs-xs);
   color: var(--text-muted);
   margin: 0;
+}
+.leftover-cascade-steps {
+  margin: 0;
+  padding-left: 1.15rem;
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  line-height: 1.45;
+}
+.leftover-cascade-actions {
+  margin-top: auto;
+  padding-top: var(--spacing-2);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.leftover-cascade-btn {
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 5px 10px;
+  min-height: 36px;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--accent);
+  cursor: pointer;
+}
+.leftover-cascade-btn:hover,
+.leftover-cascade-btn:focus-visible {
+  background: rgb(var(--color-primary-rgb) / 0.12);
+}
+.leftover-cascade-btn--plan.is-planned {
+  border-color: var(--color-success-container-outline);
+  background: var(--color-success-container);
+  color: var(--color-success-on-container);
 }
 
 /* ── Living Project Modal ──────────────────────────────────────────────── */
@@ -7580,6 +7649,7 @@ button.generation-composer-check[aria-pressed="true"] {
   .recipe-card .recipe-image-unavailable,
   .recipe-card .recipe-source-badge,
   .recipe-card .recipe-meta-pill--cost,
+  .recipe-card .recipe-meta-cost-disclosure,
   /* Print the recipe only: no remix suggestions, pairings, or
      verification / safety review messaging. */
   .recipe-card .recipe-allergen-notice,

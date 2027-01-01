@@ -5,6 +5,8 @@
  * and multi-day meal remix cascades.
  */
 
+import { analyzeRecipeAllergens, normalizeAllergenList } from './allergen-graph.js'
+
 export const TRANSFORMATION_TEMPLATES = {
   'roast_turkey': [
     {
@@ -96,45 +98,189 @@ export const TRANSFORMATION_TEMPLATES = {
   ],
 }
 
+const DESSERT_OR_DRINK_RE = /\b(cake|pie|tart|cookie|brownie|mousse|pudding|ice cream|gelato|sorbet|smoothie|shake|latte|cocktail|muffin|donut|doughnut|cupcake|frosting|icing|candy|fudge|cheesecake)\b/i
+const ROAST_SIGNAL_RE = /\broast(?:ed|ing)?\b/i
+const ROOT_VEG_SIGNAL_RE = /\b(root\s+veg(?:etable)?s?|roasted\s+veg(?:gie|etable)?s?|carrots?|parsnips?|beets?|beetroots?|turnips?|rutabagas?|sweet\s+potato(?:es)?|potato(?:es)?|butternut|squash|cauliflower|broccoli|brussels\s+sprouts?|zucchini|eggplant|aubergine|bell\s+peppers?|asparagus|veggies?|vegetables?)\b/i
+
+const MEAT_OR_POULTRY_RE = /\b(turkey|chicken|pork|beef|lamb|meat|carcass)\b/i
+const MAYO_RE = /\bmayo\b/i
+const PIE_CRUST_RE = /\bpie\s+crust\b/i
+const NON_CORN_TORTILLA_RE = /(?<!corn\s)\btortillas?\b/i
+const GRAVY_RE = /\bgravy\b/i
+const OPAQUE_STOCK_RE = /\bstock\s+or\s+broth\b/i
+const HONEY_RE = /\bhoney\b/i
+
+function lineText(item) {
+  if (typeof item === 'string') return item.trim()
+  if (!item || typeof item !== 'object') return ''
+  for (const field of ['name', 'text', 'ingredient', 'original']) {
+    if (typeof item[field] === 'string' && item[field].trim()) return item[field].trim()
+  }
+  return ''
+}
+
+function isRoastedVegBase(recipe, name, ingredients) {
+  if (DESSERT_OR_DRINK_RE.test(name)) return false
+  const instructions = (recipe.instructions || []).map(lineText)
+  const hasRoastSignal = ROAST_SIGNAL_RE.test(name)
+    || ingredients.some((line) => ROAST_SIGNAL_RE.test(line))
+    || instructions.some((line) => ROAST_SIGNAL_RE.test(line))
+  if (!hasRoastSignal) return false
+  return ROOT_VEG_SIGNAL_RE.test(name) || ingredients.some((line) => ROOT_VEG_SIGNAL_RE.test(line))
+}
+
+function normalizeDietaryList(value) {
+  if (!Array.isArray(value)) return new Set()
+  return new Set(
+    value
+      .map((item) => String(item || '').trim().toLowerCase().replace(/[\s-]+/g, '_'))
+      .filter(Boolean),
+  )
+}
+
+function linesMatch(lines, pattern) {
+  return lines.some((line) => pattern.test(line))
+}
+
+function transformConflictsWithConstraints(template, { hardAllergens = [], dietary = [] } = {}) {
+  const lines = [
+    template.title,
+    ...(template.requiresFresh || []),
+    ...(template.instructions || []),
+  ].filter(Boolean)
+  const freshLines = (template.requiresFresh || []).filter(Boolean)
+  const lowerLines = lines.map((line) => line.toLowerCase())
+
+  const normalizedAllergens = normalizeAllergenList(hardAllergens)
+  if (normalizedAllergens.length > 0) {
+    const summary = analyzeRecipeAllergens(lines, normalizedAllergens)
+    if (summary.blocked.length > 0 || summary.may_contain_uncertain.length > 0) return true
+    if (summary.unknown_hard_allergens.some((custom) => {
+      const term = custom.replace(/_/g, ' ')
+      return lowerLines.some((line) => line.includes(term))
+    })) {
+      return true
+    }
+    if (normalizedAllergens.includes('eggs') && linesMatch(lines, MAYO_RE)) return true
+    if (normalizedAllergens.includes('wheat') && (
+      linesMatch(lines, PIE_CRUST_RE)
+      || linesMatch(freshLines, NON_CORN_TORTILLA_RE)
+      || linesMatch(lines, GRAVY_RE)
+    )) {
+      return true
+    }
+    if (normalizedAllergens.includes('milk') && linesMatch(lines, GRAVY_RE)) return true
+    if (linesMatch(lines, OPAQUE_STOCK_RE) || linesMatch(lines, GRAVY_RE)) return true
+  }
+
+  const dietTags = normalizeDietaryList(dietary)
+  if (dietTags.size > 0) {
+    const hasDairy = analyzeRecipeAllergens(lines, ['milk']).blocked.length > 0 || linesMatch(lines, GRAVY_RE)
+    const hasEggs = analyzeRecipeAllergens(lines, ['eggs']).blocked.length > 0 || linesMatch(lines, MAYO_RE)
+    const hasWheat = analyzeRecipeAllergens(lines, ['wheat']).blocked.length > 0
+      || linesMatch(lines, PIE_CRUST_RE)
+      || linesMatch(freshLines, NON_CORN_TORTILLA_RE)
+      || linesMatch(lines, GRAVY_RE)
+    const hasMeat = linesMatch(lines, MEAT_OR_POULTRY_RE)
+    const hasSeafoodOrHoney = analyzeRecipeAllergens(lines, ['fish', 'shellfish']).blocked.length > 0
+      || linesMatch(lines, HONEY_RE)
+
+    if ((dietTags.has('dairy_free') || dietTags.has('dairyfree')) && hasDairy) return true
+    if ((dietTags.has('egg_free') || dietTags.has('eggfree')) && hasEggs) return true
+    if ((dietTags.has('gluten_free') || dietTags.has('glutenfree')) && hasWheat) return true
+    if ((dietTags.has('vegetarian') || dietTags.has('pescatarian')) && hasMeat) return true
+    if (dietTags.has('vegan') && (hasMeat || hasDairy || hasEggs || hasSeafoodOrHoney)) return true
+  }
+
+  return false
+}
+
 /**
- * Suggests transformative next-day dishes from a hero producer recipe.
+ * Suggests transformative next-day dishes from a hero producer recipe,
+ * filtered against hard allergens and dietary constraints.
  * @param {object} recipe
+ * @param {object} [options]
+ * @param {string[]} [options.hardAllergens]
+ * @param {string[]} [options.dietary]
  * @returns {Array<object>}
  */
-export function suggestLeftoverTransforms(recipe) {
-  if (!recipe) return []
-  const name = String(recipe.name || '').toLowerCase()
-  const ingredients = (recipe.ingredients || []).map(i => (typeof i === 'string' ? i : i.name || '').toLowerCase())
+export function suggestLeftoverTransforms(recipe, options = {}) {
+  if (!recipe || recipe.generationMethod === 'leftover-transform') return []
+  const name = String(recipe.name || '').trim()
+  const ingredients = (recipe.ingredients || []).map(lineText).filter(Boolean)
 
-  const mentions = (word) => name.includes(word) || ingredients.some(i => i.includes(word))
+  const mentions = (pattern) => pattern.test(name) || ingredients.some((line) => pattern.test(line))
 
-  if (mentions('turkey')) {
-    return TRANSFORMATION_TEMPLATES.roast_turkey.map(t => ({
-      ...t,
-      sourceRecipeName: recipe.name || 'Roast Turkey',
-      lineageBadge: `Remix from ${recipe.name || 'Roast Turkey'}`,
-    }))
+  let baseTemplates = null
+  let fallbackSourceName = 'Base'
+
+  if (mentions(/\bturkey\b/i)) {
+    baseTemplates = TRANSFORMATION_TEMPLATES.roast_turkey
+    fallbackSourceName = 'Roast Turkey'
+  } else if (mentions(/\bchicken\b/i)) {
+    baseTemplates = TRANSFORMATION_TEMPLATES.roast_chicken
+    fallbackSourceName = 'Roast Chicken'
+  } else if (mentions(/\bpork\b/i)) {
+    baseTemplates = TRANSFORMATION_TEMPLATES.pulled_pork
+    fallbackSourceName = 'Pork'
+  } else if (isRoastedVegBase(recipe, name, ingredients)) {
+    baseTemplates = TRANSFORMATION_TEMPLATES.roasted_root_veg
+    fallbackSourceName = 'Roasted Base'
   }
 
-  if (name.includes('chicken') || ingredients.some(i => i.includes('chicken'))) {
-    return TRANSFORMATION_TEMPLATES.roast_chicken.map(t => ({
-      ...t,
-      sourceRecipeName: recipe.name || 'Roast Chicken',
-      lineageBadge: `Remix from ${recipe.name || 'Roast Chicken'}`,
-    }))
-  }
+  if (!baseTemplates) return []
 
-  if (name.includes('pork') || ingredients.some(i => i.includes('pork'))) {
-    return TRANSFORMATION_TEMPLATES.pulled_pork.map(t => ({
-      ...t,
-      sourceRecipeName: recipe.name || 'Pork',
-      lineageBadge: `Remix from ${recipe.name || 'Pork'}`,
-    }))
-  }
+  const hardAllergens = options.hardAllergens
+    ?? recipe.appliedConstraints?.hardAllergens
+    ?? recipe.appliedConstraints?.hard_allergens
+    ?? []
+  const dietary = options.dietary
+    ?? recipe.appliedConstraints?.dietary
+    ?? []
 
-  return TRANSFORMATION_TEMPLATES.roasted_root_veg.map(t => ({
-    ...t,
-    sourceRecipeName: recipe.name || 'Roasted Base',
-    lineageBadge: `Remix from ${recipe.name || 'Roasted Base'}`,
-  }))
+  const sourceRecipeName = name || fallbackSourceName
+  return baseTemplates
+    .filter((template) => !transformConflictsWithConstraints(template, { hardAllergens, dietary }))
+    .map((t) => ({
+      ...t,
+      sourceRecipeName,
+      lineageBadge: `Remix from ${sourceRecipeName}`,
+    }))
+}
+
+/**
+ * Converts a leftover transformation suggestion into a standalone Recipe object
+ * so users can view the full recipe, cook it, or schedule it in the Meal Planner.
+ * @param {object} transform
+ * @param {object} [baseRecipe]
+ * @returns {object|null}
+ */
+export function transformToRecipeObject(transform, baseRecipe = null) {
+  if (!transform) return null
+  const effortMinutes = Number(transform.effortMin) || 15
+  const baseName = baseRecipe?.name || transform.sourceRecipeName || ''
+  const baseIngredient = baseName ? `Leftover ${baseName}` : null
+  const ingredients = [
+    ...(baseIngredient ? [baseIngredient] : []),
+    ...(Array.isArray(transform.requiresFresh) ? transform.requiresFresh : []),
+  ]
+  const appliedConstraints = baseRecipe?.appliedConstraints
+    ? { ...baseRecipe.appliedConstraints }
+    : undefined
+
+  return {
+    id: `remix-${transform.id}`,
+    name: transform.title,
+    description: transform.lineageBadge
+      || (baseName ? `Remix from ${baseName}.` : 'Next-day leftover remix.'),
+    source: 'adapted',
+    generationMethod: 'leftover-transform',
+    prep_time: `PT${effortMinutes}M`,
+    total_time: `PT${effortMinutes}M`,
+    recipe_yield: transform.yieldServings ? `${transform.yieldServings} servings` : '4 servings',
+    ingredients,
+    instructions: Array.isArray(transform.instructions) ? [...transform.instructions] : [],
+    ...(baseName ? { adapted_from: baseRecipe?.id || baseName, original_name: baseName } : {}),
+    ...(appliedConstraints ? { appliedConstraints } : {}),
+  }
 }
