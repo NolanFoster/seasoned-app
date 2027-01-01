@@ -1,3 +1,10 @@
+import {
+  getServingScaleRolesMode,
+  scaleRecipeToServings,
+  summarizeServingScaleRoles,
+} from './serving-scale-roles-v1.js'
+import { parseServings } from './recipe-scale.js'
+
 /**
  * Coarse regional ingredient cost heuristics for budget constraint estimation.
  * Estimated cost per standard unit in USD.
@@ -54,35 +61,64 @@ export const INGREDIENT_COST_ESTIMATES = Object.freeze({
  * @param {Object} recipe 
  * @returns {{ costBand: 'low' | 'medium' | 'high', estimatedCostPerServingUsd: number, disclaimer: string }}
  */
-export function estimateRecipeCost(recipe = {}) {
+export function estimateRecipeCost(recipe = {}, options = {}) {
+  const {
+    servingScaleRolesFlag = undefined,
+    targetServings = undefined,
+    onServingScaleAudit = null,
+  } = options || {}
   const ingredients = Array.isArray(recipe.ingredients) ? recipe.ingredients : []
   const servings = Number(recipe.servings) || 4
+  const mode = getServingScaleRolesMode(servingScaleRolesFlag)
+  const inferredTarget = parseServings(recipe.servings)
+    || parseServings(recipe.recipe_yield ?? recipe.recipeYield ?? recipe.yield)
+    || servings
+  const requestedTarget = targetServings === undefined || targetServings === null
+    ? (mode === 'on' ? inferredTarget : servings)
+    : Number(targetServings)
+  const costTarget = Number.isFinite(requestedTarget) && requestedTarget > 0 ? requestedTarget : servings
+  const servingScale = mode === 'off'
+    ? null
+    : scaleRecipeToServings({ recipe, targetServings: costTarget })
+  if (mode === 'shadow' && servingScale && typeof onServingScaleAudit === 'function') {
+    try { onServingScaleAudit(summarizeServingScaleRoles(servingScale)) } catch { /* audit callbacks must not affect cost output */ }
+  }
 
   let estimatedTotalUsd = 0
   let specialtyItemCount = 0
 
-  ingredients.forEach((ing) => {
+  ingredients.forEach((ing, index) => {
     const text = (typeof ing === 'string' ? ing : ing?.name || ing?.text || '').toLowerCase()
-    
     let matchedCost = 0.75 // Default moderate base per ingredient line
-    
+
     for (const [key, cost] of Object.entries(INGREDIENT_COST_ESTIMATES)) {
       const normalizedKey = key.replace(/_/g, ' ')
       if (text.includes(normalizedKey)) {
         matchedCost = cost
-        if (cost >= 3.00) {
-          specialtyItemCount += 1
-        }
+        if (cost >= 3.00) specialtyItemCount += 1
         break
       }
     }
-    estimatedTotalUsd += matchedCost
+
+    // The new path uses the authored role factor per line. Potent, fixed, and
+    // unclassified ingredients never inherit a blanket serving multiplier.
+    const lineResult = servingScale?.lineResults?.[index]
+    const lineFactor = mode === 'on'
+      && servingScale?.ok
+      && lineResult?.role === 'structural'
+      && lineResult?.scale_basis === 'linear_structural'
+      && lineResult.scaled
+      ? lineResult.scale_factor
+      : 1
+    estimatedTotalUsd += matchedCost * lineFactor
   })
 
-  // Scale roughly by servings (assuming 4 is standard baseline batch)
-  const servingMultiplier = Math.max(1, servings) / 4
-  const finalTotal = estimatedTotalUsd * servingMultiplier
-  const perServing = Math.round((finalTotal / Math.max(1, servings)) * 100) / 100
+  // Legacy behavior remains unchanged while the role-aware rollout is off or
+  // shadowing. In on mode, only locked structural lines are multiplied.
+  const legacyMultiplier = mode === 'on' ? 1 : Math.max(1, servings) / 4
+  const finalTotal = estimatedTotalUsd * legacyMultiplier
+  const perServingDenominator = mode === 'on' ? Math.max(1, costTarget) : Math.max(1, servings)
+  const perServing = Math.round((finalTotal / perServingDenominator) * 100) / 100
 
   let costBand = 'medium'
   if (perServing < 2.50 && specialtyItemCount === 0) {
@@ -95,6 +131,6 @@ export function estimateRecipeCost(recipe = {}) {
     costBand,
     estimatedCostPerServingUsd: perServing,
     estimatedTotalUsd: Math.round(finalTotal * 100) / 100,
-    disclaimer: 'Estimated cost based on regional pantry staples. Actual prices at checkout vary.'
+    disclaimer: 'Estimated cost based on regional pantry staples. Actual prices at checkout vary.',
   }
 }
