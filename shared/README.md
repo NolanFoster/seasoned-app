@@ -433,3 +433,19 @@ and evidence references must not contain chain-of-thought or private pantry
 content. Uncertainty never weakens `enforceAllergenSafety` or
 `enforceProcessSafety`; low/abstained safety dimensions remain distinct from a
 hard `BLOCK` and must never be rendered as `PASSED`.
+
+## Role-aware serving scaling v1
+
+`serving-scale-roles-v1.js` exposes
+`scaleRecipeToServings({ recipe, targetServings, tableVersion })`. It scales only quantities tied to an exact,
+authored structural-ingredient name. Salt, spices, leaveners, fixed amounts,
+and unrecognized ingredients keep their original lines; no role is inferred
+from a substring or from model-provided metadata. If any line is unlocked or a
+potent ingredient remains unscaled, the original yield is retained and the
+result reports that the formula is only partially scaled.
+
+The `SERVING_SCALE_ROLES_V1` flag defaults to `off`; `shadow` computes
+privacy-safe role counters without changing planner/cost output, while `on`
+opts pantry depletion and cost estimates into the role-aware path. Integrations
+can provide `onServingScaleAudit` to receive counters only (never ingredient
+names or quantities).

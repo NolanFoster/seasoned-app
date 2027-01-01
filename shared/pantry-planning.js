@@ -8,6 +8,11 @@
  */
 
 import {
+  getServingScaleRolesMode,
+  scaleRecipeToServings,
+  summarizeServingScaleRoles,
+} from './serving-scale-roles-v1.js'
+import {
   LEADING_AMOUNT_RE,
   NUMBER_PATTERN,
   STOP_WORDS,
@@ -470,14 +475,28 @@ export function buildPantryDepletionPlan(recipe, pantryItems, {
   now = new Date(),
   servingsCooked = null,
   trackedStaples = [],
+  servingScaleRolesFlag = undefined,
+  onServingScaleAudit = null,
 } = {}) {
   const requirements = new Map()
   const recipeServings = Number(recipe?.servings || recipe?.recipe_yield || recipe?.yield || 0)
   const requestedServings = Number(servingsCooked)
-  const scale = Number.isFinite(requestedServings) && requestedServings > 0 && recipeServings > 0
-    ? requestedServings / recipeServings
-    : 1
-  const recipeIngredients = Array.isArray(recipe?.ingredients) ? recipe.ingredients : []
+  const servingScaleMode = getServingScaleRolesMode(servingScaleRolesFlag)
+  const servingScaleResult = servingScaleMode === 'off'
+    ? null
+    : scaleRecipeToServings({ recipe, targetServings: servingsCooked })
+  if (servingScaleMode === 'shadow' && servingScaleResult && typeof onServingScaleAudit === 'function') {
+    try { onServingScaleAudit(summarizeServingScaleRoles(servingScaleResult)) } catch { /* audit callbacks must not affect pantry output */ }
+  }
+  const useRoleScaledLines = servingScaleMode === 'on' && servingScaleResult?.ok
+  const scale = servingScaleMode === 'on'
+    ? 1
+    : Number.isFinite(requestedServings) && requestedServings > 0 && recipeServings > 0
+      ? requestedServings / recipeServings
+      : 1
+  const recipeIngredients = useRoleScaledLines
+    ? servingScaleResult.recipe.ingredients
+    : Array.isArray(recipe?.ingredients) ? recipe.ingredients : []
   for (const ingredient of recipeIngredients) {
     const parsed = parsePantryIngredient(ingredient)
     if (!parsed.name || isPantryLedgerStaple(parsed.name, { trackedStaples })) continue
