@@ -4,7 +4,7 @@ This document provides detailed instructions for setting up the USDA FoodData Ce
 
 ## API Key Information
 
-- **API Key**: `BTC4bopPVhYCMm30a7XtTojgvd3DFQBV86dO9n0K`
+- **API Key**: request one at https://fdc.nal.usda.gov/api-key-signup (never commit it)
 - **Environment Variable Name**: `FDC_API_KEY`
 - **API Documentation**: https://fdc.nal.usda.gov/api-guide
 
@@ -12,15 +12,14 @@ This document provides detailed instructions for setting up the USDA FoodData Ce
 
 ### Method 1: Using Wrangler CLI (Recommended for Development)
 
-1. **Add to wrangler.toml**:
-   ```toml
-   [vars]
-   FDC_API_KEY = "BTC4bopPVhYCMm30a7XtTojgvd3DFQBV86dO9n0K"
+1. **Add to `.dev.vars`** (gitignored, used by `wrangler dev`):
+   ```
+   FDC_API_KEY=your-fdc-api-key
    ```
 
-2. **Deploy with environment variable**:
+2. **Store it as a secret for deployed Workers**:
    ```bash
-   wrangler deploy
+   wrangler secret put FDC_API_KEY
    ```
 
 ### Method 2: Using Cloudflare Dashboard (Recommended for Production)
@@ -38,7 +37,8 @@ This document provides detailed instructions for setting up the USDA FoodData Ce
    - Scroll down to **Variables and Secrets**
    - Click **Add variable**
    - Set **Variable name**: `FDC_API_KEY`
-   - Set **Value**: `BTC4bopPVhYCMm30a7XtTojgvd3DFQBV86dO9n0K`
+   - Set **Type**: Secret
+   - Set **Value**: your FDC API key
    - Click **Save**
 
 4. **Deploy Changes**:
@@ -51,8 +51,7 @@ This document provides detailed instructions for setting up the USDA FoodData Ce
 # Set the environment variable for a specific worker
 wrangler secret put FDC_API_KEY --name your-worker-name
 
-# When prompted, enter the API key:
-# BTC4bopPVhYCMm30a7XtTojgvd3DFQBV86dO9n0K
+# When prompted, enter your FDC API key
 ```
 
 ## Environment-Specific Setup
@@ -61,10 +60,8 @@ wrangler secret put FDC_API_KEY --name your-worker-name
 
 For local development and testing:
 
-```toml
-# wrangler.toml
-[env.development]
-vars = { FDC_API_KEY = "BTC4bopPVhYCMm30a7XtTojgvd3DFQBV86dO9n0K" }
+```bash
+wrangler secret put FDC_API_KEY --env development
 
 # Deploy to development
 wrangler deploy --env development
@@ -74,10 +71,8 @@ wrangler deploy --env development
 
 For staging deployment:
 
-```toml
-# wrangler.toml
-[env.staging]
-vars = { FDC_API_KEY = "BTC4bopPVhYCMm30a7XtTojgvd3DFQBV86dO9n0K" }
+```bash
+wrangler secret put FDC_API_KEY --env staging
 
 # Deploy to staging
 wrangler deploy --env staging
